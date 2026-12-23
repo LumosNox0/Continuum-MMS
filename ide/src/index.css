@@ -1,0 +1,127 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-canvas: #0b0e14;
+  --bg-header: #0e131c;
+  --bg-panel: #10151f;
+  --bg-editor: #0d1117;
+  --bg-viewport: #090d14;
+  --bg-surface: #151c28;
+  --bg-elevated: #1b2433;
+  --border-subtle: #1f2837;
+  --border-strong: #2d394e;
+  --text-primary: #e2e8f0;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+  --accent-primary: #2f81f7;
+  --accent-hover: #4991fa;
+  --accent-soft: rgba(47, 129, 247, 0.16);
+  --scrollbar-thumb: #232e42;
+  --scrollbar-thumb-hover: #33435f;
+  --slider-track: #222c3d;
+  --syntax-keyword: #79c0ff;
+  --syntax-directive: #d2a8ff;
+  --syntax-string: #a5d6ff;
+  --syntax-number: #f2cc60;
+  --syntax-type: #ffa657;
+  --syntax-builtin: #7ee787;
+  --syntax-fn: #58a6ff;
+  --syntax-comment: #64748b;
+  --canvas-bg: #090d14;
+  --canvas-grid: #162032;
+  --canvas-axis: #2a3952;
+  --ui-font-scale: 1;
+  --editor-font-size: 13px;
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+  }
+
+  * {
+    box-sizing: border-box;
+    border-color: var(--border-subtle);
+  }
+
+  ::selection {
+    background-color: var(--accent-soft);
+    color: var(--text-primary);
+  }
+}
+
+.font-mono-code {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Theme-aware hairline scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+
+/* Theme-aware range sliders */
+input[type="range"].continuum-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  background: var(--slider-track);
+  border-radius: 2px;
+  outline: none;
+}
+
+input[type="range"].continuum-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: var(--accent-primary);
+  border: 2px solid var(--bg-canvas);
+  cursor: pointer;
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+input[type="range"].continuum-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+  background: var(--accent-hover);
+}
+
+input[type="range"].continuum-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: var(--accent-primary);
+  border: 2px solid var(--bg-canvas);
+  cursor: pointer;
+}

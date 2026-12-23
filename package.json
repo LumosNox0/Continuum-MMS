@@ -1,0 +1,33 @@
+{
+  "name": "continuum-mms",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 3000",
+    "build": "vite build",
+    "build:packs": "node scripts/build-language-packs.mjs",
+    "stage:msi": "node scripts/stage-msi.mjs",
+    "preview": "vite preview --host 0.0.0.0 --port 3000",
+    "lint": "tsc --noEmit",
+    "test": "npx --yes tsx --test tests/fbmsl.test.ts",
+    "check": "npm run lint && npm test && npm run build && npm run build:packs"
+  },
+  "dependencies": {
+    "@breezystack/lamejs": "^1.2.7",
+    "lucide-react": "^0.511.0",
+    "mp4-muxer": "^5.2.2",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "webm-muxer": "^5.1.4"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.11",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "tailwindcss": "^4.1.11",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

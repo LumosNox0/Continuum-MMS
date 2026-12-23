@@ -1,0 +1,91 @@
+name: Build Windows MSI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'MSI package version (X.Y.Z)'
+        required: false
+        default: ''
+
+jobs:
+  build-msi:
+    name: Build Continuum-MMS Windows MSI (WiX v4)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup .NET 8 SDK (for WiX v4 SDK)
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Resolve package version
+        id: version
+        shell: pwsh
+        run: |
+          if ("${{ inputs.version }}" -ne "") {
+            $ver = "${{ inputs.version }}"
+          } elseif ("${{ github.ref }}" -like "refs/tags/v*") {
+            $ver = "${{ github.ref_name }}".TrimStart('v')
+          } else {
+            $pkg = Get-Content package.json | ConvertFrom-Json
+            $ver = $pkg.version
+          }
+          if ($ver -notmatch '^\d+\.\d+\.\d+$') {
+            $ver = "1.0.0"
+          }
+          Write-Output "value=$ver" >> $env:GITHUB_OUTPUT
+          Write-Host "Using MSI version: $ver"
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Type-check and run tests
+        run: |
+          npm run lint
+          npm test
+
+      - name: Build IDE, compile MSLS/MSLC language packs, and stage MSI payload
+        run: npm run stage:msi
+
+      - name: Build WiX v4 MSI installer with Feature Tree UI
+        shell: pwsh
+        run: |
+          $stageDir = (Resolve-Path "dist-msi").Path
+          dotnet restore installer/ContinuumMMS.wixproj
+          dotnet build installer/ContinuumMMS.wixproj -c Release -p:Platform=x64 -p:ProductVersion=${{ steps.version.outputs.value }} -p:StageDir="$stageDir"
+
+      - name: Locate built MSI
+        id: artifact
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem -Path "installer/bin" -Recurse -Filter "*.msi" | Select-Object -First 1
+          if (-not $msi) {
+            throw "No .msi file produced under installer/bin"
+          }
+          $dest = "Continuum-MMS-${{ steps.version.outputs.value }}-x64.msi"
+          Copy-Item $msi.FullName $dest
+          Write-Output "path=$dest" >> $env:GITHUB_OUTPUT
+          Write-Host "Built installer: $dest ($([math]::Round($msi.Length / 1MB, 2)) MB)"
+
+      - name: Upload Windows MSI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Continuum-MMS-Windows-MSI
+          path: ${{ steps.artifact.outputs.path }}
+          if-no-files-found: error
+          retention-days: 30

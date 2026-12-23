@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Continuum-MMS — Mathematical Media System</title>
+    <meta name="description" content="App-first mathematical media synthesis studio featuring MSLS and MSLC languages, GPU-accelerated rendering, audio/curve synthesis, and multi-format export." />
+    <meta property="og:title" content="Continuum-MMS — Mathematical Media System" />
+    <meta property="og:description" content="App-first mathematical media synthesis studio featuring MSLS and MSLC languages, GPU-accelerated rendering, audio/curve synthesis, and multi-format export." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script>
+      try {
+        var raw = localStorage.getItem('continuum-mms-prefs-v1');
+        if (raw) {
+          var p = JSON.parse(raw);
+          if (p && (p.theme === 'studio-light' || p.theme === 'warm-paper')) {
+            document.documentElement.classList.remove('dark');
+          }
+        }
+      } catch (e) {}
+    </script>
+  </head>
+  <body class="antialiased">
+    <div id="root"></div>
+    <script type="module" src="/ide/src/main.tsx"></script>
+  </body>
+</html>
