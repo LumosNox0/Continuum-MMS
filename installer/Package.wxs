@@ -22,7 +22,6 @@
     <!-- Install directory layout -->
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Continuum-MMS">
-        <Directory Id="AppFolder" Name="app" />
         <Directory Id="LanguagesFolder" Name="languages">
           <Directory Id="MslsPackFolder" Name="msls" />
           <Directory Id="MslcPackFolder" Name="mslc" />
@@ -35,18 +34,20 @@
       <Directory Id="ApplicationProgramsFolder" Name="Continuum-MMS" />
     </StandardDirectory>
 
-    <!-- Core launcher & license files installed with the IDE -->
-    <ComponentGroup Id="IDELauncherComponents" Directory="INSTALLFOLDER">
-      <Component Id="Cmp_LauncherScript" Guid="*">
-        <File Id="Fil_LaunchMjs" Source="$(var.StageDir)\launch.mjs" KeyPath="yes" />
-      </Component>
-      <Component Id="Cmp_LauncherCmd" Guid="*">
-        <File Id="Fil_RunIdeCmd" Source="$(var.StageDir)\run-ide.cmd" KeyPath="yes" />
+    <!-- An advertised shortcut needs an icon ID with the same extension as its target -->
+    <Icon Id="ContinuumIcon.exe" SourceFile="$(sys.SOURCEFILEDIR)..\src-tauri\icons\icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="ContinuumIcon.exe" />
+
+    <!-- Tauri desktop app (the studio UI is embedded in it) and license -->
+    <ComponentGroup Id="IDEComponents" Directory="INSTALLFOLDER">
+      <Component Id="Cmp_DesktopApp" Guid="*">
+        <File Id="Fil_DesktopApp" Source="$(var.StageDir)\Continuum-MMS.exe" KeyPath="yes" />
         <Shortcut Id="ApplicationStartMenuShortcut"
                   Directory="ApplicationProgramsFolder"
                   Name="Continuum-MMS"
                   Description="Launch Continuum-MMS Mathematical Media System"
                   WorkingDirectory="INSTALLFOLDER"
+                  Icon="ContinuumIcon.exe"
                   Advertise="yes" />
         <RemoveFolder Id="RemoveApplicationProgramsFolder"
                       Directory="ApplicationProgramsFolder"
@@ -68,11 +69,10 @@
 
       <Feature Id="IDEFeature"
                Title="Continuum-MMS IDE"
-               Description="Core studio interface, GPU/CPU rendering engine, Workspace Explorer, and local desktop launcher (required)."
+               Description="Core studio interface, GPU/CPU rendering engine, and Workspace Explorer (required)."
                Level="1"
                AllowAbsent="no">
-        <ComponentGroupRef Id="IDEAppComponents" />
-        <ComponentGroupRef Id="IDELauncherComponents" />
+        <ComponentGroupRef Id="IDEComponents" />
       </Feature>
 
       <Feature Id="MSLSFeature"

@@ -1,14 +1,13 @@
 import { PlatformRuntime, SaveFilePayload, SaveFileResult } from './types';
 
-function toBlob(content: Blob | string, mime?: string): Blob {
+export function toBlob(content: Blob | string, mime?: string): Blob {
   if (content instanceof Blob) return content;
   return new Blob([content], { type: mime ?? 'text/plain;charset=utf-8' });
 }
 
 /**
  * Isolated web-host runtime implementation of PlatformRuntime.
- * Replace this module when packaging Continuum-MMS inside a native desktop host
- * (e.g., Tauri/Rust filesystem & config APIs).
+ * The Tauri desktop app builds on this in `desktopAdapter.ts`.
  */
 export const webHostRuntime: PlatformRuntime = {
   kind: 'web-host',

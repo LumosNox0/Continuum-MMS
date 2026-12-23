@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 /**
- * Stages the Windows MSI payload and generates WiX v4 component fragment XML
- * (`installer/GeneratedComponents.wxs`) with separate ComponentGroups for:
- *   - IDEComponents       (required)
+ * Builds the Tauri desktop app, stages the Windows MSI payload, and generates WiX v4
+ * component fragment XML (`installer/GeneratedComponents.wxs`) with ComponentGroups for:
  *   - MSLSComponents      (optional, checked by default)
  *   - MSLCComponents      (optional, checked by default)
  *   - SamplesComponents   (optional, checked by default)
+ *
+ * The desktop app itself is one file, declared directly in `installer/Package.wxs`.
+ * Set CONTINUUM_VERSION=X.Y.Z to override the version from package.json.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -15,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const STAGE_DIR = path.join(ROOT_DIR, 'dist-msi');
+const APP_EXE = path.join(ROOT_DIR, 'src-tauri', 'target', 'release', 'continuum-mms.exe');
 const GENERATED_WXS = path.join(ROOT_DIR, 'installer', 'GeneratedComponents.wxs');
 
 function xmlEscape(str) {
@@ -104,33 +107,26 @@ function main() {
   const skipBuild = process.argv.includes('--skip-build');
 
   if (!skipBuild) {
-    console.log('Building web IDE (excluding embedded samples)...');
-    const viteBin = path.join(ROOT_DIR, 'node_modules', 'vite', 'bin', 'vite.js');
-    execFileSync(process.execPath, [viteBin, 'build'], {
-      cwd: ROOT_DIR,
-      stdio: 'inherit',
-      env: { ...process.env, CONTINUUM_OMIT_DIST_SAMPLES: '1' },
-    });
-    console.log('Building standalone MSLS and MSLC language packs...');
-    execFileSync(process.execPath, [path.join(ROOT_DIR, 'scripts', 'build-language-packs.mjs')], {
+    // `beforeBuildCommand` in tauri.conf.json also builds the web IDE and language packs.
+    console.log('Building Tauri desktop app, web IDE, and language packs...');
+    const tauriCli = path.join(ROOT_DIR, 'node_modules', '@tauri-apps', 'cli', 'tauri.js');
+    const version = process.env.CONTINUUM_VERSION;
+    const versionArgs = version ? ['--config', JSON.stringify({ version })] : [];
+    execFileSync(process.execPath, [tauriCli, 'build', ...versionArgs, '--', '--locked'], {
       cwd: ROOT_DIR,
       stdio: 'inherit',
     });
   }
 
+  if (!fs.existsSync(APP_EXE)) {
+    throw new Error(`Desktop app not found at ${APP_EXE}. The MSI payload must be staged on Windows.`);
+  }
+
   // Prepare clean staging tree
   fs.rmSync(STAGE_DIR, { recursive: true, force: true });
-  fs.mkdirSync(path.join(STAGE_DIR, 'app'), { recursive: true });
   fs.mkdirSync(path.join(STAGE_DIR, 'languages', 'msls'), { recursive: true });
   fs.mkdirSync(path.join(STAGE_DIR, 'languages', 'mslc'), { recursive: true });
   fs.mkdirSync(path.join(STAGE_DIR, 'samples'), { recursive: true });
-
-  const distDir = path.join(ROOT_DIR, 'dist');
-  const distSamples = path.join(distDir, 'samples');
-  fs.cpSync(distDir, path.join(STAGE_DIR, 'app'), {
-    recursive: true,
-    filter: (src) => src !== distSamples && !src.startsWith(distSamples + path.sep),
-  });
 
   fs.cpSync(
     path.join(ROOT_DIR, 'dist-packs', 'languages', 'msls'),
@@ -144,23 +140,19 @@ function main() {
   );
   fs.cpSync(path.join(ROOT_DIR, 'samples'), path.join(STAGE_DIR, 'samples'), { recursive: true });
 
-  fs.copyFileSync(path.join(ROOT_DIR, 'installer', 'launch.mjs'), path.join(STAGE_DIR, 'launch.mjs'));
-  fs.copyFileSync(path.join(ROOT_DIR, 'installer', 'run-ide.cmd'), path.join(STAGE_DIR, 'run-ide.cmd'));
+  fs.copyFileSync(APP_EXE, path.join(STAGE_DIR, 'Continuum-MMS.exe'));
   fs.copyFileSync(path.join(ROOT_DIR, 'LICENSE'), path.join(STAGE_DIR, 'LICENSE.txt'));
 
   // Build WiX v4 directory and component fragment
-  const appDirs = new Map();
   const mslsDirs = new Map();
   const mslcDirs = new Map();
   const samplesDirs = new Map();
 
-  const appTree = buildDirectoryXml(path.join(STAGE_DIR, 'app'), 'AppFolder', 'App', appDirs);
   const mslsTree = buildDirectoryXml(path.join(STAGE_DIR, 'languages', 'msls'), 'MslsPackFolder', 'Msls', mslsDirs);
   const mslcTree = buildDirectoryXml(path.join(STAGE_DIR, 'languages', 'mslc'), 'MslcPackFolder', 'Mslc', mslcDirs);
   const samplesTree = buildDirectoryXml(path.join(STAGE_DIR, 'samples'), 'SamplesFolder', 'Samples', samplesDirs);
 
   const dirRefs = [
-    appTree.trim() ? `    <DirectoryRef Id="AppFolder">\n${appTree}\n    </DirectoryRef>` : '',
     mslsTree.trim() ? `    <DirectoryRef Id="MslsPackFolder">\n${mslsTree}\n    </DirectoryRef>` : '',
     mslcTree.trim() ? `    <DirectoryRef Id="MslcPackFolder">\n${mslcTree}\n    </DirectoryRef>` : '',
     samplesTree.trim() ? `    <DirectoryRef Id="SamplesFolder">\n${samplesTree}\n    </DirectoryRef>` : '',
@@ -168,7 +160,6 @@ function main() {
     .filter(Boolean)
     .join('\n');
 
-  const ideGroup = buildComponentGroupXml('IDEAppComponents', path.join(STAGE_DIR, 'app'), 'app', appDirs, 'App');
   const mslsGroup = buildComponentGroupXml('MSLSComponents', path.join(STAGE_DIR, 'languages', 'msls'), 'languages\\msls', mslsDirs, 'Msls');
   const mslcGroup = buildComponentGroupXml('MSLCComponents', path.join(STAGE_DIR, 'languages', 'mslc'), 'languages\\mslc', mslcDirs, 'Mslc');
   const samplesGroup = buildComponentGroupXml('SamplesComponents', path.join(STAGE_DIR, 'samples'), 'samples', samplesDirs, 'Samples');
@@ -180,9 +171,6 @@ function main() {
 ${dirRefs}
   </Fragment>
 
-  <Fragment>
-${ideGroup}
-  </Fragment>
   <Fragment>
 ${mslsGroup}
   </Fragment>

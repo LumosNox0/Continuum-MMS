@@ -1374,6 +1374,33 @@ test('27. Modular top-level folders, WiX v4 MSI FeatureTree, and GitHub workflow
   const stageScript = fs.readFileSync(path.join(root, 'scripts', 'stage-msi.mjs'), 'utf8');
   assert.equal(stageScript.includes('npm.cmd'), false, 'Do not spawn npm.cmd without shell on Windows Node 22');
   assert.ok(wxs.includes('Advertise="yes"'), 'Expected pure perMachine advertised Start Menu shortcut');
+
+  // Tauri desktop app: the installer ships the native executable, not a Node.js launcher
+  assert.ok(wxs.includes('Continuum-MMS.exe'), 'Expected the Tauri desktop app in the MSI');
+  assert.equal(/launch\.mjs|run-ide\.cmd/.test(wxs + stageScript), false, 'Desktop app must not need the Node.js launcher');
+  const tauriConf = JSON.parse(fs.readFileSync(path.join(root, 'src-tauri', 'tauri.conf.json'), 'utf8'));
+  assert.equal(tauriConf.version, '../package.json', 'Desktop app version must follow package.json');
+  assert.equal(fs.existsSync(path.join(root, 'src-tauri', 'Cargo.lock')), true, 'Cargo.lock is required by --locked builds');
+  const hostSource = fs.readFileSync(path.join(root, 'src-tauri', 'src', 'main.rs'), 'utf8');
+  assert.ok(hostSource.includes('.disable_drag_drop_handler()'), 'Workspace Explorer drag and drop needs HTML5 drag events');
+});
+
+test('27b. Cancelling a native Save dialog marks the export cancelled, not failed', async () => {
+  const { exportJobStore } = await import('../ide/src/engine/exportJobs.ts');
+  const latest = () => {
+    let status = '';
+    exportJobStore.subscribe((jobs) => (status = jobs[0]?.status ?? ''))();
+    return status;
+  };
+  const cancelled = exportJobStore.startJob({ filename: 'a.png', format: 'png' });
+  cancelled.fail(new DOMException('Save cancelled.', 'AbortError'));
+  assert.equal(latest(), 'cancelled');
+  exportJobStore.dismiss(cancelled.id);
+
+  const failed = exportJobStore.startJob({ filename: 'b.png', format: 'png' });
+  failed.fail(new Error('Disk full'));
+  assert.equal(latest(), 'error');
+  exportJobStore.dismiss(failed.id);
 });
 
 test('28. Language edge-case fixes: lexer exponent, safeMod/safePow, re-entrant f(f(x)), mutual recursion, output arity, and envAdsr', () => {

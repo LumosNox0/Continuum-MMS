@@ -27,7 +27,7 @@ async function loadLocalFallbackPack(id: FbmslVariant): Promise<LanguagePackModu
 
 /**
  * Detects installed language packs and optional sample media at runtime.
- * - On Windows MSI installs, `installer/launch.mjs` exposes `/__runtime/packs.json`
+ * - In the Tauri desktop app, `src-tauri/src/host.rs` serves `/__runtime/packs.json`
  *   reflecting exactly which WiX features (MSLS, MSLC, Samples) exist on disk.
  * - In Vite dev or standalone web builds where `/__runtime/packs.json` is absent,
  *   both local language packs load dynamically from `languages/`.

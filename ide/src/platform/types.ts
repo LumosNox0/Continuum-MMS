@@ -23,6 +23,7 @@ export interface PreferencesAdapter {
 }
 
 export interface FileAdapter {
+  /** Rejects with an `AbortError` when the user cancels a native Save dialog. */
   saveFile(payload: SaveFilePayload): Promise<SaveFileResult>;
   copyText(text: string): Promise<boolean>;
 }

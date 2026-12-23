@@ -17,6 +17,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   build-msi:
     name: Build Continuum-MMS Windows MSI (WiX v4)
@@ -37,6 +40,19 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
+
+      - name: Setup Rust
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
 
       - name: Resolve package version
         id: version
@@ -78,10 +94,18 @@ jobs:
           npm test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Build IDE, compile MSLS/MSLC language packs, and stage MSI payload
+      - name: Build Tauri desktop app, compile MSLS/MSLC language packs, and stage MSI payload
         shell: pwsh
+        env:
+          CONTINUUM_VERSION: ${{ steps.version.outputs.value }}
         run: |
           npm run stage:msi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run desktop host tests
+        shell: pwsh
+        run: |
+          cargo test --manifest-path src-tauri/Cargo.toml --release --locked --features tauri/custom-protocol
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Restore WiX v4 project
@@ -113,6 +137,44 @@ jobs:
           Copy-Item $msi.FullName $dest
           "path=$dest" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Host "Built installer: $dest ($([math]::Round($msi.Length / 1MB, 2)) MB)"
+
+      - name: Install the MSI and smoke test the desktop app
+        shell: pwsh
+        env:
+          MSI: ${{ steps.artifact.outputs.path }}
+        run: |
+          $app = "$env:ProgramFiles\Continuum-MMS\Continuum-MMS.exe"
+          function Invoke-Msi([string[]] $msiArgs) {
+            $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList ($msiArgs + '/qn', '/norestart')
+            if ($p.ExitCode -ne 0) { throw "msiexec $msiArgs failed with exit code $($p.ExitCode)" }
+          }
+
+          # Opens the DevTools port the smoke test connects to. WebView2 ignores the
+          # equivalent environment variable for elevated processes, which CI jobs are.
+          $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item $policy -Force | Out-Null
+          New-ItemProperty $policy -Name 'Continuum-MMS.exe' -Value '--remote-debugging-port=9222' | Out-Null
+
+          # Everything selected
+          Invoke-Msi '/i', $env:MSI
+          node scripts/smoke-test-desktop.mjs $app --screenshot desktop-app.png
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Invoke-Msi '/x', $env:MSI
+          if (Test-Path $app) { throw "Uninstall left $app behind" }
+
+          # Optional features deselected
+          Invoke-Msi '/i', $env:MSI, 'ADDLOCAL=RootFeature,IDEFeature,MSLSFeature'
+          node scripts/smoke-test-desktop.mjs $app --packs msls --no-samples
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload desktop app screenshot
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Desktop-App-Screenshot
+          path: desktop-app.png
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload Windows MSI artifact
         uses: actions/upload-artifact@v4

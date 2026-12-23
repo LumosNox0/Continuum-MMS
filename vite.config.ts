@@ -25,8 +25,8 @@ const MIME_BY_EXT: Record<string, string> = {
 /**
  * Serves top-level samples/ under /samples/* during dev & preview and copies
  * samples/ into dist/samples/ only when building the standalone web bundle.
- * MSI staging skips dist/samples/ and packages top-level samples/ as an
- * optional WiX feature instead.
+ * Desktop builds skip dist/samples/, because the Windows installer packages
+ * top-level samples/ as an optional WiX feature instead.
  */
 function samplesAssetsPlugin(): Plugin {
   const attachMiddleware = (middlewares: {
@@ -67,7 +67,8 @@ function samplesAssetsPlugin(): Plugin {
       attachMiddleware(server.middlewares);
     },
     closeBundle() {
-      if (process.env.CONTINUUM_OMIT_DIST_SAMPLES === '1') return;
+      // Set by the Tauri CLI while it runs `beforeBuildCommand`.
+      if (process.env.TAURI_ENV_PLATFORM) return;
       const distSamples = path.join(ROOT_DIR, 'dist', 'samples');
       if (fs.existsSync(SAMPLES_DIR)) {
         fs.mkdirSync(path.dirname(distSamples), { recursive: true });
@@ -89,6 +90,9 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 3000,
     allowedHosts: true,
+    watch: {
+      ignored: ['**/src-tauri/**'],
+    },
     fs: {
       allow: [ROOT_DIR],
     },
