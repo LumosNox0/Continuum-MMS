@@ -14,6 +14,10 @@ installer/obj/
 *.msi
 *.local
 
+# Tauri desktop app
+src-tauri/target/
+src-tauri/gen/
+
 # Rust companion renderer
 rust-renderer/target/
 

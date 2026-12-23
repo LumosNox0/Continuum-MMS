@@ -109,7 +109,8 @@ class ExportJobStore {
       },
       fail: (err) => {
         this.controllers.delete(id);
-        if (controller.signal.aborted) {
+        const cancelled = err instanceof Error && err.name === 'AbortError';
+        if (controller.signal.aborted || cancelled) {
           patchJob({
             status: 'cancelled',
             cancellable: false,
