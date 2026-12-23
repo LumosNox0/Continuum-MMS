@@ -14,12 +14,20 @@ export interface GpuDrawUniforms {
   viewZoom?: number;
   viewCenterX?: number;
   viewCenterY?: number;
+  rms?: number;
+  bass?: number;
+  mid?: number;
+  high?: number;
+  mx?: number;
+  my?: number;
+  md?: number;
   params: Record<string, number>;
 }
 
 interface CachedProgram {
   program: WebGLProgram;
   uniforms: UniformLocations;
+  usesFeedback: boolean;
   lastUsed: number;
 }
 
@@ -32,6 +40,16 @@ interface UniformLocations {
   gamma: WebGLUniformLocation | null;
   viewZoom: WebGLUniformLocation | null;
   viewCenter: WebGLUniformLocation | null;
+  rms: WebGLUniformLocation | null;
+  bass: WebGLUniformLocation | null;
+  mid: WebGLUniformLocation | null;
+  high: WebGLUniformLocation | null;
+  prevFrame: WebGLUniformLocation | null;
+  mx: WebGLUniformLocation | null;
+  my: WebGLUniformLocation | null;
+  md: WebGLUniformLocation | null;
+  userTex: WebGLUniformLocation | null;
+  hasUserTex: WebGLUniformLocation | null;
   params: (WebGLUniformLocation | null)[];
 }
 
@@ -53,7 +71,8 @@ function hashShaderSource(src: string): string {
 /**
  * WebGL2 fullscreen-quad renderer for compiled FBMSL fragment shaders.
  * Includes an LRU shader program cache, presentation-only camera uniforms
- * (u_viewZoom / u_viewCenter), and direct canvas access for zero-copy GPU exports.
+ * (u_viewZoom / u_viewCenter), audio-reactive FFT uniforms, optional ping-pong
+ * feedback framebuffers (u_prevFrame), and direct canvas access for zero-copy exports.
  */
 export class WebGl2FieldRenderer {
   private gl: WebGL2RenderingContext | null = null;
@@ -63,6 +82,13 @@ export class WebGl2FieldRenderer {
   private useCounter = 0;
   private vao: WebGLVertexArrayObject | null = null;
   private paramNames: string[] = [];
+  private fbTex: [WebGLTexture | null, WebGLTexture | null] = [null, null];
+  private fb: [WebGLFramebuffer | null, WebGLFramebuffer | null] = [null, null];
+  private fbWidth = 0;
+  private fbHeight = 0;
+  private fbReadIdx = 0;
+  private userTex: WebGLTexture | null = null;
+  private hasUserImageFlag = false;
 
   constructor(private readonly canvas: HTMLCanvasElement, preserveDrawingBuffer = true) {
     const gl = canvas.getContext('webgl2', {
@@ -89,16 +115,128 @@ export class WebGl2FieldRenderer {
     return this.canvas;
   }
 
-  setShader(fragmentSource: string, paramNames: string[]): { ok: boolean; error?: string; cached?: boolean } {
+  private ensureFeedbackBuffers(width: number, height: number): boolean {
+    const gl = this.gl;
+    if (!gl) return false;
+    if (
+      this.fb[0] &&
+      this.fb[1] &&
+      this.fbTex[0] &&
+      this.fbTex[1] &&
+      this.fbWidth === width &&
+      this.fbHeight === height
+    ) {
+      return true;
+    }
+    this.disposeFeedbackBuffers();
+    for (let i = 0; i < 2; i++) {
+      const tex = gl.createTexture();
+      const fbo = gl.createFramebuffer();
+      if (!tex || !fbo) {
+        if (tex) gl.deleteTexture(tex);
+        if (fbo) gl.deleteFramebuffer(fbo);
+        this.disposeFeedbackBuffers();
+        return false;
+      }
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      gl.clearColor(0, 0, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      this.fbTex[i] = tex;
+      this.fb[i] = fbo;
+    }
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this.fbWidth = width;
+    this.fbHeight = height;
+    this.fbReadIdx = 0;
+    return true;
+  }
+
+  private disposeFeedbackBuffers(): void {
+    const gl = this.gl;
+    if (!gl) return;
+    for (let i = 0; i < 2; i++) {
+      if (this.fb[i]) {
+        gl.deleteFramebuffer(this.fb[i]);
+        this.fb[i] = null;
+      }
+      if (this.fbTex[i]) {
+        gl.deleteTexture(this.fbTex[i]);
+        this.fbTex[i] = null;
+      }
+    }
+    this.fbWidth = 0;
+    this.fbHeight = 0;
+    this.fbReadIdx = 0;
+  }
+
+  resetFeedback(): void {
+    const gl = this.gl;
+    if (!gl) return;
+    for (let i = 0; i < 2; i++) {
+      if (this.fb[i]) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.fb[i]);
+        gl.clearColor(0, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+      }
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this.fbReadIdx = 0;
+  }
+
+  setUserImage(source: TexImageSource | null): void {
+    const gl = this.gl;
+    if (!gl) return;
+    if (!source) {
+      if (this.userTex) {
+        gl.deleteTexture(this.userTex);
+        this.userTex = null;
+      }
+      this.hasUserImageFlag = false;
+      return;
+    }
+    if (!this.userTex) {
+      this.userTex = gl.createTexture();
+    }
+    if (!this.userTex) return;
+    gl.bindTexture(gl.TEXTURE_2D, this.userTex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    this.hasUserImageFlag = true;
+  }
+
+  hasUserImage(): boolean {
+    return this.hasUserImageFlag;
+  }
+
+  setShader(
+    fragmentSource: string,
+    paramNames: string[],
+    usesFeedback = false
+  ): { ok: boolean; error?: string; cached?: boolean } {
     const gl = this.gl;
     if (!gl || !this.vertexShader) return { ok: false, error: 'WebGL2 context unavailable.' };
 
-    const key = `${hashShaderSource(fragmentSource)}:${paramNames.length}`;
+    const key = `${hashShaderSource(fragmentSource)}:${paramNames.length}:${usesFeedback ? 1 : 0}`;
     const existing = this.programCache.get(key);
     if (existing) {
+      const switched = this.activeProgram !== existing;
       existing.lastUsed = ++this.useCounter;
       this.activeProgram = existing;
       this.paramNames = [...paramNames];
+      if (switched && existing.usesFeedback) this.resetFeedback();
       return { ok: true, cached: true };
     }
 
@@ -126,6 +264,7 @@ export class WebGl2FieldRenderer {
 
     const entry: CachedProgram = {
       program: prog,
+      usesFeedback,
       uniforms: {
         res: gl.getUniformLocation(prog, 'u_res'),
         time: gl.getUniformLocation(prog, 'u_time'),
@@ -135,6 +274,16 @@ export class WebGl2FieldRenderer {
         gamma: gl.getUniformLocation(prog, 'u_gamma'),
         viewZoom: gl.getUniformLocation(prog, 'u_viewZoom'),
         viewCenter: gl.getUniformLocation(prog, 'u_viewCenter'),
+        rms: gl.getUniformLocation(prog, 'u_rms'),
+        bass: gl.getUniformLocation(prog, 'u_bass'),
+        mid: gl.getUniformLocation(prog, 'u_mid'),
+        high: gl.getUniformLocation(prog, 'u_high'),
+        prevFrame: gl.getUniformLocation(prog, 'u_prevFrame'),
+        mx: gl.getUniformLocation(prog, 'u_mx'),
+        my: gl.getUniformLocation(prog, 'u_my'),
+        md: gl.getUniformLocation(prog, 'u_md'),
+        userTex: gl.getUniformLocation(prog, 'u_userTex'),
+        hasUserTex: gl.getUniformLocation(prog, 'u_hasUserTex'),
         params: paramNames.map((_, idx) => gl.getUniformLocation(prog, `u_p${idx}`)),
       },
       lastUsed: ++this.useCounter,
@@ -160,6 +309,7 @@ export class WebGl2FieldRenderer {
     this.programCache.set(key, entry);
     this.activeProgram = entry;
     this.paramNames = [...paramNames];
+    if (usesFeedback) this.resetFeedback();
     return { ok: true, cached: false };
   }
 
@@ -190,10 +340,23 @@ export class WebGl2FieldRenderer {
       this.canvas.height = u.height;
     }
 
+    const usePingPong = active.usesFeedback && this.ensureFeedbackBuffers(u.width, u.height);
+    const writeIdx = 1 - this.fbReadIdx;
+
     const locs = active.uniforms;
-    gl.viewport(0, 0, u.width, u.height);
     gl.useProgram(active.program);
     gl.bindVertexArray(this.vao);
+
+    if (usePingPong) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.fb[writeIdx]);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.fbTex[this.fbReadIdx]);
+      if (locs.prevFrame) gl.uniform1i(locs.prevFrame, 0);
+    } else {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+
+    gl.viewport(0, 0, u.width, u.height);
 
     if (locs.res) gl.uniform2f(locs.res, u.width, u.height);
     if (locs.time) gl.uniform1f(locs.time, u.time);
@@ -207,6 +370,20 @@ export class WebGl2FieldRenderer {
     if (locs.viewCenter) {
       gl.uniform2f(locs.viewCenter, u.viewCenterX ?? 0.0, u.viewCenterY ?? 0.0);
     }
+    if (locs.rms) gl.uniform1f(locs.rms, u.rms ?? 0.0);
+    if (locs.bass) gl.uniform1f(locs.bass, u.bass ?? 0.0);
+    if (locs.mid) gl.uniform1f(locs.mid, u.mid ?? 0.0);
+    if (locs.high) gl.uniform1f(locs.high, u.high ?? 0.0);
+    if (locs.mx) gl.uniform1f(locs.mx, u.mx ?? 0.0);
+    if (locs.my) gl.uniform1f(locs.my, u.my ?? 0.0);
+    if (locs.md) gl.uniform1f(locs.md, u.md ?? 0.0);
+    if (locs.hasUserTex) gl.uniform1f(locs.hasUserTex, this.hasUserImageFlag ? 1.0 : 0.0);
+    if (locs.userTex) {
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, this.hasUserImageFlag ? this.userTex : null);
+      gl.uniform1i(locs.userTex, 1);
+      gl.activeTexture(gl.TEXTURE0);
+    }
 
     for (let i = 0; i < this.paramNames.length; i++) {
       const loc = locs.params[i];
@@ -215,6 +392,15 @@ export class WebGl2FieldRenderer {
 
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
+
+    if (usePingPong) {
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.fb[writeIdx]);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+      gl.blitFramebuffer(0, 0, u.width, u.height, 0, 0, u.width, u.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      this.fbReadIdx = writeIdx;
+    }
   }
 
   /** Reads rendered pixels back for inspector luminance/color metrics (call throttled). */
@@ -229,6 +415,12 @@ export class WebGl2FieldRenderer {
   dispose(): void {
     const gl = this.gl;
     if (!gl) return;
+    this.disposeFeedbackBuffers();
+    if (this.userTex) {
+      gl.deleteTexture(this.userTex);
+      this.userTex = null;
+    }
+    this.hasUserImageFlag = false;
     for (const entry of this.programCache.values()) {
       gl.deleteProgram(entry.program);
     }

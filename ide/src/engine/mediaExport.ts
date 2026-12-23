@@ -7,6 +7,7 @@ import {
   ArrayBufferTarget as WebmArrayBufferTarget,
   Muxer as WebmMuxer,
 } from 'webm-muxer';
+import { encodeAnimatedGifBytes } from './gifEncoder';
 export function encodeWav16Bit(samples: Float32Array, sampleRate: number): Blob {
   const numChannels = 1;
   const bitsPerSample = 16;
@@ -64,6 +65,9 @@ export type ExportFormatId =
   | 'svg'
   | 'mp4'
   | 'webm'
+  | 'gif'
+  | 'spritesheet'
+  | 'glsl'
   | 'wav'
   | 'mp3'
   | 'csv';
@@ -578,4 +582,125 @@ export async function exportVideo(opts: VideoExportOptions): Promise<ExportResul
 
   if (recorder.state !== 'inactive') recorder.stop();
   return done;
+}
+
+export function encodeGlslFile(glslSource: string): ExportResult {
+  return {
+    blob: new Blob([glslSource], { type: 'text/plain;charset=utf-8' }),
+    ext: 'frag',
+    mime: 'text/plain',
+  };
+}
+
+export interface GifExportOptions {
+  width: number;
+  height: number;
+  fps: number;
+  duration: number;
+  renderFrameAt: (time: number) => HTMLCanvasElement | null;
+  onProgress?: (pct: number) => void;
+  signal?: AbortSignal;
+}
+
+export async function exportAnimatedGif(opts: GifExportOptions): Promise<ExportResult> {
+  // Keep GIF capture crisp and responsive (cap longest edge at 420px, max 120 frames)
+  const maxEdge = 420;
+  const scale = Math.min(1, maxEdge / Math.max(1, opts.width, opts.height));
+  const targetW = Math.max(16, Math.round(opts.width * scale));
+  const targetH = Math.max(16, Math.round(opts.height * scale));
+  const gifFps = Math.max(6, Math.min(20, Math.round(opts.fps)));
+  const duration = Math.max(0.25, Math.min(8, opts.duration));
+  const totalFrames = Math.max(2, Math.min(120, Math.round(duration * gifFps)));
+  const delayCs = Math.max(2, Math.round(100 / gifFps));
+
+  const stage = document.createElement('canvas');
+  stage.width = targetW;
+  stage.height = targetH;
+  const ctx = stage.getContext('2d', { willReadFrequently: true });
+  if (!ctx) throw new Error('Unable to create canvas for GIF encoding.');
+
+  const frames: Array<{ rgba: Uint8ClampedArray; delayCs: number }> = [];
+  for (let i = 0; i < totalFrames; i++) {
+    if (opts.signal?.aborted) {
+      throw new DOMException('Export cancelled.', 'AbortError');
+    }
+    const t = (i / totalFrames) * duration;
+    const src = opts.renderFrameAt(t);
+    if (!src) continue;
+    ctx.fillStyle = '#090d14';
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.drawImage(src, 0, 0, targetW, targetH);
+    const img = ctx.getImageData(0, 0, targetW, targetH);
+    frames.push({ rgba: new Uint8ClampedArray(img.data), delayCs });
+    if (i % 3 === 0 || i === totalFrames - 1) {
+      opts.onProgress?.(Math.round(((i + 1) / totalFrames) * 65));
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+
+  if (opts.signal?.aborted) {
+    throw new DOMException('Export cancelled.', 'AbortError');
+  }
+  opts.onProgress?.(75);
+  await new Promise((r) => setTimeout(r, 0));
+  const bytes = encodeAnimatedGifBytes({
+    width: targetW,
+    height: targetH,
+    frames,
+    defaultDelayCs: delayCs,
+    loopCount: 0,
+  });
+  opts.onProgress?.(100);
+  return {
+    blob: new Blob([bytes as BlobPart], { type: 'image/gif' }),
+    ext: 'gif',
+    mime: 'image/gif',
+  };
+}
+
+export interface SpriteSheetExportOptions {
+  width: number;
+  height: number;
+  duration: number;
+  frameCount?: number;
+  renderFrameAt: (time: number) => HTMLCanvasElement | null;
+  onProgress?: (pct: number) => void;
+  signal?: AbortSignal;
+}
+
+export async function exportSpriteSheet(opts: SpriteSheetExportOptions): Promise<ExportResult> {
+  const count = Math.max(4, Math.min(36, Math.round(opts.frameCount ?? 16)));
+  const cols = Math.ceil(Math.sqrt(count));
+  const rows = Math.ceil(count / cols);
+  const maxCell = 320;
+  const scale = Math.min(1, maxCell / Math.max(1, opts.width, opts.height));
+  const cellW = Math.max(32, Math.round(opts.width * scale));
+  const cellH = Math.max(32, Math.round(opts.height * scale));
+  const sheet = document.createElement('canvas');
+  sheet.width = cols * cellW;
+  sheet.height = rows * cellH;
+  const ctx = sheet.getContext('2d');
+  if (!ctx) throw new Error('Unable to create sprite sheet canvas.');
+  ctx.fillStyle = '#090d14';
+  ctx.fillRect(0, 0, sheet.width, sheet.height);
+
+  for (let i = 0; i < count; i++) {
+    if (opts.signal?.aborted) {
+      throw new DOMException('Export cancelled.', 'AbortError');
+    }
+    const t = count > 1 ? (i / count) * opts.duration : 0;
+    const src = opts.renderFrameAt(t);
+    if (src) {
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      ctx.drawImage(src, col * cellW, row * cellH, cellW, cellH);
+    }
+    if (i % 4 === 0 || i === count - 1) {
+      opts.onProgress?.(Math.round(((i + 1) / count) * 90));
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+  const result = await encodeRasterFromCanvas(sheet, 'png');
+  opts.onProgress?.(100);
+  return result;
 }

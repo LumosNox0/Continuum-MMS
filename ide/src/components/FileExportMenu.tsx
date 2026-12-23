@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, Download, FileCode2, FolderOpen, Save } from 'lucide-react';
+import { Check, ChevronDown, Download, FileCode2, FolderOpen, Link2, Save } from 'lucide-react';
 import { FbmslVariant } from '@languages/core/types';
 import { PackLoadStatus } from '@languages/core/packRegistry';
 import { ExportFormatId } from '../engine/mediaExport';
@@ -20,6 +20,7 @@ interface FileExportMenuProps {
   onSaveNative: () => void;
   onCreateFile: (variant: FbmslVariant) => void;
   onExportFormat: (format: ExportFormatId) => void;
+  onCopyShareLink?: () => void;
 }
 
 /**
@@ -35,9 +36,18 @@ export const FileExportMenu: React.FC<FileExportMenuProps> = ({
   onSaveNative,
   onCreateFile,
   onExportFormat,
+  onCopyShareLink,
 }) => {
   const [open, setOpen] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -116,6 +126,33 @@ export const FileExportMenu: React.FC<FileExportMenuProps> = ({
               .{activeVariant}
             </span>
           </button>
+          {onCopyShareLink && (
+            <button
+              type="button"
+              onClick={() => {
+                onCopyShareLink();
+                setLinkCopied(true);
+                if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+                copiedTimerRef.current = window.setTimeout(() => setLinkCopied(false), 1400);
+              }}
+              className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors cursor-pointer"
+              style={{ color: linkCopied ? 'var(--accent-primary)' : 'var(--text-primary)' }}
+              onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-elevated)')}
+              onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
+            >
+              <span className="flex items-center gap-2.5">
+                {linkCopied ? (
+                  <Check className="w-3.5 h-3.5" style={{ color: 'var(--accent-primary)' }} />
+                ) : (
+                  <Link2 className="w-3.5 h-3.5" style={{ color: 'var(--text-secondary)' }} />
+                )}
+                <span>{linkCopied ? 'Share Link Copied' : 'Copy Share Link'}</span>
+              </span>
+              <span className="font-mono-code text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                #s=
+              </span>
+            </button>
+          )}
           <div className="grid grid-cols-2 gap-1 px-2.5 py-1.5">
             {(['msls', 'mslc'] as FbmslVariant[]).map((v) => {
               const disabled =

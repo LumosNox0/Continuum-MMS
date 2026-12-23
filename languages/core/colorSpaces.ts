@@ -1,4 +1,4 @@
-import { hslToRgb } from './stdlib';
+import { cmykToRgb, hexToRgb, hslToRgb } from './stdlib';
 import { FbmslChannelBinding, FbmslColorSpaceSpec, FbmslIdentity } from './types';
 
 function clamp01(v: number): number {
@@ -88,6 +88,28 @@ export class ColorSpaceRegistry {
       hasAlpha: false,
       toRgba: (c) => {
         const [r, g, b] = yuvToRgb(c[0] ?? 0, c[1] ?? 0, c[2] ?? 0);
+        return [r, g, b, 1];
+      },
+    });
+
+    this.register({
+      id: 'CMYK',
+      label: 'Cyan, Magenta, Yellow, Key (Black)',
+      defaultChannels: ['C', 'M', 'Y', 'K'],
+      hasAlpha: false,
+      toRgba: (c) => {
+        const [r, g, b] = cmykToRgb(c[0] ?? 0, c[1] ?? 0, c[2] ?? 0, c[3] ?? 0);
+        return [r, g, b, 1];
+      },
+    });
+
+    this.register({
+      id: 'HEX',
+      label: 'Packed 24-bit Hex RGB (0xRRGGBB)',
+      defaultChannels: ['H'],
+      hasAlpha: false,
+      toRgba: (c) => {
+        const [r, g, b] = hexToRgb(c[0] ?? 0);
         return [r, g, b, 1];
       },
     });

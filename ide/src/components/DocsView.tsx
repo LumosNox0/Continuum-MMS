@@ -100,21 +100,38 @@ rad=cos(5.0*s)*0.86
 }`,
   },
   {
-    title: 'If / Then / Else & Bounded Loops (Static or Animated)',
-    note: 'Omit t for static visuals. Loops are safely capped at 256 iterations on both CPU and GPU.',
+    title: 'If / Then / Else & Bounded Loops (with break / continue)',
+    note: 'Omit t for static visuals. Loops are capped at 256 iterations on both CPU and GPU and support break / continue.',
     code: `let acc = 0.0;
-for k = 1 to 6 step 1 {
+for k = 1 to 12 step 1 {
+  if k % 2 == 0 then continue;
+  if acc > 1.2 then break;
   acc = acc + sin(r * k * 4.0) / k;
 }
-if acc > 0.3 then {
-  R(x, y) = 0.95;
-  G(x, y) = 0.45;
-  B(x, y) = 0.2;
-} else {
-  R(x, y) = if r < 0.8 then 0.15 else 0.05;
-  G(x, y) = 0.35;
-  B(x, y) = 0.78;
-}`,
+output rgb(acc * 0.6, acc * 0.4, 0.25 + r * 0.3);`,
+  },
+  {
+    title: 'Named Color Palettes & Local Arrays',
+    note: 'Declare reusable palettes in init / @init and sample them with palette(name, t). Arrays hold 1–32 floats with safe clamped indexing.',
+    code: `init {
+  palette sunset {
+    0.0: "#120c28";
+    0.5: "#e64966";
+    1.0: "#ffe4a1";
+  }
+}
+// Inside process.execute:
+let weights = [0.25, 0.5, 0.85, 1.0];
+let idx = floor(u * weights.length);
+let pos = vec2(x, y);
+output palette(sunset, fract(pos.len * weights[idx] + t * 0.2));`,
+  },
+  {
+    title: 'Future Roadmap Ideas',
+    note: 'Planned directions for future FBMSL versions: persistent frame feedback buffers (ping-pong history), user structs, audio biquad filters, and MIDI/OSC uniform bindings.',
+    code: `// Short-circuit && / || and ternary expressions are available now:
+let safeRatio = (abs(x) > 0.01 && r > 0.05) ? (y / x) : 0.0;
+let normLen = len2(norm2x(x, y), norm2y(x, y));`,
   },
 ];
 
@@ -172,7 +189,22 @@ const DIAGNOSTICS_REF = [
   {
     code: 'FBMSL_UNKNOWN_COLORSPACE',
     cause: 'Unregistered colour space identifier.',
-    fix: 'Use RGB, RGBA, HSV, HSL, YUV, or GRAY (or register a custom space in ColorSpaceRegistry).',
+    fix: 'Use RGB, RGBA, HSV, HSL, YUV, CMYK, HEX, or GRAY (or register a custom space in ColorSpaceRegistry).',
+  },
+  {
+    code: 'FBMSL_BREAK_OUTSIDE_LOOP / FBMSL_CONTINUE_OUTSIDE_LOOP',
+    cause: 'break or continue used outside a for, loop, or repeat block.',
+    fix: 'Move the control statement inside a bounded loop body.',
+  },
+  {
+    code: 'FBMSL_ARRAY_SIZE / FBMSL_UNKNOWN_MEMBER',
+    cause: 'Array literal has 0 or >32 elements, or member access uses an unsupported property name.',
+    fix: 'Keep arrays between 1 and 32 elements and use .x/.y/.z/.w/.r/.g/.b/.a/.len/.length.',
+  },
+  {
+    code: 'FBMSL_UNKNOWN_PALETTE / FBMSL_EMPTY_PALETTE',
+    cause: 'palette(name, t) references an undeclared palette or a palette with no color stops.',
+    fix: 'Declare the palette inside init / @init with at least one stop (e.g. 0.0: "#120c28").',
   },
   {
     code: 'CONVERT_FN_HOISTING / CONVERT_COMMENTS_LOSSY',
@@ -185,7 +217,7 @@ export const DocsView: React.FC<{ samplesAvailable?: boolean }> = ({ samplesAvai
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<string>('All');
 
-  const categories = ['All', 'Trigonometry', 'Algebra', 'Shaping', 'Synthesis', 'Noise', 'Output'];
+  const categories = ['All', 'Trigonometry', 'Algebra', 'Vector', 'Shaping', 'Synthesis', 'Noise', 'Palette', 'Output'];
   const colorSpaces = defaultColorSpaceRegistry.list();
 
   const filtered = useMemo(() => {
@@ -459,7 +491,7 @@ out=visual fmt=png clamp=on`}
               <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-editor)] p-3 text-xs space-y-1.5">
                 <div className="font-medium text-[var(--text-primary)]">Output Constructors</div>
                 <div className="font-mono-code text-[11px] text-[var(--syntax-builtin)] leading-relaxed">
-                  rgb(r, g, b) · rgba(r, g, b, a) · hsl(h, s, l) · hsv(h, s, v) · yuv(y, u, v) · gray(v) · vec2(x, y) · polar(r, ang)
+                  rgb(r, g, b) · rgba(r, g, b, a) · hsl(h, s, l) · hsv(h, s, v) · yuv(y, u, v) · cmyk(c, m, y, k) · hex(v) · gray(v) · vec2(x, y) · vec3(x, y, z) · polar(r, ang) · palette(name, t)
                 </div>
                 <div className="text-[var(--text-secondary)]">
                   In visual mode assign channels directly (<code className="font-mono-code text-[var(--text-secondary)]">R = ...</code>) or use <code className="font-mono-code text-[var(--text-secondary)]">output</code> / <code className="font-mono-code text-[var(--text-secondary)]">=&gt;</code>.

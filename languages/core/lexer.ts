@@ -187,7 +187,38 @@ export function lexFbmsl(
       continue;
     }
 
-    // Numbers
+    // Numbers (including 0xRRGGBB hex integer literals)
+    if (ch === '0' && (source[i + 1] === 'x' || source[i + 1] === 'X')) {
+      const start = i;
+      const startCol = col;
+      i += 2;
+      col += 2;
+      const hexStart = i;
+      while (i < len) {
+        const hc = source[i];
+        if ((hc >= '0' && hc <= '9') || (hc >= 'a' && hc <= 'f') || (hc >= 'A' && hc <= 'F')) {
+          i++;
+          col++;
+        } else {
+          break;
+        }
+      }
+      if (i === hexStart) {
+        diagnostics.push({
+          severity: 'error',
+          code: 'FBMSL_BAD_NUMBER',
+          message: `Invalid hexadecimal literal '${source.slice(start, i)}'. Expected hex digits after '${source.slice(start, start + 2)}'.`,
+          line,
+          column: startCol,
+          variant,
+          stage: 'lexer',
+        });
+      }
+      const raw = source.slice(start, i);
+      tokens.push({ kind: 'number', value: raw, span: makeSpan(start, line, startCol, raw.length) });
+      continue;
+    }
+
     if (isDigit(ch) || (ch === '.' && isDigit(source[i + 1]))) {
       const start = i;
       const startCol = col;
@@ -204,15 +235,28 @@ export function lexFbmsl(
         }
       }
       if (source[i] === 'e' || source[i] === 'E') {
+        const expStart = i;
         i++;
         col++;
         if (source[i] === '+' || source[i] === '-') {
           i++;
           col++;
         }
+        const digitStart = i;
         while (i < len && isDigit(source[i])) {
           i++;
           col++;
+        }
+        if (i === digitStart) {
+          diagnostics.push({
+            severity: 'error',
+            code: 'FBMSL_BAD_NUMBER',
+            message: `Invalid numeric exponent in '${source.slice(start, i)}'. Expected digits after '${source.slice(expStart, i)}'.`,
+            line,
+            column: startCol,
+            variant,
+            stage: 'lexer',
+          });
         }
       }
       const raw = source.slice(start, i);
@@ -324,5 +368,5 @@ function isIdentStart(ch: string | undefined): boolean {
 }
 
 function isIdentPart(ch: string | undefined): boolean {
-  return isIdentStart(ch) || isDigit(ch) || ch === '.';
+  return isIdentStart(ch) || isDigit(ch);
 }

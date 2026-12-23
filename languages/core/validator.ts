@@ -1,4 +1,4 @@
-import { MATH_CONSTANTS, SCALAR_FUNCTIONS } from './stdlib';
+import { MATH_CONSTANTS, OUTPUT_CONSTRUCTORS, SCALAR_FUNCTIONS } from './stdlib';
 import { ColorSpaceRegistry, defaultColorSpaceRegistry } from './colorSpaces';
 import { collectExprRefs } from './expr';
 import {
@@ -9,10 +9,10 @@ import {
   FbmslProgram,
 } from './types';
 
-const SPATIAL_FUNCS = new Set(['sample', 'neighbor', 'gradx', 'grady', 'laplace']);
-const TEMPORAL_FUNCS = new Set(['prev', 'history', 'frame_prev']);
+const SPATIAL_FUNCS = new Set(['sample', 'neighbor', 'gradx', 'grady', 'laplace', 'sample_img']);
+const TEMPORAL_FUNCS = new Set(['prev', 'history', 'frame_prev', 'prev_frame', 'prev_frame_uv']);
 const TEMPORAL_VARS = new Set(['t', 'time', 'frame', 'dur']);
-const COORD_VARS = new Set(['x', 'y', 'u', 'v', 'r', 'theta', 's', 'i', 'sr']);
+const COORD_VARS = new Set(['x', 'y', 'u', 'v', 'r', 'theta', 's', 'i', 'sr', 'rms', 'bass', 'mid', 'high', 'mx', 'my', 'md', 'has_img']);
 
 /**
  * Validates FBMSL semantic rules across BOTH MSLS and MSLC programs:
@@ -116,6 +116,34 @@ export function validateAndClassifyFbmsl(
     }
   }
 
+  // 2b. Validate declared palettes
+  const paletteNames = new Set<string>();
+  for (const pal of program.init.palettes ?? []) {
+    if (paletteNames.has(pal.name)) {
+      diagnostics.push({
+        severity: 'error',
+        code: 'FBMSL_DUPLICATE_PALETTE',
+        message: `Duplicate palette name '${pal.name}'.`,
+        line: pal.span.line,
+        column: pal.span.column,
+        variant: program.variant,
+        stage: 'semantic',
+      });
+    }
+    if (!pal.stops || pal.stops.length === 0) {
+      diagnostics.push({
+        severity: 'error',
+        code: 'FBMSL_EMPTY_PALETTE',
+        message: `Palette '${pal.name}' must define at least one color stop.`,
+        line: pal.span.line,
+        column: pal.span.column,
+        variant: program.variant,
+        stage: 'semantic',
+      });
+    }
+    paletteNames.add(pal.name);
+  }
+
   // Known identifiers at start of process
   const baseSymbols = new Set<string>([
     ...COORD_VARS,
@@ -124,6 +152,7 @@ export function validateAndClassifyFbmsl(
     ...program.init.params.map((p) => p.name),
     ...program.init.variables.map((v) => v.name),
     ...program.init.samples.map((s) => s.name),
+    ...paletteNames,
     ...channelNames,
   ]);
 
@@ -175,6 +204,42 @@ export function validateAndClassifyFbmsl(
         checkExpr(expr.consequent, localSymbols, orderIndex, activeStack);
         checkExpr(expr.alternate, localSymbols, orderIndex, activeStack);
         return;
+      case 'array': {
+        if (expr.elements.length === 0 || expr.elements.length > 32) {
+          diagnostics.push({
+            severity: 'error',
+            code: 'FBMSL_ARRAY_SIZE',
+            message: `Array literal length (${expr.elements.length}) must be between 1 and 32.`,
+            line: expr.span.line,
+            column: expr.span.column,
+            variant: program.variant,
+            stage: 'semantic',
+          });
+        }
+        expr.elements.forEach((el) => checkExpr(el, localSymbols, orderIndex, activeStack));
+        return;
+      }
+      case 'index': {
+        checkExpr(expr.target, localSymbols, orderIndex, activeStack);
+        checkExpr(expr.index, localSymbols, orderIndex, activeStack);
+        return;
+      }
+      case 'member': {
+        const VALID_PROPS = new Set(['x', 'y', 'z', 'w', 'r', 'g', 'b', 'a', 'len', 'length']);
+        if (!VALID_PROPS.has(expr.property)) {
+          diagnostics.push({
+            severity: 'error',
+            code: 'FBMSL_UNKNOWN_MEMBER',
+            message: `Unknown member '.${expr.property}'. Supported: .x, .y, .z, .w, .r, .g, .b, .a, .len, .length.`,
+            line: expr.span.line,
+            column: expr.span.column,
+            variant: program.variant,
+            stage: 'semantic',
+          });
+        }
+        checkExpr(expr.object, localSymbols, orderIndex, activeStack);
+        return;
+      }
       case 'compose': {
         const composeLocals = new Set(localSymbols);
         expr.params.forEach((p) => composeLocals.add(p));
@@ -189,8 +254,58 @@ export function validateAndClassifyFbmsl(
           expr.args.forEach((a) => checkExpr(a, localSymbols, orderIndex, activeStack));
           return;
         }
-        // Check output constructors when in curve/audio/visual output
-        if (['rgb', 'rgba', 'hsl', 'hsv', 'yuv', 'gray', 'vec2', 'polar'].includes(expr.name)) {
+        // Check palette/gradient sampling calls
+        if (
+          expr.name === 'palette' ||
+          expr.name === 'gradient' ||
+          expr.name === 'palette_r' ||
+          expr.name === 'palette_g' ||
+          expr.name === 'palette_b' ||
+          expr.name === 'gradient_r' ||
+          expr.name === 'gradient_g' ||
+          expr.name === 'gradient_b'
+        ) {
+          if (expr.args.length !== 2) {
+            diagnostics.push({
+              severity: 'error',
+              code: 'FBMSL_FN_ARITY',
+              message: `'${expr.name}' expects 2 arguments (paletteName, t), got ${expr.args.length}.`,
+              line: expr.span.line,
+              column: expr.span.column,
+              variant: program.variant,
+              stage: 'semantic',
+            });
+          } else {
+            const pArg = expr.args[0];
+            if (pArg.type !== 'ident' || !paletteNames.has(pArg.name)) {
+              diagnostics.push({
+                severity: 'error',
+                code: 'FBMSL_UNKNOWN_PALETTE',
+                message: `Unknown palette '${pArg.type === 'ident' ? pArg.name : '<expr>'}'. Declare it in init with 'palette <name>'.`,
+                line: pArg.span.line,
+                column: pArg.span.column,
+                variant: program.variant,
+                stage: 'semantic',
+              });
+            }
+            checkExpr(expr.args[1], localSymbols, orderIndex, activeStack);
+          }
+          return;
+        }
+        // Check output/vector constructors with strict arity validation
+        const ctorSpec = OUTPUT_CONSTRUCTORS[expr.name];
+        if (ctorSpec) {
+          if (!ctorSpec.arity.includes(expr.args.length)) {
+            diagnostics.push({
+              severity: 'error',
+              code: 'FBMSL_FN_ARITY',
+              message: `'${expr.name}' expects ${ctorSpec.arity.join(' or ')} argument(s), got ${expr.args.length}.`,
+              line: expr.span.line,
+              column: expr.span.column,
+              variant: program.variant,
+              stage: 'semantic',
+            });
+          }
           expr.args.forEach((a) => checkExpr(a, localSymbols, orderIndex, activeStack));
           return;
         }
@@ -286,8 +401,43 @@ export function validateAndClassifyFbmsl(
     }
   };
 
-  // Validate block-level (hoisted) functions
+  // Validate block-level (hoisted) functions including mutual recursion cycle detection
+  const visitState = new Map<string, 0 | 1 | 2>(); // 0=unvisited, 1=visiting, 2=done
+  const reportedCycles = new Set<string>();
+  const detectCycle = (fnName: string, pathStack: string[]) => {
+    const st = visitState.get(fnName) ?? 0;
+    if (st === 1) {
+      const key = [...pathStack.slice(pathStack.indexOf(fnName)), fnName].join('->');
+      if (!reportedCycles.has(key)) {
+        reportedCycles.add(key);
+        const fn = blockFunctions.get(fnName);
+        diagnostics.push({
+          severity: 'error',
+          code: 'FBMSL_FN_RECURSION',
+          message: `Recursive function call cycle detected: ${key}.`,
+          line: fn?.span.line ?? 1,
+          column: fn?.span.column ?? 1,
+          variant: program.variant,
+          stage: 'semantic',
+        });
+      }
+      return;
+    }
+    if (st === 2) return;
+    visitState.set(fnName, 1);
+    const fn = blockFunctions.get(fnName);
+    if (fn) {
+      const { calls } = collectExprRefs(fn.body);
+      for (const callee of calls) {
+        if (blockFunctions.has(callee)) {
+          detectCycle(callee, [...pathStack, fnName]);
+        }
+      }
+    }
+    visitState.set(fnName, 2);
+  };
   for (const fn of blockFunctions.values()) {
+    detectCycle(fn.name, []);
     const fnLocals = new Set(baseSymbols);
     fn.params.forEach((p) => fnLocals.add(p));
     checkExpr(fn.body, fnLocals, Infinity, new Set([fn.name]));
@@ -331,7 +481,11 @@ export function validateAndClassifyFbmsl(
     }
 
     const op = program.process.operations[ev.opIdx];
-    const validateOp = (targetOp: typeof op, scopeSymbols: Set<string>): { refs: Set<string>; calls: Set<string> } => {
+    const validateOp = (
+      targetOp: typeof op,
+      scopeSymbols: Set<string>,
+      loopDepth: number
+    ): { refs: Set<string>; calls: Set<string> } => {
       const aggRefs = new Set<string>();
       const aggCalls = new Set<string>();
 
@@ -340,19 +494,31 @@ export function validateAndClassifyFbmsl(
         r.calls.forEach((x) => aggCalls.add(x));
       };
 
-      if (targetOp.kind === 'if' && targetOp.branches) {
+      if (targetOp.kind === 'break' || targetOp.kind === 'continue') {
+        if (loopDepth <= 0) {
+          diagnostics.push({
+            severity: 'error',
+            code: targetOp.kind === 'break' ? 'FBMSL_BREAK_OUTSIDE_LOOP' : 'FBMSL_CONTINUE_OUTSIDE_LOOP',
+            message: `'${targetOp.kind}' can only be used inside a bounded 'for' or 'repeat' loop.`,
+            line: targetOp.span.line,
+            column: targetOp.span.column,
+            variant: program.variant,
+            stage: 'semantic',
+          });
+        }
+      } else if (targetOp.kind === 'if' && targetOp.branches) {
         for (const br of targetOp.branches) {
           checkExpr(br.condition, scopeSymbols, targetOp.orderIndex, new Set());
           mergeRefs(collectExprRefs(br.condition));
           const brScope = new Set(scopeSymbols);
           for (const inner of br.body) {
-            mergeRefs(validateOp(inner, brScope));
+            mergeRefs(validateOp(inner, brScope, loopDepth));
           }
         }
         if (targetOp.elseBody) {
           const elScope = new Set(scopeSymbols);
           for (const inner of targetOp.elseBody) {
-            mergeRefs(validateOp(inner, elScope));
+            mergeRefs(validateOp(inner, elScope, loopDepth));
           }
         }
       } else if (targetOp.kind === 'for' && targetOp.loop) {
@@ -367,7 +533,7 @@ export function validateAndClassifyFbmsl(
         const loopScope = new Set(scopeSymbols);
         loopScope.add(targetOp.loop.varName);
         for (const inner of targetOp.body ?? []) {
-          mergeRefs(validateOp(inner, loopScope));
+          mergeRefs(validateOp(inner, loopScope, loopDepth + 1));
         }
       } else {
         const opLocals = new Set(scopeSymbols);
@@ -405,7 +571,7 @@ export function validateAndClassifyFbmsl(
       return { refs: aggRefs, calls: aggCalls };
     };
 
-    validateOp(op, workingSymbols);
+    validateOp(op, workingSymbols, 0);
   }
 
   return diagnostics;
@@ -453,6 +619,7 @@ export function isFbmslProgramStatic(program: FbmslProgram | null): boolean {
       if ((op.body ?? []).some(hasTempOp)) return true;
       return false;
     }
+    if (op.kind === 'break' || op.kind === 'continue') return false;
     return isTempExpr(op.expr);
   };
 

@@ -1,4 +1,4 @@
-import { MATH_CONSTANTS, SCALAR_FUNCTIONS } from './stdlib';
+import { MATH_CONSTANTS, SCALAR_FUNCTIONS, safeMod, safePow, samplePaletteStops } from './stdlib';
 import { ColorSpaceRegistry, defaultColorSpaceRegistry } from './colorSpaces';
 import { optimizeFbmslProgram } from './optimizer';
 import { CompiledExecutor, FbmslExpr, FbmslFunctionDecl, FbmslOperation, FbmslProgram } from './types';
@@ -19,6 +19,8 @@ type ExecCapture = {
   hasCurveXY: boolean;
   curX: number;
   curY: number;
+  /** 0 = normal, 1 = break, 2 = continue */
+  loopControl: 0 | 1 | 2;
 };
 
 function clamp01(v: number): number {
@@ -44,6 +46,7 @@ function makeCapture(): ExecCapture {
     hasCurveXY: false,
     curX: 0,
     curY: 0,
+    loopControl: 0,
   };
 }
 
@@ -53,6 +56,7 @@ function resetCapture(c: ExecCapture): void {
   c.lastOutVal = null;
   c.hasVisualRgba = false;
   c.hasCurveXY = false;
+  c.loopControl = 0;
 }
 
 export interface FbmslEvalOptions {
@@ -61,7 +65,7 @@ export interface FbmslEvalOptions {
   disableOptimization?: boolean;
 }
 
-const COLOR_OUT_NAMES = new Set(['rgb', 'rgba', 'gray', 'hsl', 'hsv', 'yuv']);
+const COLOR_OUT_NAMES = new Set(['rgb', 'rgba', 'gray', 'hsl', 'hsv', 'yuv', 'cmyk', 'hex']);
 const CURVE_OUT_NAMES = new Set(['vec2', 'polar']);
 
 const BUILTIN_SLOTS = [
@@ -78,6 +82,14 @@ const BUILTIN_SLOTS = [
   'i',
   'sr',
   'dur',
+  'rms',
+  'bass',
+  'mid',
+  'high',
+  'mx',
+  'my',
+  'md',
+  'has_img',
 ] as const;
 
 /**
@@ -103,10 +115,24 @@ function getExactEarlyExitGuard(op: FbmslOperation): {
       return mentionsLoopVar(e.condition) || mentionsLoopVar(e.consequent) || mentionsLoopVar(e.alternate);
     }
     if (e.type === 'call') return e.args.some(mentionsLoopVar);
+    if (e.type === 'array') return e.elements.some(mentionsLoopVar);
+    if (e.type === 'index') return mentionsLoopVar(e.target) || mentionsLoopVar(e.index);
+    if (e.type === 'member') return mentionsLoopVar(e.object);
     if (e.type === 'compose') return e.steps.some((st) => mentionsLoopVar(st.expr));
     return false;
   };
   if (mentionsLoopVar(cond)) return null;
+  // Do not turn early-exit guard optimization on if body contains break/continue
+  const hasLoopCtrl = (list: FbmslOperation[]): boolean =>
+    list.some(
+      (x) =>
+        x.kind === 'break' ||
+        x.kind === 'continue' ||
+        (x.kind === 'if' &&
+          ((x.branches?.some((b) => hasLoopCtrl(b.body)) ?? false) ||
+            (x.elseBody ? hasLoopCtrl(x.elseBody) : false)))
+    );
+  if (hasLoopCtrl(inner.branches[0].body)) return null;
   return { condition: cond, body: inner.branches[0].body };
 }
 
@@ -216,13 +242,32 @@ export function createFbmslExecutor(
       expr.args.forEach(scanExpr);
       return;
     }
+    if (expr.type === 'array') {
+      expr.elements.forEach(scanExpr);
+      return;
+    }
+    if (expr.type === 'index') {
+      scanExpr(expr.target);
+      scanExpr(expr.index);
+      return;
+    }
+    if (expr.type === 'member') {
+      scanExpr(expr.object);
+      return;
+    }
     if (expr.type === 'compose') {
       expr.steps.forEach((s) => scanExpr(s.expr));
     }
   };
 
+  // Track array literals & vector expressions bound to variable names
+  const paletteMap = new Map((program.init.palettes ?? []).map((p) => [p.name, p.stops]));
+  const varArrayMeta = new Map<string, { len: number; baseSlot: number }>();
+  const varVecMeta = new Map<string, { slots: number[] }>();
+
   const scanOps = (ops: FbmslOperation[]): void => {
     for (const op of ops) {
+      if (op.kind === 'break' || op.kind === 'continue') continue;
       if (op.kind === 'if' && op.branches) {
         for (const br of op.branches) {
           scanExpr(br.condition);
@@ -236,7 +281,46 @@ export function createFbmslExecutor(
         if (op.loop.step) scanExpr(op.loop.step);
         if (op.body) scanOps(op.body);
       } else {
-        if (op.kind === 'variable' || op.kind === 'channel') getSlot(op.target);
+        if (op.kind === 'variable' || op.kind === 'channel') {
+          getSlot(op.target);
+          if (op.expr.type === 'array' && !varArrayMeta.has(op.target)) {
+            const baseSlot = slotMap.size;
+            for (let k = 0; k < op.expr.elements.length; k++) {
+              getSlot(`__arr_${op.target}_${k}`);
+            }
+            varArrayMeta.set(op.target, { len: op.expr.elements.length, baseSlot });
+          } else if (
+            op.expr.type === 'call' &&
+            (op.expr.name === 'vec2' ||
+              op.expr.name === 'vec3' ||
+              op.expr.name === 'rgb' ||
+              op.expr.name === 'rgba' ||
+              op.expr.name === 'cmyk' ||
+              op.expr.name === 'hex' ||
+              op.expr.name === 'hsv' ||
+              op.expr.name === 'hsl' ||
+              op.expr.name === 'yuv' ||
+              op.expr.name === 'palette' ||
+              op.expr.name === 'gradient' ||
+              op.expr.name === 'prev_frame' ||
+              op.expr.name === 'prev_frame_uv' ||
+              op.expr.name === 'sample_img') &&
+            !varVecMeta.has(op.target)
+          ) {
+            const count =
+              op.expr.name === 'vec2'
+                ? 2
+                : op.expr.name === 'rgba' ||
+                  op.expr.name === 'prev_frame' ||
+                  op.expr.name === 'prev_frame_uv' ||
+                  op.expr.name === 'sample_img'
+                ? 4
+                : 3;
+            const slots: number[] = [];
+            for (let k = 0; k < count; k++) slots.push(getSlot(`__vec_${op.target}_${k}`));
+            varVecMeta.set(op.target, { slots });
+          }
+        }
         scanExpr(op.expr);
       }
     }
@@ -259,7 +343,7 @@ export function createFbmslExecutor(
 
   // Pre-compile expressions into register-indexed closures
   const compileExpr = (expr: FbmslExpr, depth = 0): ExprThunk => {
-    if (depth > 24) return () => 0;
+    if (depth > 64) return () => 0;
     switch (expr.type) {
       case 'number': {
         const val = expr.value;
@@ -339,16 +423,16 @@ export function createFbmslExecutor(
           case '-': return (env) => l(env) - r(env);
           case '*': return (env) => l(env) * r(env);
           case '/': return (env) => { const rv = r(env); return rv === 0 ? 0 : l(env) / rv; };
-          case '%': return (env) => { const rv = r(env); return rv === 0 ? 0 : ((l(env) % rv) + rv) % rv; };
-          case '^': return (env) => { const lv = l(env); return Math.pow(lv > 0 ? lv : 0, r(env)); };
+          case '%': return (env) => safeMod(l(env), r(env));
+          case '^': return (env) => safePow(l(env), r(env));
           case '<': return (env) => (l(env) < r(env) ? 1 : 0);
           case '<=': return (env) => (l(env) <= r(env) ? 1 : 0);
           case '>': return (env) => (l(env) > r(env) ? 1 : 0);
           case '>=': return (env) => (l(env) >= r(env) ? 1 : 0);
           case '==': return (env) => (l(env) === r(env) ? 1 : 0);
           case '!=': return (env) => (l(env) !== r(env) ? 1 : 0);
-          case '&&': return (env) => (l(env) !== 0 && r(env) !== 0 ? 1 : 0);
-          case '||': return (env) => (l(env) !== 0 || r(env) !== 0 ? 1 : 0);
+          case '&&': return (env) => (l(env) !== 0 ? (r(env) !== 0 ? 1 : 0) : 0);
+          case '||': return (env) => (l(env) !== 0 ? 1 : (r(env) !== 0 ? 1 : 0));
           default: return () => 0;
         }
       }
@@ -357,6 +441,127 @@ export function createFbmslExecutor(
         const a = compileExpr(expr.consequent, depth + 1);
         const b = compileExpr(expr.alternate, depth + 1);
         return (env) => (c(env) !== 0 ? a(env) : b(env));
+      }
+      case 'array': {
+        const f0 = expr.elements[0] ? compileExpr(expr.elements[0], depth + 1) : () => 0;
+        return f0;
+      }
+      case 'index': {
+        const idxFn = compileExpr(expr.index, depth + 1);
+        if (expr.target.type === 'array') {
+          const elemFns = expr.target.elements.map((e) => compileExpr(e, depth + 1));
+          const len = elemFns.length;
+          if (len === 0) return () => 0;
+          return (env) => {
+            const rawIdx = Math.floor(idxFn(env));
+            const i = rawIdx < 0 ? 0 : rawIdx >= len ? len - 1 : rawIdx;
+            return elemFns[i](env);
+          };
+        }
+        if (expr.target.type === 'ident') {
+          const meta = varArrayMeta.get(expr.target.name);
+          if (meta && meta.len > 0) {
+            const base = meta.baseSlot;
+            const last = meta.len - 1;
+            return (env) => {
+              const rawIdx = Math.floor(idxFn(env));
+              const i = rawIdx < 0 ? 0 : rawIdx > last ? last : rawIdx;
+              return env[base + i];
+            };
+          }
+        }
+        return () => 0;
+      }
+      case 'member': {
+        const prop = expr.property;
+        if (prop === 'len' || prop === 'length') {
+          if (expr.object.type === 'array') {
+            const len = expr.object.elements.length;
+            return () => len;
+          }
+          if (expr.object.type === 'ident') {
+            const meta = varArrayMeta.get(expr.object.name);
+            if (meta) {
+              const len = meta.len;
+              return () => len;
+            }
+            const vMeta = varVecMeta.get(expr.object.name);
+            if (vMeta) {
+              const slots = vMeta.slots;
+              if (slots.length === 2) {
+                const s0 = slots[0];
+                const s1 = slots[1];
+                return (env) => Math.hypot(env[s0], env[s1]);
+              }
+              if (slots.length === 3) {
+                const s0 = slots[0];
+                const s1 = slots[1];
+                const s2 = slots[2];
+                return (env) => Math.hypot(env[s0], env[s1], env[s2]);
+              }
+              if (slots.length >= 4) {
+                const s0 = slots[0];
+                const s1 = slots[1];
+                const s2 = slots[2];
+                const s3 = slots[3];
+                return (env) => Math.sqrt(env[s0] * env[s0] + env[s1] * env[s1] + env[s2] * env[s2] + env[s3] * env[s3]);
+              }
+            }
+          }
+          if (expr.object.type === 'call') {
+            const nm = expr.object.name;
+            if (nm === 'vec2' || nm === 'vec3' || nm === 'rgb' || nm === 'rgba') {
+              const argFns = expr.object.args.map((a) => compileExpr(a, depth + 1));
+              return (env) => {
+                let sum = 0;
+                for (let k = 0; k < argFns.length; k++) {
+                  const v = argFns[k](env);
+                  sum += v * v;
+                }
+                return Math.sqrt(sum);
+              };
+            }
+          }
+          return () => 0;
+        }
+        const compIdx =
+          prop === 'x' || prop === 'r' ? 0 : prop === 'y' || prop === 'g' ? 1 : prop === 'z' || prop === 'b' ? 2 : 3;
+        if (expr.object.type === 'call') {
+          const nm = expr.object.name;
+          if (nm === 'palette' || nm === 'gradient') {
+            const palArg = expr.object.args[0];
+            const tFn = expr.object.args[1] ? compileExpr(expr.object.args[1], depth + 1) : () => 0;
+            const stops = palArg?.type === 'ident' ? paletteMap.get(palArg.name) : undefined;
+            if (stops && compIdx < 3) {
+              const ci = compIdx as 0 | 1 | 2;
+              return (env) => samplePaletteStops(stops, tFn(env))[ci];
+            }
+            return () => 0;
+          }
+          if (nm === 'vec2' || nm === 'vec3' || nm === 'rgb' || nm === 'rgba') {
+            const a = expr.object.args[compIdx];
+            return a ? compileExpr(a, depth + 1) : () => (compIdx === 3 ? 1 : 0);
+          }
+          if (nm === 'cmyk' || nm === 'hex' || nm === 'hsv' || nm === 'hsl' || nm === 'yuv') {
+            const spec = registry.get(nm.toUpperCase());
+            if (spec && compIdx < 4) {
+              const argFns = expr.object.args.map((a) => compileExpr(a, depth + 1));
+              const comps = new Array<number>(argFns.length);
+              return (env) => {
+                for (let k = 0; k < argFns.length; k++) comps[k] = argFns[k](env);
+                return spec.toRgba(comps)[compIdx];
+              };
+            }
+          }
+        }
+        if (expr.object.type === 'ident') {
+          const vMeta = varVecMeta.get(expr.object.name);
+          if (vMeta && compIdx < vMeta.slots.length) {
+            const s = vMeta.slots[compIdx];
+            return (env) => env[s];
+          }
+        }
+        return compileExpr(expr.object, depth + 1);
       }
       case 'compose': {
         const seed = compileExpr(expr.steps[0].expr, depth + 1);
@@ -384,6 +589,26 @@ export function createFbmslExecutor(
         if ((expr.name === 'sample' || expr.name === 'prev') && expr.args.length >= 1) {
           return compileExpr(expr.args[0], depth + 1);
         }
+        if (expr.name === 'prev_frame' || expr.name === 'prev_frame_uv' || expr.name === 'sample_img') {
+          return () => 0;
+        }
+
+        if (
+          (expr.name === 'palette_r' ||
+            expr.name === 'palette_g' ||
+            expr.name === 'palette_b' ||
+            expr.name === 'gradient_r' ||
+            expr.name === 'gradient_g' ||
+            expr.name === 'gradient_b') &&
+          expr.args.length >= 2
+        ) {
+          const palArg = expr.args[0];
+          const tFn = compileExpr(expr.args[1], depth + 1);
+          const stops = palArg.type === 'ident' ? paletteMap.get(palArg.name) : undefined;
+          const ch = expr.name.endsWith('_r') ? 0 : expr.name.endsWith('_g') ? 1 : 2;
+          if (stops) return (env) => samplePaletteStops(stops, tFn(env))[ch];
+          return () => 0;
+        }
 
         const userFn = fnMap.get(expr.name);
         if (userFn) {
@@ -394,18 +619,37 @@ export function createFbmslExecutor(
             expr.args[i] ? compileExpr(expr.args[i], depth + 1) : () => 0
           );
           const bodyThunk = compileExpr(userFn.body, depth + 1);
-          // Pre-allocated scratch arrays per call site (zero heap allocation in hot loops)
+          // Fast zero-alloc scratch for non-reentrant calls; stack-safe fallback for nested f(f(x))
           const saved = new Float64Array(n);
           const evaled = new Float64Array(n);
+          let inUse = false;
           return (env) => {
-            for (let i = 0; i < n; i++) evaled[i] = compiledArgs[i](env);
+            if (!inUse) {
+              inUse = true;
+              try {
+                for (let i = 0; i < n; i++) evaled[i] = compiledArgs[i](env);
+                for (let i = 0; i < n; i++) {
+                  const s = pSlots[i];
+                  saved[i] = env[s];
+                  env[s] = evaled[i];
+                }
+                const res = bodyThunk(env);
+                for (let i = 0; i < n; i++) env[pSlots[i]] = saved[i];
+                return Number.isFinite(res) ? res : 0;
+              } finally {
+                inUse = false;
+              }
+            }
+            const localEval = new Float64Array(n);
+            const localSave = new Float64Array(n);
+            for (let i = 0; i < n; i++) localEval[i] = compiledArgs[i](env);
             for (let i = 0; i < n; i++) {
               const s = pSlots[i];
-              saved[i] = env[s];
-              env[s] = evaled[i];
+              localSave[i] = env[s];
+              env[s] = localEval[i];
             }
             const res = bodyThunk(env);
-            for (let i = 0; i < n; i++) env[pSlots[i]] = saved[i];
+            for (let i = 0; i < n; i++) env[pSlots[i]] = localSave[i];
             return Number.isFinite(res) ? res : 0;
           };
         }
@@ -437,12 +681,8 @@ export function createFbmslExecutor(
             case 'min': return (env) => { const x = a0(env); const y = a1(env); return x < y ? x : y; };
             case 'max': return (env) => { const x = a0(env); const y = a1(env); return x > y ? x : y; };
             case 'step': return (env) => (a1(env) < a0(env) ? 0 : 1);
-            case 'pow': return (env) => { const x = a0(env); return Math.pow(x > 0 ? x : 0, a1(env)); };
-            case 'mod': return (env) => {
-              const x = a0(env);
-              const y = a1(env);
-              return y === 0 ? 0 : ((x % y) + y) % y;
-            };
+            case 'pow': return (env) => safePow(a0(env), a1(env));
+            case 'mod': return (env) => safeMod(a0(env), a1(env));
           }
         } else if (argc === 3) {
           const a0 = compileExpr(expr.args[0], depth + 1);
@@ -523,9 +763,19 @@ export function createFbmslExecutor(
   const frameUniformOps: FbmslOperation[] = [];
   const hotOps: FbmslOperation[] = [];
   for (const op of allOps) {
-    if (op.kind === 'variable' && staticVarNames.has(op.target)) {
+    if (
+      op.kind === 'variable' &&
+      staticVarNames.has(op.target) &&
+      !varArrayMeta.has(op.target) &&
+      !varVecMeta.has(op.target)
+    ) {
       staticOps.push(op);
-    } else if (op.kind === 'variable' && frameUniformVarNames.has(op.target)) {
+    } else if (
+      op.kind === 'variable' &&
+      frameUniformVarNames.has(op.target) &&
+      !varArrayMeta.has(op.target) &&
+      !varVecMeta.has(op.target)
+    ) {
       frameUniformOps.push(op);
     } else {
       hotOps.push(op);
@@ -537,6 +787,16 @@ export function createFbmslExecutor(
   // Pre-compile process operations into direct register-slot runners
   const compileOpList = (list: FbmslOperation[]): OpRunner => {
     const runners: OpRunner[] = list.map((op) => {
+      if (op.kind === 'break') {
+        return (_env, capture) => {
+          capture.loopControl = 1;
+        };
+      }
+      if (op.kind === 'continue') {
+        return (_env, capture) => {
+          capture.loopControl = 2;
+        };
+      }
       if (op.kind === 'if' && op.branches) {
         if (op.branches.length === 1 && (!op.elseBody || op.elseBody.length === 0)) {
           const cond = compileExpr(op.branches[0].condition);
@@ -620,12 +880,37 @@ export function createFbmslExecutor(
             }
             env[lvSlot] = val;
             bodyRun(env, capture);
+            if (capture.loopControl === 1) {
+              capture.loopControl = 0;
+              break;
+            }
+            if (capture.loopControl === 2) {
+              capture.loopControl = 0;
+            }
             val += step;
           }
         };
       }
 
       if (op.kind === 'output') {
+        if (
+          op.expr.type === 'call' &&
+          (op.expr.name === 'palette' || op.expr.name === 'gradient') &&
+          op.expr.args.length >= 2
+        ) {
+          const palArg = op.expr.args[0];
+          const tFn = compileExpr(op.expr.args[1]);
+          const stops = palArg.type === 'ident' ? paletteMap.get(palArg.name) : undefined;
+          return (env, capture) => {
+            const rgb = stops ? samplePaletteStops(stops, tFn(env)) : ([0, 0, 0] as [number, number, number]);
+            capture.hasOutput = true;
+            capture.hasVisualRgba = true;
+            capture.visR = applyRenderTone(rgb[0]);
+            capture.visG = applyRenderTone(rgb[1]);
+            capture.visB = applyRenderTone(rgb[2]);
+            capture.visA = 1;
+          };
+        }
         if (op.expr.type === 'call' && COLOR_OUT_NAMES.has(op.expr.name)) {
           const name = op.expr.name;
           if (name === 'rgb' || name === 'rgba') {
@@ -701,6 +986,63 @@ export function createFbmslExecutor(
       }
 
       const targetSlot = getSlot(op.target);
+      if (op.expr.type === 'array' && varArrayMeta.has(op.target)) {
+        const meta = varArrayMeta.get(op.target)!;
+        const elemFns = op.expr.elements.map((e) => compileExpr(e));
+        const base = meta.baseSlot;
+        return (env) => {
+          for (let k = 0; k < elemFns.length; k++) {
+            env[base + k] = elemFns[k](env);
+          }
+          env[targetSlot] = elemFns.length > 0 ? env[base] : 0;
+        };
+      }
+      if (op.expr.type === 'call' && varVecMeta.has(op.target)) {
+        const vMeta = varVecMeta.get(op.target)!;
+        if (op.expr.name === 'palette' || op.expr.name === 'gradient') {
+          const palArg = op.expr.args[0];
+          const tFn = op.expr.args[1] ? compileExpr(op.expr.args[1]) : () => 0;
+          const stops = palArg?.type === 'ident' ? paletteMap.get(palArg.name) : undefined;
+          const s0 = vMeta.slots[0];
+          const s1 = vMeta.slots[1];
+          const s2 = vMeta.slots[2];
+          return (env) => {
+            const rgb = stops ? samplePaletteStops(stops, tFn(env)) : ([0, 0, 0] as [number, number, number]);
+            env[s0] = rgb[0];
+            env[s1] = rgb[1];
+            env[s2] = rgb[2];
+            env[targetSlot] = rgb[0];
+          };
+        }
+        if (
+          op.expr.name === 'cmyk' ||
+          op.expr.name === 'hex' ||
+          op.expr.name === 'hsv' ||
+          op.expr.name === 'hsl' ||
+          op.expr.name === 'yuv'
+        ) {
+          const spec = registry.get(op.expr.name.toUpperCase());
+          if (spec) {
+            const argFns = op.expr.args.map((a) => compileExpr(a));
+            const comps = new Array<number>(argFns.length);
+            const slots = vMeta.slots;
+            return (env) => {
+              for (let k = 0; k < argFns.length; k++) comps[k] = argFns[k](env);
+              const rgba = spec.toRgba(comps);
+              for (let k = 0; k < slots.length; k++) env[slots[k]] = rgba[k] ?? 0;
+              env[targetSlot] = slots.length > 0 ? env[slots[0]] : 0;
+            };
+          }
+        }
+        const argFns = vMeta.slots.map((_, k) => (op.expr.type === 'call' && op.expr.args[k] ? compileExpr(op.expr.args[k]) : () => 0));
+        const slots = vMeta.slots;
+        return (env) => {
+          for (let k = 0; k < slots.length; k++) {
+            env[slots[k]] = argFns[k](env);
+          }
+          env[targetSlot] = slots.length > 0 ? env[slots[0]] : 0;
+        };
+      }
       if (!trackLastVal) {
         if (op.expr.type === 'number') {
           const lit = op.expr.value;
@@ -723,38 +1065,11 @@ export function createFbmslExecutor(
 
     if (runners.length === 0) return () => {};
     if (runners.length === 1) return runners[0];
-    if (runners.length === 2) {
-      const r0 = runners[0];
-      const r1 = runners[1];
-      return (env, capture) => {
-        r0(env, capture);
-        r1(env, capture);
-      };
-    }
-    if (runners.length === 3) {
-      const r0 = runners[0];
-      const r1 = runners[1];
-      const r2 = runners[2];
-      return (env, capture) => {
-        r0(env, capture);
-        r1(env, capture);
-        r2(env, capture);
-      };
-    }
-    if (runners.length === 4) {
-      const r0 = runners[0];
-      const r1 = runners[1];
-      const r2 = runners[2];
-      const r3 = runners[3];
-      return (env, capture) => {
-        r0(env, capture);
-        r1(env, capture);
-        r2(env, capture);
-        r3(env, capture);
-      };
-    }
     return (env, capture) => {
-      for (let i = 0; i < runners.length; i++) runners[i](env, capture);
+      for (let i = 0; i < runners.length; i++) {
+        runners[i](env, capture);
+        if (capture.loopControl !== 0) return;
+      }
     };
   };
 
@@ -839,6 +1154,31 @@ export function createFbmslExecutor(
     outRgba[3] = rgba[3];
   };
 
+  const hasScalarOutputOp = (list: FbmslOperation[]): boolean => {
+    for (const op of list) {
+      if (op.kind === 'output') {
+        if (
+          !(
+            op.expr.type === 'call' &&
+            (COLOR_OUT_NAMES.has(op.expr.name) ||
+              CURVE_OUT_NAMES.has(op.expr.name) ||
+              op.expr.name === 'palette' ||
+              op.expr.name === 'gradient')
+          )
+        ) {
+          return true;
+        }
+      } else if (op.kind === 'if') {
+        if (op.branches?.some((b) => hasScalarOutputOp(b.body))) return true;
+        if (op.elseBody && hasScalarOutputOp(op.elseBody)) return true;
+      } else if (op.kind === 'for' && op.body && hasScalarOutputOp(op.body)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const isCurveAudioMode = program.render.mode === 'curve' && hasScalarOutputOp(allOps);
+
   const evalAudioSample = (
     effT: number,
     effFrame: number,
@@ -858,11 +1198,12 @@ export function createFbmslExecutor(
     if (frameUniformOps.length > 0) runFrameUniformOps(workEnv, scratchCapture);
     runHotOps(workEnv, scratchCapture);
 
-    const finalVal = isAvMode
-      ? scratchCapture.lastOutVal !== null
-        ? scratchCapture.lastOutVal
-        : workEnv[sAudio] || workEnv[sSound] || 0
-      : scratchCapture.lastVal;
+    const finalVal =
+      isAvMode || isCurveAudioMode
+        ? scratchCapture.lastOutVal !== null
+          ? scratchCapture.lastOutVal
+          : workEnv[sAudio] || workEnv[sSound] || 0
+        : scratchCapture.lastVal;
     if (renderClamp) {
       return Number.isFinite(finalVal) ? fastClamp(finalVal, -1, 1) : 0;
     }
@@ -917,6 +1258,7 @@ export function createFbmslExecutor(
 
   return {
     optimization: optResult?.stats,
+    hasAudio: program.render.mode === 'audio' || isAvMode || isCurveAudioMode,
     program: compatProgram,
     prepareParams: () => {},
     evaluateField(x, y, u, v, t, params, outRgb) {

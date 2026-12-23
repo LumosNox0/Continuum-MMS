@@ -103,7 +103,7 @@ export function analyzeFieldPixels(pixels: Uint8ClampedArray): FieldMetrics {
 }
 
 // In-place radix-2 Cooley-Tukey FFT
-function fftRadix2(real: Float32Array, imag: Float32Array) {
+export function fftRadix2(real: Float32Array, imag: Float32Array) {
   const n = real.length;
   let j = 0;
   for (let i = 0; i < n; i++) {
@@ -140,6 +140,100 @@ function fftRadix2(real: Float32Array, imag: Float32Array) {
       }
     }
   }
+}
+
+export interface AudioBands {
+  rms: number;
+  bass: number;
+  mid: number;
+  high: number;
+  bins: Float32Array;
+}
+
+const bandFftSize = 1024;
+const bandReal = new Float32Array(bandFftSize);
+const bandImag = new Float32Array(bandFftSize);
+const bandHann = (() => {
+  const w = new Float32Array(bandFftSize);
+  for (let i = 0; i < bandFftSize; i++) {
+    w[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (bandFftSize - 1)));
+  }
+  return w;
+})();
+
+/**
+ * Computes normalized real-time RMS, bass/mid/high band energies, and FFT spectrum bins
+ * around `timeSeconds` from a mono PCM buffer.
+ */
+export function computeAudioBands(
+  samples: Float32Array | null | undefined,
+  sampleRate: number,
+  timeSeconds: number,
+  outBins?: Float32Array
+): AudioBands {
+  const binCount = outBins ? outBins.length : 48;
+  const bins = outBins ?? new Float32Array(binCount);
+  if (!samples || samples.length === 0 || sampleRate <= 0) {
+    bins.fill(0);
+    return { rms: 0, bass: 0, mid: 0, high: 0, bins };
+  }
+
+  const center = Math.floor(timeSeconds * sampleRate);
+  const start = center - (bandFftSize >> 1);
+  let sumSq = 0;
+  for (let i = 0; i < bandFftSize; i++) {
+    const idx = start + i;
+    const s = idx >= 0 && idx < samples.length ? samples[idx] : 0;
+    sumSq += s * s;
+    bandReal[i] = s * bandHann[i];
+    bandImag[i] = 0;
+  }
+  const rms = Math.min(1, Math.sqrt(sumSq / bandFftSize) * 1.8);
+
+  fftRadix2(bandReal, bandImag);
+  const half = bandFftSize >> 1;
+  const binHz = sampleRate / bandFftSize;
+  const invScale = 1 / (bandFftSize * 0.22);
+
+  let bassSum = 0;
+  let bassN = 0;
+  let midSum = 0;
+  let midN = 0;
+  let highSum = 0;
+  let highN = 0;
+
+  for (let k = 1; k < half; k++) {
+    const mag = Math.hypot(bandReal[k], bandImag[k]) * invScale;
+    const freq = k * binHz;
+    if (freq < 220) {
+      bassSum += mag;
+      bassN++;
+    } else if (freq < 2200) {
+      midSum += mag;
+      midN++;
+    } else if (freq < 10000) {
+      highSum += mag;
+      highN++;
+    }
+  }
+
+  const bass = Math.min(1, bassN > 0 ? bassSum / bassN : 0);
+  const mid = Math.min(1, midN > 0 ? (midSum / midN) * 2.2 : 0);
+  const high = Math.min(1, highN > 0 ? (highSum / highN) * 4.0 : 0);
+
+  const maxBin = Math.floor(half * 0.48);
+  for (let b = 0; b < binCount; b++) {
+    const f0 = Math.max(1, Math.floor(Math.pow(b / binCount, 1.85) * maxBin));
+    const f1 = Math.max(f0 + 1, Math.floor(Math.pow((b + 1) / binCount, 1.85) * maxBin));
+    let peak = 0;
+    for (let k = f0; k < Math.min(half, f1); k++) {
+      const m = Math.hypot(bandReal[k], bandImag[k]) * invScale;
+      if (m > peak) peak = m;
+    }
+    bins[b] = Math.max(0, Math.min(1, Math.log10(1 + 5.5 * peak)));
+  }
+
+  return { rms, bass, mid, high, bins };
 }
 
 export function analyzeAudioBuffer(samples: Float32Array, sampleRate: number): AudioMetrics {

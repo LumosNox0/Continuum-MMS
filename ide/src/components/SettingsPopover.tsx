@@ -1,9 +1,24 @@
-import React, { useEffect, useRef } from 'react';
-import { BookOpen, Code2, PanelLeft, RotateCcw, Settings, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BookOpen,
+  Check,
+  ChevronDown,
+  Code2,
+  RotateCcw,
+  Search,
+  Settings,
+  X,
+} from 'lucide-react';
 import {
   ACCENT_PRESETS,
   DEFAULT_PREFERENCES,
+  FontOption,
+  getThemePreset,
+  MONO_FONT_OPTIONS,
+  THEME_CATEGORIES,
   THEME_PRESETS,
+  ThemePresetMeta,
+  UI_FONT_OPTIONS,
   WorkspacePreferences,
 } from '../platform/preferences';
 
@@ -22,6 +37,422 @@ const UI_SCALE_OPTIONS = [
   { label: 'Large', value: 1.08 },
 ];
 
+const ShowcaseSpheres: React.FC<{ swatches: [string, string, string]; size?: 'sm' | 'md' }> = ({
+  swatches,
+  size = 'sm',
+}) => {
+  const cls = size === 'md' ? 'w-3.5 h-3.5' : 'w-3 h-3';
+  return (
+    <span className="flex items-center -space-x-1 shrink-0" aria-hidden="true">
+      {swatches.map((hex, i) => (
+        <span
+          key={i}
+          className={`${cls} rounded-full border border-black/30`}
+          style={{
+            backgroundColor: hex,
+            boxShadow: 'inset 0 1px 1px rgba(255,255,255,0.2)',
+          }}
+        />
+      ))}
+    </span>
+  );
+};
+
+interface ThemeDropdownProps {
+  value: ThemePresetMeta;
+  onSelect: (theme: ThemePresetMeta) => void;
+}
+
+const ThemeDropdown: React.FC<ThemeDropdownProps> = ({ value, onSelect }) => {
+  const [isOpen, setIsOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [activeIndex, setActiveIndex] = useState(0);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  const grouped = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return THEME_CATEGORIES.map((category) => ({
+      category,
+      items: THEME_PRESETS.filter(
+        (t) =>
+          t.category === category &&
+          (!q ||
+            t.label.toLowerCase().includes(q) ||
+            t.category.toLowerCase().includes(q) ||
+            t.fontLabel.toLowerCase().includes(q))
+      ),
+    })).filter((g) => g.items.length > 0);
+  }, [query]);
+
+  const flatItems = useMemo(() => grouped.flatMap((g) => g.items), [grouped]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setQuery('');
+    const idx = THEME_PRESETS.findIndex((t) => t.id === value.id);
+    setActiveIndex(Math.max(0, idx));
+    const timer = window.setTimeout(() => searchRef.current?.focus(), 0);
+    const onDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setIsOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('mousedown', onDown);
+    };
+  }, [isOpen, value.id]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const item = listRef.current?.querySelector<HTMLElement>(`[data-theme-idx="${activeIndex}"]`);
+    item?.scrollIntoView({ block: 'nearest' });
+  }, [activeIndex, isOpen]);
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (!isOpen) {
+      if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        setIsOpen(true);
+      }
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveIndex((prev) => (flatItems.length ? (prev + 1) % flatItems.length : 0));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIndex((prev) => (flatItems.length ? (prev - 1 + flatItems.length) % flatItems.length : 0));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const target = flatItems[activeIndex];
+      if (target) {
+        onSelect(target);
+        setIsOpen(false);
+      }
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      setIsOpen(false);
+    }
+  };
+
+  let runningIndex = 0;
+
+  return (
+    <div ref={wrapRef} className="relative" onKeyDown={handleKeyDown}>
+      <button
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={isOpen}
+        aria-label={`Select theme, current ${value.label}`}
+        onClick={() => setIsOpen((v) => !v)}
+        className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border text-left transition-colors cursor-pointer"
+        style={{
+          backgroundColor: isOpen ? 'var(--bg-elevated)' : 'var(--bg-surface)',
+          borderColor: isOpen ? 'var(--accent-primary)' : 'var(--border-subtle)',
+          color: 'var(--text-primary)',
+        }}
+      >
+        <span className="flex items-center gap-2 min-w-0">
+          <ShowcaseSpheres swatches={value.swatches} size="md" />
+          <span className="text-[11px] font-medium truncate">{value.label}</span>
+        </span>
+        <span className="flex items-center gap-1.5 shrink-0">
+          <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+            {value.isDark ? 'Dark' : 'Light'}
+          </span>
+          <ChevronDown
+            className={`w-3.5 h-3.5 transition-transform ${isOpen ? 'rotate-180' : ''}`}
+            style={{ color: 'var(--text-muted)' }}
+          />
+        </span>
+      </button>
+
+      {isOpen && (
+        <div
+          className="mt-1.5 rounded-md border overflow-hidden shadow-lg"
+          style={{
+            backgroundColor: 'var(--bg-canvas)',
+            borderColor: 'var(--border-strong)',
+          }}
+        >
+          <div
+            className="flex items-center gap-1.5 px-2.5 py-1.5 border-b"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
+            <Search className="w-3 h-3 shrink-0" style={{ color: 'var(--text-muted)' }} />
+            <input
+              ref={searchRef}
+              type="text"
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setActiveIndex(0);
+              }}
+              placeholder="Filter 28 themes..."
+              className="w-full bg-transparent text-[11px] outline-none"
+              style={{ color: 'var(--text-primary)' }}
+            />
+            {query && (
+              <button
+                type="button"
+                aria-label="Clear theme filter"
+                onClick={() => {
+                  setQuery('');
+                  setActiveIndex(0);
+                }}
+                className="p-0.5 opacity-60 hover:opacity-100 cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+          <div ref={listRef} role="listbox" aria-label="Theme presets" className="max-h-56 overflow-y-auto py-1">
+            {grouped.length === 0 ? (
+              <div className="px-3 py-3 text-[11px] text-center" style={{ color: 'var(--text-muted)' }}>
+                No themes match “{query}”
+              </div>
+            ) : (
+              grouped.map((group, gIdx) => (
+                <div
+                  key={group.category}
+                  className={gIdx > 0 ? 'mt-1 pt-1 border-t' : ''}
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                >
+                  <div
+                    className="px-2.5 py-1 text-[10px] font-medium"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {group.category}
+                  </div>
+                  {group.items.map((item) => {
+                    const idx = runningIndex++;
+                    const selected = item.id === value.id;
+                    const focused = idx === activeIndex;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="option"
+                        data-theme-idx={idx}
+                        aria-selected={selected}
+                        onMouseEnter={() => setActiveIndex(idx)}
+                        onClick={() => {
+                          onSelect(item);
+                          setIsOpen(false);
+                        }}
+                        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left transition-colors cursor-pointer"
+                        style={{
+                          backgroundColor: selected
+                            ? 'var(--accent-soft)'
+                            : focused
+                            ? 'var(--bg-elevated)'
+                            : 'transparent',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <ShowcaseSpheres swatches={item.swatches} />
+                          <span className="min-w-0">
+                            <span className="block text-[11px] font-medium truncate leading-tight">
+                              {item.label}
+                            </span>
+                            <span
+                              className="block text-[9.5px] truncate leading-tight"
+                              style={{ color: 'var(--text-muted)' }}
+                            >
+                              {item.fontLabel}
+                            </span>
+                          </span>
+                        </span>
+                        {selected && (
+                          <Check className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent-primary)' }} />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+interface FontDropdownProps {
+  label: string;
+  options: FontOption[];
+  selectedId: string;
+  swatches: [string, string, string];
+  themeDefaultStack: string;
+  onSelect: (id: string) => void;
+}
+
+const FontDropdown: React.FC<FontDropdownProps> = ({
+  label,
+  options,
+  selectedId,
+  swatches,
+  themeDefaultStack,
+  onSelect,
+}) => {
+  const [isOpen, setIsOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  const selected = options.find((o) => o.id === selectedId) ?? options[0];
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const idx = options.findIndex((o) => o.id === selected.id);
+    setActiveIndex(Math.max(0, idx));
+    const onDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setIsOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [isOpen, options, selected.id]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const item = listRef.current?.querySelector<HTMLElement>(`[data-font-idx="${activeIndex}"]`);
+    item?.scrollIntoView({ block: 'nearest' });
+  }, [activeIndex, isOpen]);
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (!isOpen) {
+      if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        setIsOpen(true);
+      }
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev + 1) % options.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev - 1 + options.length) % options.length);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const target = options[activeIndex];
+      if (target) {
+        onSelect(target.id);
+        setIsOpen(false);
+      }
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      setIsOpen(false);
+    }
+  };
+
+  const previewFont = selected.stack || themeDefaultStack;
+
+  return (
+    <div ref={wrapRef} className="space-y-1" onKeyDown={handleKeyDown}>
+      <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+        {label}
+      </div>
+      <button
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={isOpen}
+        aria-label={`${label}, current ${selected.label}`}
+        onClick={() => setIsOpen((v) => !v)}
+        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border text-left transition-colors cursor-pointer"
+        style={{
+          backgroundColor: isOpen ? 'var(--bg-elevated)' : 'var(--bg-surface)',
+          borderColor: isOpen ? 'var(--accent-primary)' : 'var(--border-subtle)',
+          color: 'var(--text-primary)',
+        }}
+      >
+        <span className="flex items-center gap-2 min-w-0">
+          <ShowcaseSpheres swatches={swatches} />
+          <span
+            className="text-[11px] font-medium truncate"
+            style={{ fontFamily: previewFont }}
+          >
+            {selected.label}
+          </span>
+        </span>
+        <ChevronDown
+          className={`w-3.5 h-3.5 shrink-0 transition-transform ${isOpen ? 'rotate-180' : ''}`}
+          style={{ color: 'var(--text-muted)' }}
+        />
+      </button>
+
+      {isOpen && (
+        <div
+          ref={listRef}
+          role="listbox"
+          aria-label={label}
+          className="max-h-48 overflow-y-auto py-1 rounded-md border shadow-lg"
+          style={{
+            backgroundColor: 'var(--bg-canvas)',
+            borderColor: 'var(--border-strong)',
+          }}
+        >
+          {options.map((opt, idx) => {
+            const isSelected = opt.id === selected.id;
+            const focused = idx === activeIndex;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                role="option"
+                data-font-idx={idx}
+                aria-selected={isSelected}
+                onMouseEnter={() => setActiveIndex(idx)}
+                onClick={() => {
+                  onSelect(opt.id);
+                  setIsOpen(false);
+                }}
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left transition-colors cursor-pointer"
+                style={{
+                  backgroundColor: isSelected
+                    ? 'var(--accent-soft)'
+                    : focused
+                    ? 'var(--bg-elevated)'
+                    : 'transparent',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <ShowcaseSpheres swatches={swatches} />
+                  <span
+                    className="text-[11px] truncate"
+                    style={{ fontFamily: opt.stack || themeDefaultStack }}
+                  >
+                    {opt.label}
+                  </span>
+                </span>
+                <span className="flex items-center gap-1.5 shrink-0">
+                  <span className="text-[9.5px]" style={{ color: 'var(--text-muted)' }}>
+                    {opt.styleTag}
+                  </span>
+                  {isSelected && (
+                    <Check className="w-3 h-3" style={{ color: 'var(--accent-primary)' }} />
+                  )}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
   open,
   onToggle,
@@ -31,6 +462,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
   onReset,
 }) => {
   const wrapRef = useRef<HTMLDivElement>(null);
+  const currentTheme = getThemePreset(prefs.theme);
 
   useEffect(() => {
     if (!open) return;
@@ -55,7 +487,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
       <button
         type="button"
         onClick={onToggle}
-        title="Settings (Themes, View & Editor)"
+        title="Settings (Themes, Fonts & Editor)"
         aria-label="Open workspace settings"
         aria-expanded={open}
         className="flex items-center justify-center w-8 h-8 rounded-md border transition-colors cursor-pointer"
@@ -72,7 +504,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
         <div
           role="dialog"
           aria-label="Workspace settings"
-          className="absolute right-0 mt-2 w-[310px] max-h-[82vh] overflow-y-auto rounded-lg border shadow-2xl z-50"
+          className="absolute right-0 mt-2 w-[328px] max-h-[84vh] overflow-y-auto rounded-lg border shadow-2xl z-50"
           style={{
             backgroundColor: 'var(--bg-panel)',
             borderColor: 'var(--border-strong)',
@@ -84,7 +516,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
             className="flex items-center justify-between px-3.5 py-2.5 border-b"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
-            <span className="text-xs font-semibold tracking-tight">Settings</span>
+            <span className="theme-heading text-xs">Settings</span>
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
@@ -109,7 +541,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
           </div>
 
           <div className="p-3.5 space-y-4 text-xs">
-            {/* Workspace View Toggles (moved from top bar) */}
+            {/* Workspace View Toggles */}
             <section className="space-y-2">
               <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
                 Workspace View
@@ -146,62 +578,22 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                   Reference
                 </button>
               </div>
-              <button
-                type="button"
-                onClick={() => onUpdate({ sidebarOpen: !prefs.sidebarOpen })}
-                className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md border transition-colors cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--bg-surface)',
-                  borderColor: 'var(--border-subtle)',
-                  color: 'var(--text-primary)',
-                }}
-              >
-                <span className="flex items-center gap-2 text-[11px]">
-                  <PanelLeft className="w-3.5 h-3.5" style={{ color: 'var(--text-secondary)' }} />
-                  Explorer Sidebar
-                </span>
-                <span
-                  className="font-mono-code text-[10px]"
-                  style={{ color: prefs.sidebarOpen ? 'var(--accent-primary)' : 'var(--text-muted)' }}
-                >
-                  {prefs.sidebarOpen ? 'Shown' : 'Hidden'}
-                </span>
-              </button>
             </section>
 
-            {/* Theme Presets */}
-            <section className="space-y-2">
-              <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                Theme
+            {/* Theme Selector Dropdown (28 full-character themes) */}
+            <section className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                  Theme
+                </span>
+                <span className="text-[10px] font-mono-code tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                  {THEME_PRESETS.length} presets
+                </span>
               </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                {THEME_PRESETS.map((t) => {
-                  const active = prefs.theme === t.id;
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => onUpdate({ theme: t.id })}
-                      className="flex items-center gap-2 px-2 py-1.5 rounded-md border text-left transition-colors cursor-pointer"
-                      style={{
-                        backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-surface)',
-                        borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)',
-                      }}
-                    >
-                      <span className="flex items-center -space-x-1 shrink-0">
-                        {t.swatches.map((hex, i) => (
-                          <span
-                            key={i}
-                            className="w-3 h-3 rounded-full border border-black/25"
-                            style={{ backgroundColor: hex }}
-                          />
-                        ))}
-                      </span>
-                      <span className="text-[11px] font-medium truncate">{t.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
+              <ThemeDropdown
+                value={currentTheme}
+                onSelect={(theme) => onUpdate({ theme: theme.id, isDark: theme.isDark })}
+              />
             </section>
 
             {/* Accent Color */}
@@ -232,12 +624,30 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
             </section>
 
             {/* Typography & Editor Preferences */}
-            <section className="space-y-2.5 pt-1 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+            <section className="space-y-2.5 pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
               <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                Font & Editor
+                Fonts & Editor
               </div>
 
-              <div className="space-y-1">
+              <FontDropdown
+                label="UI Font"
+                options={UI_FONT_OPTIONS}
+                selectedId={prefs.uiFontOverride}
+                swatches={currentTheme.swatches}
+                themeDefaultStack={currentTheme.vars['--font-sans']}
+                onSelect={(id) => onUpdate({ uiFontOverride: id })}
+              />
+
+              <FontDropdown
+                label="Editor Font"
+                options={MONO_FONT_OPTIONS}
+                selectedId={prefs.monoFontOverride}
+                swatches={currentTheme.swatches}
+                themeDefaultStack={currentTheme.vars['--font-mono']}
+                onSelect={(id) => onUpdate({ monoFontOverride: id })}
+              />
+
+              <div className="space-y-1 pt-1">
                 <div className="flex items-center justify-between text-[11px]">
                   <span style={{ color: 'var(--text-secondary)' }}>UI Scale</span>
                   <span className="font-mono-code tabular-nums" style={{ color: 'var(--text-muted)' }}>
@@ -308,23 +718,23 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-1.5">
+              <div className="grid grid-cols-3 gap-1.5">
                 <button
                   type="button"
                   onClick={() => onUpdate({ editorLineNumbers: !prefs.editorLineNumbers })}
-                  className="px-2 py-1.5 rounded border text-[11px] font-medium cursor-pointer transition-colors"
+                  className="px-2 py-1.5 rounded border text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap"
                   style={{
                     backgroundColor: prefs.editorLineNumbers ? 'var(--accent-soft)' : 'var(--bg-surface)',
                     borderColor: prefs.editorLineNumbers ? 'var(--accent-primary)' : 'var(--border-subtle)',
                     color: prefs.editorLineNumbers ? 'var(--text-primary)' : 'var(--text-secondary)',
                   }}
                 >
-                  Line Nos: {prefs.editorLineNumbers ? 'On' : 'Off'}
+                  Lines: {prefs.editorLineNumbers ? 'On' : 'Off'}
                 </button>
                 <button
                   type="button"
                   onClick={() => onUpdate({ editorWordWrap: !prefs.editorWordWrap })}
-                  className="px-2 py-1.5 rounded border text-[11px] font-medium cursor-pointer transition-colors"
+                  className="px-2 py-1.5 rounded border text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap"
                   style={{
                     backgroundColor: prefs.editorWordWrap ? 'var(--accent-soft)' : 'var(--bg-surface)',
                     borderColor: prefs.editorWordWrap ? 'var(--accent-primary)' : 'var(--border-subtle)',
@@ -333,6 +743,42 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                 >
                   Wrap: {prefs.editorWordWrap ? 'On' : 'Off'}
                 </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdate({ editorLigatures: !prefs.editorLigatures })}
+                  title="Toggle programming font ligatures (=>, ==, !=, <=, >=, &&, ||)"
+                  className="px-2 py-1.5 rounded border text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap"
+                  style={{
+                    backgroundColor: prefs.editorLigatures ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                    borderColor: prefs.editorLigatures ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                    color: prefs.editorLigatures ? 'var(--text-primary)' : 'var(--text-secondary)',
+                  }}
+                >
+                  Lig: {prefs.editorLigatures ? 'On' : 'Off'}
+                </button>
+              </div>
+
+              <div
+                className="flex items-center justify-between px-2.5 py-1.5 rounded border text-[11px]"
+                style={{
+                  backgroundColor: 'var(--bg-editor)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                  Ligature preview
+                </span>
+                <span
+                  className="font-mono-code tracking-normal"
+                  style={{
+                    color: 'var(--syntax-directive)',
+                    fontVariantLigatures: prefs.editorLigatures ? 'normal' : 'none',
+                    fontFeatureSettings: prefs.editorLigatures ? '"liga" 1, "calt" 1' : '"liga" 0, "calt" 0',
+                  }}
+                >
+                  =&gt; -&gt; == != &lt;= &gt;= &amp;&amp;
+                </span>
               </div>
             </section>
           </div>

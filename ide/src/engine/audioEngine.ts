@@ -3,7 +3,9 @@ export class ContinuumAudioEngine {
   private source: AudioBufferSourceNode | null = null;
   private gain: GainNode | null = null;
   private startTime = 0;
+  private startOffset = 0;
   private duration = 0;
+  private playbackRate = 1;
   private isPlayingState = false;
   private onEndCallback: (() => void) | null = null;
 
@@ -18,15 +20,25 @@ export class ContinuumAudioEngine {
     return this.ctx;
   }
 
-  play(samples: Float32Array, sampleRate: number, volume = 0.6, loop = true, onEnd?: () => void) {
+  play(
+    samples: Float32Array,
+    sampleRate: number,
+    volume = 0.6,
+    loop = true,
+    onEnd?: () => void,
+    offsetSeconds = 0,
+    rate = 1
+  ) {
     this.stop();
     const ctx = this.ensureContext();
     const audioBuffer = ctx.createBuffer(1, samples.length, sampleRate);
     audioBuffer.copyToChannel(samples as Float32Array<ArrayBuffer>, 0);
 
+    const safeRate = Math.max(0.25, Math.min(4, Number.isFinite(rate) ? rate : 1));
     const src = ctx.createBufferSource();
     src.buffer = audioBuffer;
     src.loop = loop;
+    src.playbackRate.value = safeRate;
 
     const gain = ctx.createGain();
     gain.gain.value = Math.max(0, Math.min(1, volume));
@@ -43,12 +55,20 @@ export class ContinuumAudioEngine {
       }
     };
 
+    const dur = samples.length / sampleRate;
+    const safeOffset =
+      dur > 0 && Number.isFinite(offsetSeconds)
+        ? ((offsetSeconds % dur) + dur) % dur
+        : 0;
+
     this.source = src;
     this.gain = gain;
+    this.startOffset = safeOffset;
     this.startTime = ctx.currentTime;
-    this.duration = samples.length / sampleRate;
+    this.duration = dur;
+    this.playbackRate = safeRate;
     this.isPlayingState = true;
-    src.start(0);
+    src.start(0, safeOffset);
   }
 
   setVolume(volume: number) {
@@ -57,10 +77,23 @@ export class ContinuumAudioEngine {
     }
   }
 
+  setPlaybackRate(rate: number) {
+    const safeRate = Math.max(0.25, Math.min(4, Number.isFinite(rate) ? rate : 1));
+    if (this.isPlayingState && this.ctx && this.duration > 0) {
+      const elapsed = (this.ctx.currentTime - this.startTime) * this.playbackRate;
+      this.startOffset = (((this.startOffset + elapsed) % this.duration) + this.duration) % this.duration;
+      this.startTime = this.ctx.currentTime;
+    }
+    this.playbackRate = safeRate;
+    if (this.source && this.ctx) {
+      this.source.playbackRate.setTargetAtTime(safeRate, this.ctx.currentTime, 0.015);
+    }
+  }
+
   getProgress(): number {
     if (!this.isPlayingState || !this.ctx || this.duration <= 0) return 0;
-    const elapsed = this.ctx.currentTime - this.startTime;
-    return (elapsed % this.duration) / this.duration;
+    const elapsed = this.startOffset + (this.ctx.currentTime - this.startTime) * this.playbackRate;
+    return (((elapsed % this.duration) + this.duration) % this.duration) / this.duration;
   }
 
   isPlaying(): boolean {
@@ -86,6 +119,7 @@ export class ContinuumAudioEngine {
       }
       this.gain = null;
     }
+    this.startOffset = 0;
     this.isPlayingState = false;
   }
 }

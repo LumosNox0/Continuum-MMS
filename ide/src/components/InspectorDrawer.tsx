@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Copy, Download } from 'lucide-react';
 import { FbmslMediaKind, FbmslProgram, OptimizationStats } from '@languages/core/types';
 import { AudioMetrics, CurveMetrics, FieldMetrics } from '../engine/mediaAnalysis';
 
-type InspectorTab = 'analysis' | 'structure' | 'operations';
+type InspectorTab = 'analysis' | 'structure' | 'operations' | 'glsl';
 
 interface InspectorDrawerProps {
   domain: FbmslMediaKind;
@@ -12,6 +12,8 @@ interface InspectorDrawerProps {
   fieldMetrics: FieldMetrics | null;
   audioMetrics: AudioMetrics | null;
   curveMetrics: CurveMetrics | null;
+  glslSource?: string | null;
+  onDownloadGlsl?: () => void;
   defaultOpen?: boolean;
   themeKey?: string;
   onAnalysisActiveChange?: (active: boolean) => void;
@@ -118,16 +120,49 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   fieldMetrics,
   audioMetrics,
   curveMetrics,
+  glslSource = null,
+  onDownloadGlsl,
   defaultOpen = false,
   themeKey,
   onAnalysisActiveChange,
 }) => {
   const [open, setOpen] = useState<boolean>(defaultOpen);
   const [tab, setTab] = useState<InspectorTab>('analysis');
+  const [glslCopied, setGlslCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     onAnalysisActiveChange?.(open && tab === 'analysis');
   }, [open, tab, onAnalysisActiveChange]);
+
+  const handleCopyGlsl = async () => {
+    if (!glslSource) return;
+    try {
+      await navigator.clipboard.writeText(glslSource);
+    } catch {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = glslSource;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        // ignore
+      }
+    }
+    setGlslCopied(true);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => setGlslCopied(false), 1400);
+  };
 
   return (
     <div
@@ -158,7 +193,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
 
         {open ? (
           <div className="flex items-center gap-1">
-            {(['analysis', 'structure', 'operations'] as InspectorTab[]).map((t) => (
+            {(['analysis', 'structure', 'operations', 'glsl'] as InspectorTab[]).map((t) => (
               <button
                 key={t}
                 type="button"
@@ -169,7 +204,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                   color: tab === t ? 'var(--text-primary)' : 'var(--text-muted)',
                 }}
               >
-                {t === 'analysis' ? 'Analysis' : t === 'structure' ? 'Structure' : 'Graph'}
+                {t === 'analysis' ? 'Analysis' : t === 'structure' ? 'Structure' : t === 'operations' ? 'Graph' : 'GLSL'}
               </button>
             ))}
           </div>
@@ -507,6 +542,64 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                     ))}
                   </tbody>
                 </table>
+              )}
+            </div>
+          )}
+
+          {tab === 'glsl' && (
+            <div className="space-y-2">
+              {!glslSource ? (
+                <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                  No compiled GLSL ES 3.00 fragment shader for this program (audio-only, curve-only, or compile error).
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      Compiled GLSL ES 3.00 fragment shader
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyGlsl()}
+                        className="flex items-center gap-1 h-6 px-2 rounded border text-[11px] font-medium cursor-pointer transition-colors"
+                        style={{
+                          backgroundColor: glslCopied ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                          borderColor: glslCopied ? 'var(--accent-primary)' : 'var(--border-strong)',
+                          color: glslCopied ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                        }}
+                      >
+                        {glslCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                        {glslCopied ? 'Copied' : 'Copy'}
+                      </button>
+                      {onDownloadGlsl && (
+                        <button
+                          type="button"
+                          onClick={onDownloadGlsl}
+                          className="flex items-center gap-1 h-6 px-2 rounded border text-[11px] font-medium cursor-pointer transition-colors"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: 'var(--border-strong)',
+                            color: 'var(--text-secondary)',
+                          }}
+                        >
+                          <Download className="w-3 h-3" />
+                          .frag
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <pre
+                    className="font-mono-code text-[11px] leading-[1.55] p-2.5 rounded border overflow-auto max-h-56 select-text"
+                    style={{
+                      backgroundColor: 'var(--bg-editor)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    {glslSource}
+                  </pre>
+                </>
               )}
             </div>
           )}

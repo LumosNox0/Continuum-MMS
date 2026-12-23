@@ -15,6 +15,7 @@ import {
   unquoteString,
 } from '../core/expr';
 import { lexFbmsl } from '../core/lexer';
+import { parseHexColor } from '../core/stdlib';
 import {
   FbmslDiagnostic,
   FbmslFunctionDecl,
@@ -22,6 +23,8 @@ import {
   FbmslInitBlock,
   FbmslMediaKind,
   FbmslOperation,
+  FbmslPaletteDecl,
+  FbmslPaletteStop,
   FbmslParseResult,
   FbmslPluginDecl,
   FbmslProcessBlock,
@@ -59,6 +62,7 @@ export function parseMsls(
   const customChannels = new Map<number, string>();
   const variables: FbmslInitBlock['variables'] = [];
   const params: FbmslInitBlock['params'] = [];
+  const palettes: FbmslPaletteDecl[] = [];
   const rawDirectives: FbmslInitBlock['rawDirectives'] = [];
   const preservedUnknown: FbmslProgram['preservedUnknown'] = [];
 
@@ -207,12 +211,16 @@ export function parseMsls(
         cursor.advance();
       }
       const modTok = cursor.expect('identifier', undefined, 'MSLS_PLUGIN_NAME', 'Expected plugin module identifier.');
+      let modName = modTok.value;
+      while (cursor.match('punctuation', '.')) {
+        modName += '.' + cursor.expect('identifier', undefined, 'MSLS_PLUGIN_NAME', "Expected identifier after '.' in plugin name.").value;
+      }
       let alias: string | undefined;
       if (cursor.peek().kind === 'identifier' && cursor.peek().value === 'as') {
         cursor.advance();
         alias = cursor.expect('identifier', undefined, 'MSLS_PLUGIN_ALIAS', "Expected alias identifier after 'as'.").value;
       }
-      plugins.push({ module: modTok.value, alias, span: start.span });
+      plugins.push({ module: modName, alias, span: start.span });
       cursor.skipSeparators();
     }
     cursor.expect('punctuation', '}');
@@ -248,8 +256,13 @@ export function parseMsls(
       }
       const start = cursor.peek();
 
+      // Palette declaration inside define block
+      if (start.kind === 'identifier' && (start.value === 'palette' || start.value === 'gradient')) {
+        cursor.advance();
+        parsePaletteDecl(start.span);
+      }
       // Interactive parameter: param freq = 6.0 in [1.0, 20.0] step 0.2
-      if (start.kind === 'identifier' && start.value === 'param') {
+      else if (start.kind === 'identifier' && start.value === 'param') {
         cursor.advance();
         const nameTok = cursor.expect('identifier', undefined, 'MSLS_PARAM_NAME', 'Expected parameter name.');
         cursor.expect('operator', '=', 'MSLS_PARAM_EQ', "Expected '=' after parameter name.");
@@ -344,6 +357,61 @@ export function parseMsls(
     cursor.expect('punctuation', '}');
   };
 
+  const parsePaletteColor = (): [number, number, number] => {
+    const t = cursor.peek();
+    if (t.kind === 'string') {
+      const str = unquoteString(cursor.advance().value);
+      const parsed = parseHexColor(str);
+      if (parsed) return parsed;
+      throw new FbmslParseError('MSLS_BAD_HEX_COLOR', `Invalid hex color '${str}'. Expected #RRGGBB or #RGB.`, t.span.line, t.span.column);
+    }
+    if (t.kind === 'identifier' && t.value === 'rgb') {
+      cursor.advance();
+      cursor.expect('punctuation', '(', 'MSLS_PALETTE_LPAREN', "Expected '(' after rgb.");
+      const r = parseSignedNumber();
+      cursor.expect('punctuation', ',', 'MSLS_PALETTE_COMMA', "Expected ',' between rgb components.");
+      const g = parseSignedNumber();
+      cursor.expect('punctuation', ',', 'MSLS_PALETTE_COMMA', "Expected ',' between rgb components.");
+      const b = parseSignedNumber();
+      cursor.expect('punctuation', ')', 'MSLS_PALETTE_RPAREN', "Expected ')' closing rgb(...).");
+      return [
+        Math.max(0, Math.min(1, r)),
+        Math.max(0, Math.min(1, g)),
+        Math.max(0, Math.min(1, b)),
+      ];
+    }
+    throw new FbmslParseError(
+      'MSLS_PALETTE_COLOR',
+      `Expected color literal (quoted "#rrggbb" or rgb(r, g, b)), found '${t.value}'.`,
+      t.span.line,
+      t.span.column
+    );
+  };
+
+  const parsePaletteDecl = (startSpan: FbmslInitBlock['span']) => {
+    const nameTok = cursor.expect('identifier', undefined, 'MSLS_PALETTE_NAME', 'Expected palette name.');
+    cursor.expect('punctuation', '{', 'MSLS_PALETTE_LBRACE', "Expected '{' to open palette declaration.");
+    cursor.skipSeparators();
+    const stops: FbmslPaletteStop[] = [];
+    while (!(cursor.peek().kind === 'punctuation' && cursor.peek().value === '}')) {
+      if (cursor.peek().kind === 'eof') {
+        throw new FbmslParseError('MSLS_UNCLOSED_PALETTE', "Unterminated palette block. Expected '}'.", nameTok.span.line, nameTok.span.column);
+      }
+      const stopSpan = cursor.peek().span;
+      const pos = Math.max(0, Math.min(1, parseSignedNumber()));
+      if (!cursor.match('punctuation', ':') && !cursor.match('operator', '=')) {
+        throw new FbmslParseError('MSLS_PALETTE_SEP', "Expected ':' or '=' after palette stop position.", stopSpan.line, stopSpan.column);
+      }
+      const [r, g, b] = parsePaletteColor();
+      stops.push({ pos, r, g, b, span: stopSpan });
+      cursor.skipSeparators();
+      cursor.match('punctuation', ',');
+      cursor.skipSeparators();
+    }
+    cursor.expect('punctuation', '}');
+    palettes.push({ name: nameTok.value, stops, span: startSpan ?? nameTok.span });
+  };
+
   const parseInitBlock = () => {
     initPresent = true;
     initSpan = cursor.peek().span;
@@ -362,6 +430,8 @@ export function parseMsls(
         parseSamplesBlock();
       } else if (kw.value === 'define' || kw.value === 'definitions' || kw.value === 'channels') {
         parseDefineBlock();
+      } else if (kw.value === 'palette' || kw.value === 'gradient') {
+        parsePaletteDecl(kw.span);
       } else if (kw.value === 'param') {
         // Allow top-level param convenience inside init
         const nameTok = cursor.expect('identifier');
@@ -601,6 +671,23 @@ export function parseMsls(
     // Inline function declaration inside execute sub-block
     if (start.kind === 'identifier' && (start.value === 'fn' || start.value === 'func' || start.value === 'function')) {
       parseFunctionDecl('inline');
+      return;
+    }
+
+    // Loop control statements: break / continue
+    if (start.kind === 'identifier' && (start.value === 'break' || start.value === 'continue')) {
+      cursor.advance();
+      targetList.push({
+        kind: start.value,
+        target: start.value,
+        coords: [],
+        expr: { type: 'number', value: 0, span: start.span },
+        dependencies: [],
+        references: [],
+        orderIndex: orderCounter++,
+        executionStrategy: 'pointwise-simd',
+        span: start.span,
+      });
       return;
     }
 
@@ -877,6 +964,7 @@ export function parseMsls(
       channels,
       variables,
       params,
+      palettes,
       rawDirectives,
       span: initSpan ?? makeZeroSpan(),
     },
@@ -975,6 +1063,16 @@ export function serializeMsls(program: FbmslProgram): string {
     }
     lines.push('  }');
   }
+
+  const toHexByte = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255))).toString(16).padStart(2, '0');
+  for (const pal of program.init.palettes ?? []) {
+    lines.push('');
+    lines.push(`  palette ${pal.name} {`);
+    for (const stop of pal.stops) {
+      lines.push(`    ${stop.pos}: "#${toHexByte(stop.r)}${toHexByte(stop.g)}${toHexByte(stop.b)}";`);
+    }
+    lines.push('  }');
+  }
   lines.push('}');
   lines.push('');
 
@@ -1030,6 +1128,8 @@ export function serializeMsls(program: FbmslProgram): string {
       out.push(`${indent}}`);
       return out;
     }
+    if (op.kind === 'break') return [`${indent}break;`];
+    if (op.kind === 'continue') return [`${indent}continue;`];
     const coordStr = op.coords.length > 0 ? `(${op.coords.join(', ')})` : '';
     if (op.kind === 'output') {
       return [`${indent}output ${formatFbmslExpr(op.expr, false)};`];

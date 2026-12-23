@@ -8,12 +8,24 @@ import React, {
   useState,
 } from 'react';
 import {
+  Activity,
+  ChevronLeft,
+  ChevronRight,
+  Columns2,
+  Image as ImageIcon,
+  Layers,
   Maximize2,
+  Mic,
+  MicOff,
   Minimize2,
+  Music,
   Pause,
   Play,
+  Repeat,
   RotateCcw,
+  Sliders,
   Volume2,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -25,6 +37,7 @@ import {
   analyzeAudioBuffer,
   analyzeCurvePoints,
   analyzeFieldPixels,
+  computeAudioBands,
 } from '../engine/mediaAnalysis';
 import { audioEngine } from '../engine/audioEngine';
 import {
@@ -32,15 +45,25 @@ import {
   encodeAudioCsv,
   encodeCurveCsv,
   encodeCurveSvg,
+  encodeGlslFile,
   encodeMp3,
   encodeRasterFromCanvas,
   encodeRasterWrappedSvg,
   encodeWav,
+  exportAnimatedGif,
+  exportSpriteSheet,
   exportVideo,
   sanitizeBaseName,
 } from '../engine/mediaExport';
 import { WebGl2FieldRenderer } from '../engine/gpuRenderer';
 import { exportJobStore } from '../engine/exportJobs';
+import {
+  DEFAULT_POST_FX,
+  PostFxSettings,
+  applyPostFxToCanvas,
+  buildCssFilterForPostFx,
+  isPostFxActive,
+} from '../engine/postFx';
 import { platform } from '../platform';
 import { ExportOptionItem } from './FileExportMenu';
 
@@ -61,6 +84,12 @@ export interface SourceRenderConfig {
 export interface MediaViewportHandle {
   exportFormat: (format: ExportFormatId) => Promise<void>;
   getExportOptions: () => ExportOptionItem[];
+  togglePlay: () => void;
+  resetTime: () => void;
+  stepFrame: (delta: number) => void;
+  toggleBake: () => void;
+  toggleCompareSnapshot: () => void;
+  toggleSpectrum: () => void;
 }
 
 interface MediaViewportProps {
@@ -80,6 +109,8 @@ interface MediaViewportProps {
   onCurveMetrics: (m: CurveMetrics | null) => void;
   onBackendChange?: (backend: string) => void;
   onExportOptionsChange?: (opts: ExportOptionItem[]) => void;
+  onGlslSourceChange?: (source: string | null) => void;
+  onTimeChange?: (normT: number) => void;
 }
 
 function readCssVar(name: string, fallback: string): string {
@@ -111,19 +142,25 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       onCurveMetrics,
       onBackendChange,
       onExportOptionsChange,
+      onGlslSourceChange,
+      onTimeChange,
     },
     ref
   ) => {
     const glCanvasRef = useRef<HTMLCanvasElement>(null);
     const glCanvasAttachedRef = useRef<HTMLCanvasElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
+    const compareCanvasRef = useRef<HTMLCanvasElement>(null);
+    const spectrumCanvasRef = useRef<HTMLCanvasElement>(null);
     const stageRef = useRef<HTMLDivElement>(null);
     const gpuRef = useRef<WebGl2FieldRenderer | null>(null);
     const gpuReadyRef = useRef<boolean>(false);
-    const glslInfoRef = useRef<{ fragmentShader: string; paramNames: string[] } | null>(null);
+    const glslInfoRef = useRef<{ fragmentShader: string; paramNames: string[]; usesFeedback: boolean; usesPointer: boolean } | null>(null);
+    const usesFeedbackRef = useRef<boolean>(false);
     const readbackBufRef = useRef<Uint8ClampedArray | null>(null);
     const audioBufferRef = useRef<Float32Array | null>(null);
     const audioKeyRef = useRef<string>('');
+    const spectrumBinsRef = useRef<Float32Array>(new Float32Array(48));
     const staticFrameKeyRef = useRef<string>('');
     const staticProgramRef = useRef<CompiledExecutor | null>(null);
     const renderFrameFnRef = useRef<((t: number, forceMetrics?: boolean) => void) | null>(null);
@@ -133,14 +170,76 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
     const lastMetricsAtRef = useRef<number>(0);
     const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+    // Bounded LRU RAM frame cache for instant scrubbing across rendered animations
+    const MAX_FRAME_CACHE_BYTES = 192 * 1024 * 1024;
+    const MAX_FRAME_CACHE_COUNT = 360;
+    type CachedFrame = { canvas: HTMLCanvasElement; bytes: number; points?: Float32Array };
+    const frameCacheRef = useRef<Map<number, CachedFrame>>(new Map());
+    const frameCacheKeyRef = useRef<string>('');
+    const frameCacheExecRef = useRef<CompiledExecutor | null>(null);
+    const frameCacheBytesRef = useRef<number>(0);
+    const audioBgCacheRef = useRef<{ key: string; canvas: HTMLCanvasElement } | null>(null);
+    const showingCachedGpuRef = useRef<boolean>(false);
+    const cacheBarRef = useRef<HTMLDivElement>(null);
+    const fullscreenCacheBarRef = useRef<HTMLDivElement>(null);
+    const cacheReadoutRef = useRef<HTMLSpanElement>(null);
+    const fullscreenCacheReadoutRef = useRef<HTMLSpanElement>(null);
+    const scrubberInputRef = useRef<HTMLInputElement>(null);
+    const fullscreenScrubberInputRef = useRef<HTMLInputElement>(null);
+    const isScrubbingRef = useRef<boolean>(false);
+    const wasPlayingBeforeScrubRef = useRef<boolean>(false);
+    const rafAccRef = useRef<number>(0);
+    const rafLastRef = useRef<number>(0);
+    const bakeCancelRef = useRef<boolean>(false);
+    const compareSnapshotRef = useRef<HTMLCanvasElement | null>(null);
+    const compareDragRef = useRef<boolean>(false);
+
     const [useGpu, setUseGpu] = useState<boolean>(false);
     const [time, setTime] = useState<number>(0);
     const [audioPlaying, setAudioPlaying] = useState<boolean>(false);
     const [volume, setVolume] = useState<number>(0.65);
+    const [playbackRate, setPlaybackRate] = useState<number>(1);
+    const [loopEnabled, setLoopEnabled] = useState<boolean>(true);
+    const [loopRange, setLoopRange] = useState<{ a: number | null; b: number | null }>({ a: null, b: null });
+    const [isBaking, setIsBaking] = useState<boolean>(false);
+    const [bakePct, setBakePct] = useState<number>(0);
+    const [compareActive, setCompareActive] = useState<boolean>(false);
+    const [compareSplit, setCompareSplit] = useState<number>(0.5);
+    const [showSpectrum, setShowSpectrum] = useState<boolean>(false);
+    const [fxOpen, setFxOpen] = useState<boolean>(false);
+    const [postFx, setPostFx] = useState<PostFxSettings>(DEFAULT_POST_FX);
+    const [userImageName, setUserImageName] = useState<string | null>(null);
+    const [userAudioName, setUserAudioName] = useState<string | null>(null);
+    const [micActive, setMicActive] = useState<boolean>(false);
+    const [micError, setMicError] = useState<string | null>(null);
     const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
     const [hidden, setHidden] = useState<boolean>(() => platform.lifecycle.isHidden());
     const [controlsVisible, setControlsVisible] = useState<boolean>(true);
-    const [isScrubbing, setIsScrubbing] = useState<boolean>(false);
+
+    const imgInputRef = useRef<HTMLInputElement>(null);
+    const audioInputRef = useRef<HTMLInputElement>(null);
+    const userImageElRef = useRef<HTMLImageElement | null>(null);
+    const userAudioBufRef = useRef<Float32Array | null>(null);
+    const userAudioSrRef = useRef<number>(44100);
+    const micCtxRef = useRef<AudioContext | null>(null);
+    const micAnalyserRef = useRef<AnalyserNode | null>(null);
+    const micFreqDataRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
+    const micStreamRef = useRef<MediaStream | null>(null);
+    const pointerRef = useRef<{ mx: number; my: number; md: number }>({ mx: 0, my: 0, md: 0 });
+    const postFxRef = useRef<PostFxSettings>(DEFAULT_POST_FX);
+    postFxRef.current = postFx;
+    const onTimeChangeRef = useRef(onTimeChange);
+    onTimeChangeRef.current = onTimeChange;
+    const lastTimeNotifyRef = useRef<number>(0);
+
+    const playbackRateRef = useRef<number>(1);
+    playbackRateRef.current = playbackRate;
+    const loopEnabledRef = useRef<boolean>(true);
+    loopEnabledRef.current = loopEnabled;
+    const loopRangeRef = useRef<{ a: number | null; b: number | null }>({ a: null, b: null });
+    loopRangeRef.current = loopRange;
+    const showSpectrumRef = useRef<boolean>(false);
+    showSpectrumRef.current = showSpectrum;
 
     // Fullscreen presentation-only camera state (never mutates source offsets or resolution)
     const [viewZoom, setViewZoom] = useState<number>(1);
@@ -169,7 +268,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
         ? renderConfig.frameCount / srcFps
         : Math.max(0.1, renderConfig.duration);
     const hasVisual = domain === 'field' || domain === 'av';
-    const hasAudio = domain === 'audio' || domain === 'av';
+    const hasAudio = domain === 'audio' || domain === 'av' || Boolean(domain === 'curve' && executor?.hasAudio);
     const isStatic = useMemo(
       () => (fbmslProgram ? isFbmslProgramStatic(fbmslProgram) : false),
       [fbmslProgram]
@@ -179,9 +278,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       !isStatic &&
       !suspended &&
       !hidden &&
-      ((domain === 'audio' && audioPlaying) ||
-        (domain === 'av' && (audioPlaying || isAnimating)) ||
-        (domain !== 'audio' && domain !== 'av' && isAnimating));
+      (hasAudio ? audioPlaying : isAnimating);
 
     // Confirmed rule: GPU re-render for crispness ONLY on still images or paused frames (NOT video playback)
     const useGpuZoom = isFullscreen && hasVisual && useGpu && (isStatic || !isActivelyPlaying);
@@ -206,25 +303,98 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             : domain === 'av'
             ? 'CPU 2D + Audio'
             : 'CPU 2D'
+          : hasAudio
+          ? 'Canvas 2D Vector + Audio'
           : 'Canvas 2D Vector';
       onBackendChange?.(label);
-    }, [domain, hasVisual, useGpu, onBackendChange]);
+    }, [domain, hasVisual, hasAudio, useGpu, onBackendChange]);
+
+    const loopDuration =
+      renderConfig.lengthMode === 'frames' && renderConfig.frameCount !== null
+        ? Math.max(1 / srcFps, renderConfig.frameCount / srcFps)
+        : Math.max(0.1, srcDuration);
+    const totalFramesDisplay =
+      renderConfig.lengthMode === 'frames' && renderConfig.frameCount !== null
+        ? Math.max(1, renderConfig.frameCount)
+        : Math.max(1, Math.round(loopDuration * srcFps));
+
+    const syncScrubberUi = useCallback(
+      (t: number) => {
+        const clamped = Math.max(0, Math.min(loopDuration, Number.isFinite(t) ? t : 0));
+        if (!isScrubbingRef.current) {
+          if (scrubberInputRef.current) scrubberInputRef.current.value = clamped.toFixed(4);
+          if (fullscreenScrubberInputRef.current) fullscreenScrubberInputRef.current.value = clamped.toFixed(4);
+        }
+        const frameNum = Math.min(
+          totalFramesDisplay - 1,
+          Math.max(0, Math.floor(clamped * srcFps))
+        ) + renderConfig.frameOffset;
+        if (cacheReadoutRef.current) {
+          cacheReadoutRef.current.textContent =
+            domain === 'audio'
+              ? `${clamped.toFixed(2)}s / ${loopDuration.toFixed(2)}s`
+              : `${clamped.toFixed(2)}s / ${loopDuration.toFixed(2)}s · f${frameNum}/${totalFramesDisplay}`;
+        }
+        if (fullscreenCacheReadoutRef.current) {
+          fullscreenCacheReadoutRef.current.textContent = `${clamped.toFixed(2)}s · f${frameNum}/${totalFramesDisplay}`;
+        }
+      },
+      [domain, loopDuration, renderConfig.frameOffset, srcFps, totalFramesDisplay]
+    );
+
+    useEffect(() => {
+      syncScrubberUi(timeRef.current);
+    }, [isFullscreen, isStatic, executor, syncScrubberUi]);
+
+    const clearFrameCache = useCallback(() => {
+      for (const entry of frameCacheRef.current.values()) {
+        entry.canvas.width = 0;
+        entry.canvas.height = 0;
+      }
+      frameCacheRef.current.clear();
+      frameCacheBytesRef.current = 0;
+      showingCachedGpuRef.current = false;
+      if (cacheBarRef.current) cacheBarRef.current.style.width = '0%';
+      if (fullscreenCacheBarRef.current) fullscreenCacheBarRef.current.style.width = '0%';
+    }, []);
 
     useEffect(() => {
       return () => {
+        bakeCancelRef.current = true;
         audioEngine.stop();
+        clearFrameCache();
+        if (audioBgCacheRef.current) {
+          audioBgCacheRef.current.canvas.width = 0;
+          audioBgCacheRef.current.canvas.height = 0;
+          audioBgCacheRef.current = null;
+        }
+        if (compareSnapshotRef.current) {
+          compareSnapshotRef.current.width = 0;
+          compareSnapshotRef.current.height = 0;
+          compareSnapshotRef.current = null;
+        }
         gpuRef.current?.dispose();
         gpuRef.current = null;
         glCanvasAttachedRef.current = null;
+        if (micStreamRef.current) {
+          micStreamRef.current.getTracks().forEach((tr) => tr.stop());
+          micStreamRef.current = null;
+        }
+        if (micCtxRef.current) {
+          void micCtxRef.current.close().catch(() => {});
+          micCtxRef.current = null;
+        }
         if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
       };
-    }, []);
+    }, [clearFrameCache]);
 
     // Compile visual field shader for WebGL2 GPU acceleration (backed by LRU shader cache)
     useEffect(() => {
       if (!hasVisual || !fbmslProgram || !executor) {
         gpuReadyRef.current = false;
         glslInfoRef.current = null;
+        usesFeedbackRef.current = false;
+        onGlslSourceChange?.(null);
         setUseGpu(false);
         return;
       }
@@ -232,6 +402,8 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       if (!glCanvas) {
         gpuReadyRef.current = false;
         glslInfoRef.current = null;
+        usesFeedbackRef.current = false;
+        onGlslSourceChange?.(null);
         setUseGpu(false);
         return;
       }
@@ -244,6 +416,8 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       if (!gpu.isAvailable()) {
         gpuReadyRef.current = false;
         glslInfoRef.current = null;
+        usesFeedbackRef.current = false;
+        onGlslSourceChange?.(null);
         setUseGpu(false);
         return;
       }
@@ -251,23 +425,129 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       if (!compiled.success || !compiled.fragmentShader) {
         gpuReadyRef.current = false;
         glslInfoRef.current = null;
+        usesFeedbackRef.current = false;
+        onGlslSourceChange?.(null);
         setUseGpu(false);
         return;
       }
-      const linkRes = gpu.setShader(compiled.fragmentShader, compiled.paramNames);
+      onGlslSourceChange?.(compiled.fragmentShader);
+      const fbFlag = Boolean(compiled.usesFeedback);
+      const linkRes = gpu.setShader(compiled.fragmentShader, compiled.paramNames, fbFlag);
       if (!linkRes.ok) {
         gpuReadyRef.current = false;
         glslInfoRef.current = null;
+        usesFeedbackRef.current = false;
         setUseGpu(false);
         return;
       }
+      if (userImageElRef.current) {
+        gpu.setUserImage(userImageElRef.current);
+      }
+      usesFeedbackRef.current = fbFlag;
       glslInfoRef.current = {
         fragmentShader: compiled.fragmentShader,
         paramNames: compiled.paramNames,
+        usesFeedback: fbFlag,
+        usesPointer: Boolean(compiled.usesPointer),
       };
       gpuReadyRef.current = true;
       setUseGpu(true);
-    }, [hasVisual, fbmslProgram, executor]);
+    }, [hasVisual, fbmslProgram, executor, onGlslSourceChange]);
+
+    // Clean user image / audio / mic handlers
+    const handleImageUpload = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        userImageElRef.current = img;
+        gpuRef.current?.setUserImage(img);
+        setUserImageName(file.name);
+        staticFrameKeyRef.current = '';
+        renderFrameFnRef.current?.(timeRef.current, true);
+        URL.revokeObjectURL(url);
+      };
+      img.onerror = () => URL.revokeObjectURL(url);
+      img.src = url;
+    }, []);
+
+    const handleClearUserImage = useCallback(() => {
+      userImageElRef.current = null;
+      gpuRef.current?.setUserImage(null);
+      setUserImageName(null);
+      staticFrameKeyRef.current = '';
+      renderFrameFnRef.current?.(timeRef.current, true);
+    }, []);
+
+    const handleAudioTrackUpload = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        const arr = await file.arrayBuffer();
+        const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        const ctx = new Ctx();
+        const decoded = await ctx.decodeAudioData(arr);
+        const mono = new Float32Array(decoded.length);
+        const ch0 = decoded.getChannelData(0);
+        const ch1 = decoded.numberOfChannels > 1 ? decoded.getChannelData(1) : null;
+        for (let i = 0; i < decoded.length; i++) {
+          mono[i] = ch1 ? (ch0[i] + ch1[i]) * 0.5 : ch0[i];
+        }
+        userAudioBufRef.current = mono;
+        userAudioSrRef.current = decoded.sampleRate;
+        setUserAudioName(file.name);
+        void ctx.close().catch(() => {});
+      } catch {
+        setUserAudioName(null);
+      }
+    }, []);
+
+    const handleClearUserAudio = useCallback(() => {
+      userAudioBufRef.current = null;
+      setUserAudioName(null);
+    }, []);
+
+    const handleToggleMic = useCallback(async () => {
+      setMicError(null);
+      if (micActive) {
+        if (micStreamRef.current) {
+          micStreamRef.current.getTracks().forEach((tr) => tr.stop());
+          micStreamRef.current = null;
+        }
+        if (micCtxRef.current) {
+          void micCtxRef.current.close().catch(() => {});
+          micCtxRef.current = null;
+        }
+        micAnalyserRef.current = null;
+        setMicActive(false);
+        return;
+      }
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          setMicError('Mic unavailable in this browser');
+          return;
+        }
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        const ctx = new Ctx();
+        const src = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.72;
+        src.connect(analyser);
+        micStreamRef.current = stream;
+        micCtxRef.current = ctx;
+        micAnalyserRef.current = analyser;
+        micFreqDataRef.current = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+        setMicActive(true);
+      } catch {
+        setMicError('Mic permission denied');
+        setMicActive(false);
+      }
+    }, [micActive]);
 
     const resetView = useCallback(() => {
       setViewZoom(1);
@@ -282,12 +562,12 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
     const bumpControlsVisibility = useCallback(() => {
       setControlsVisible(true);
       if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
-      if (isFullscreen && isActivelyPlaying && !isScrubbing) {
+      if (isFullscreen && isActivelyPlaying && !isScrubbingRef.current) {
         idleTimerRef.current = setTimeout(() => {
           setControlsVisible(false);
         }, 2400);
       }
-    }, [isFullscreen, isActivelyPlaying, isScrubbing]);
+    }, [isFullscreen, isActivelyPlaying]);
 
     useEffect(() => {
       if (!isFullscreen) return;
@@ -306,18 +586,47 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       window.addEventListener('keydown', onKeyDown);
       return () => window.removeEventListener('keydown', onKeyDown);
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [isFullscreen, isActivelyPlaying, isScrubbing, isStatic, hasAudio, bumpControlsVisibility, resetView]);
+    }, [isFullscreen, isActivelyPlaying, isStatic, hasAudio, bumpControlsVisibility, resetView]);
 
     useEffect(() => {
-      if (!hasAudio && audioPlaying) {
+      if ((!hasAudio || suspended || hidden) && audioPlaying) {
         audioEngine.stop();
         setAudioPlaying(false);
       }
-    }, [hasAudio, audioPlaying]);
+    }, [hasAudio, suspended, hidden, audioPlaying]);
+
+    const prevProgramKeyRef = useRef<string>(`${domain}:${programName}`);
+    useEffect(() => {
+      const nextKey = `${domain}:${programName}`;
+      if (prevProgramKeyRef.current !== nextKey) {
+        prevProgramKeyRef.current = nextKey;
+        bakeCancelRef.current = true;
+        setIsBaking(false);
+        setBakePct(0);
+        setLoopRange({ a: null, b: null });
+        if (compareSnapshotRef.current) {
+          compareSnapshotRef.current.width = 0;
+          compareSnapshotRef.current.height = 0;
+          compareSnapshotRef.current = null;
+        }
+        setCompareActive(false);
+        if (audioPlaying) {
+          audioEngine.stop();
+          setAudioPlaying(false);
+        }
+        timeRef.current = 0;
+        setTime(0);
+        gpuRef.current?.resetFeedback();
+      }
+    }, [domain, programName, audioPlaying]);
 
     useEffect(() => {
       audioEngine.setVolume(volume);
     }, [volume]);
+
+    useEffect(() => {
+      audioEngine.setPlaybackRate(playbackRate);
+    }, [playbackRate]);
 
     // Pre-compute audio buffer selectively (skip rebuilds when nothing relevant changed)
     useEffect(() => {
@@ -335,8 +644,8 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       audioBufferRef.current = buffer;
       onAudioMetrics(analyzeAudioBuffer(buffer, srcSampleRate));
 
-      if (audioPlaying) {
-        audioEngine.play(buffer, srcSampleRate, volume, true);
+      if (audioPlaying && audioEngine.isPlaying()) {
+        audioEngine.play(buffer, srcSampleRate, volume, loopEnabledRef.current, undefined, timeRef.current, playbackRateRef.current);
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [executor, hasAudio, programName, params, srcDuration, srcSampleRate]);
@@ -345,14 +654,192 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
     useEffect(() => {
       if (!executor) return;
 
+      const syncCanvasVisibility = (showGl: boolean) => {
+        if (glCanvasRef.current) glCanvasRef.current.style.display = showGl ? '' : 'none';
+        if (canvasRef.current) canvasRef.current.style.display = showGl ? 'none' : '';
+      };
+
+      const totalCacheFrames =
+        renderConfig.lengthMode === 'frames' && renderConfig.frameCount !== null
+          ? Math.max(1, renderConfig.frameCount)
+          : Math.max(1, Math.round(srcDuration * srcFps));
+
+      const cacheSig = `${programName}|${domain}|${useGpu && gpuReadyRef.current ? 'gpu' : 'cpu'}|${srcWidth}x${srcHeight}|${srcFps}|${srcDuration.toFixed(4)}|${renderConfig.xOffset}|${renderConfig.yOffset}|${renderConfig.timeOffset}|${renderConfig.frameOffset}|${fbmslProgram?.render.exposure ?? 1}|${fbmslProgram?.render.gamma ?? 1}|${domain === 'curve' ? themeKey ?? '' : ''}|${JSON.stringify(params)}`;
+
+      if (frameCacheExecRef.current !== executor || frameCacheKeyRef.current !== cacheSig) {
+        clearFrameCache();
+        frameCacheExecRef.current = executor;
+        frameCacheKeyRef.current = cacheSig;
+      }
+
+      const updateCacheProgressUi = () => {
+        const count = frameCacheRef.current.size;
+        const pct = Math.min(100, (count / totalCacheFrames) * 100);
+        if (cacheBarRef.current) cacheBarRef.current.style.width = `${pct.toFixed(1)}%`;
+        if (fullscreenCacheBarRef.current) fullscreenCacheBarRef.current.style.width = `${pct.toFixed(1)}%`;
+        const tip = `${count} / ${totalCacheFrames} frames cached in RAM (${(frameCacheBytesRef.current / (1024 * 1024)).toFixed(1)} MB)`;
+        if (cacheReadoutRef.current) cacheReadoutRef.current.title = tip;
+        if (fullscreenCacheReadoutRef.current) fullscreenCacheReadoutRef.current.title = tip;
+      };
+
+      const storeCachedFrame = (frameIdx: number, sourceCanvas: HTMLCanvasElement, w: number, h: number, points?: Float32Array) => {
+        if (isStatic) return;
+        const bytes = w * h * 4;
+        if (bytes > MAX_FRAME_CACHE_BYTES * 0.5) return;
+        const cache = frameCacheRef.current;
+        if (cache.has(frameIdx)) {
+          const prev = cache.get(frameIdx)!;
+          frameCacheBytesRef.current -= prev.bytes;
+          prev.canvas.width = 0;
+          prev.canvas.height = 0;
+          cache.delete(frameIdx);
+        }
+        while (
+          cache.size >= MAX_FRAME_CACHE_COUNT ||
+          frameCacheBytesRef.current + bytes > MAX_FRAME_CACHE_BYTES
+        ) {
+          const oldestKey = cache.keys().next().value;
+          if (oldestKey === undefined) break;
+          const oldest = cache.get(oldestKey)!;
+          frameCacheBytesRef.current -= oldest.bytes;
+          oldest.canvas.width = 0;
+          oldest.canvas.height = 0;
+          cache.delete(oldestKey);
+        }
+        const off = document.createElement('canvas');
+        off.width = w;
+        off.height = h;
+        const offCtx = off.getContext('2d');
+        if (!offCtx) return;
+        offCtx.drawImage(sourceCanvas, 0, 0);
+        cache.set(frameIdx, { canvas: off, bytes, points });
+        frameCacheBytesRef.current += bytes;
+        updateCacheProgressUi();
+      };
+
+      const touchCachedFrame = (frameIdx: number): CachedFrame | undefined => {
+        const cache = frameCacheRef.current;
+        const entry = cache.get(frameIdx);
+        if (!entry) return undefined;
+        cache.delete(frameIdx);
+        cache.set(frameIdx, entry);
+        return entry;
+      };
+
+      const quantizeFrameIdx = (t: number) =>
+        Math.max(0, Math.min(totalCacheFrames - 1, Math.floor(Math.max(0, t) * srcFps)));
+
+      const getLiveAudioBands = (currentTime: number) => {
+        if (micAnalyserRef.current && micFreqDataRef.current) {
+          micAnalyserRef.current.getByteFrequencyData(micFreqDataRef.current);
+          const data = micFreqDataRef.current;
+          const n = data.length || 1;
+          let bassSum = 0, midSum = 0, highSum = 0, total = 0;
+          const bEnd = Math.max(1, Math.floor(n * 0.12));
+          const mEnd = Math.max(bEnd + 1, Math.floor(n * 0.45));
+          for (let i = 0; i < n; i++) {
+            const v = data[i] / 255;
+            total += v * v;
+            if (i < bEnd) bassSum += v;
+            else if (i < mEnd) midSum += v;
+            else highSum += v;
+          }
+          const bins = spectrumBinsRef.current;
+          for (let i = 0; i < bins.length; i++) {
+            const idx = Math.min(n - 1, Math.floor((i / bins.length) * n));
+            bins[i] = data[idx] / 255;
+          }
+          return {
+            rms: Math.sqrt(total / n),
+            bass: bassSum / bEnd,
+            mid: midSum / Math.max(1, mEnd - bEnd),
+            high: highSum / Math.max(1, n - mEnd),
+            bins,
+          };
+        }
+        if (userAudioBufRef.current) {
+          const tMod = userAudioBufRef.current.length > 0
+            ? currentTime % (userAudioBufRef.current.length / Math.max(1, userAudioSrRef.current))
+            : currentTime;
+          return computeAudioBands(userAudioBufRef.current, userAudioSrRef.current, tMod, spectrumBinsRef.current);
+        }
+        if (hasAudio && audioBufferRef.current) {
+          return computeAudioBands(audioBufferRef.current, srcSampleRate, currentTime, spectrumBinsRef.current);
+        }
+        return null;
+      };
+
+      const drawSpectrumOverlay = (currentTime: number) => {
+        const sc = spectrumCanvasRef.current;
+        if (!sc) return;
+        const bands = showSpectrumRef.current ? getLiveAudioBands(currentTime) : null;
+        if (!bands) return;
+        const sctx = sc.getContext('2d');
+        if (!sctx) return;
+        const sw = sc.width;
+        const sh = sc.height;
+        sctx.clearRect(0, 0, sw, sh);
+        const bins = bands.bins;
+        const accent = readCssVar('--accent-primary', '#2f81f7');
+        const accentHover = readCssVar('--accent-hover', '#79c0ff');
+        sctx.fillStyle = 'rgba(6, 10, 18, 0.58)';
+        sctx.fillRect(0, sh - 68, sw, 68);
+        const barW = sw / bins.length;
+        for (let i = 0; i < bins.length; i++) {
+          const mag = bins[i];
+          const bh = Math.max(2, mag * 58);
+          sctx.fillStyle = mag > 0.68 ? accentHover : accent;
+          sctx.fillRect(i * barW + 1, sh - bh, Math.max(1, barW - 2), bh);
+        }
+        sctx.fillStyle = 'rgba(226, 232, 240, 0.72)';
+        sctx.font = '10px "JetBrains Mono", monospace';
+        sctx.fillText(
+          `BASS ${Math.round(bands.bass * 100)}% · MID ${Math.round(bands.mid * 100)}% · HIGH ${Math.round(bands.high * 100)}% · RMS ${Math.round(bands.rms * 100)}%`,
+          8,
+          sh - 56
+        );
+      };
+
       const renderFrame = (currentTime: number, forceMetrics = false) => {
+        const audioBands = getLiveAudioBands(currentTime);
         if (hasVisual && gpuReadyRef.current && gpuRef.current) {
           const applyCamera = isFullscreen && (isStatic || !isActivelyPlaying);
           const camZoom = applyCamera ? viewZoomRef.current : 1.0;
           const camCX = applyCamera ? viewCenterRef.current.x : 0.0;
           const camCY = applyCamera ? viewCenterRef.current.y : 0.0;
+          const isZoomedCamera =
+            applyCamera && (Math.abs(camZoom - 1) > 0.001 || camCX !== 0 || camCY !== 0);
+
+          const frameIdx = quantizeFrameIdx(currentTime);
+          const canCacheFrame =
+            !isStatic && !isZoomedCamera && !usesFeedbackRef.current && !micActive && !userAudioBufRef.current;
+          const cached = canCacheFrame ? touchCachedFrame(frameIdx) : undefined;
+          if (cached && canvasRef.current) {
+            const c2d = canvasRef.current;
+            if (c2d.width !== srcWidth || c2d.height !== srcHeight) {
+              c2d.width = srcWidth;
+              c2d.height = srcHeight;
+            }
+            const ctx2d = c2d.getContext('2d');
+            if (ctx2d) {
+              ctx2d.drawImage(cached.canvas, 0, 0);
+              showingCachedGpuRef.current = true;
+              syncCanvasVisibility(false);
+              drawSpectrumOverlay(currentTime);
+              if (inspectAnalysisRef.current && forceMetrics) {
+                const now = performance.now();
+                lastMetricsAtRef.current = now;
+                onFieldMetrics(analyzeFieldPixels(ctx2d.getImageData(0, 0, srcWidth, srcHeight).data));
+              }
+              return;
+            }
+          }
+
+          showingCachedGpuRef.current = false;
+          syncCanvasVisibility(true);
+
           const frameKey = isStatic
-            ? `gpu:${srcWidth}x${srcHeight}:${camZoom.toFixed(4)}:${camCX.toFixed(4)}:${camCY.toFixed(4)}:${JSON.stringify(params)}`
+            ? `gpu:${srcWidth}x${srcHeight}:${camZoom.toFixed(4)}:${camCX.toFixed(4)}:${camCY.toFixed(4)}:${pointerRef.current.mx.toFixed(3)}:${pointerRef.current.my.toFixed(3)}:${pointerRef.current.md}:${userImageName ?? ''}:${JSON.stringify(params)}`
             : '';
           const skipDraw =
             isStatic &&
@@ -374,13 +861,24 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
               viewZoom: camZoom,
               viewCenterX: camCX,
               viewCenterY: camCY,
+              rms: audioBands?.rms ?? 0,
+              bass: audioBands?.bass ?? 0,
+              mid: audioBands?.mid ?? 0,
+              high: audioBands?.high ?? 0,
+              mx: pointerRef.current.mx,
+              my: pointerRef.current.my,
+              md: pointerRef.current.md,
               params,
             });
             if (isStatic) {
               staticProgramRef.current = executor;
               staticFrameKeyRef.current = frameKey;
+            } else if (canCacheFrame && glCanvasRef.current) {
+              // Snapshot synchronously before the WebGL drawing buffer clears
+              storeCachedFrame(frameIdx, glCanvasRef.current, srcWidth, srcHeight);
             }
           }
+          drawSpectrumOverlay(currentTime);
           // Skip GPU readPixels stalls entirely when Inspector Analysis tab is collapsed/inactive
           if (inspectAnalysisRef.current) {
             const now = performance.now();
@@ -397,6 +895,9 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
           }
           return;
         }
+
+        showingCachedGpuRef.current = false;
+        syncCanvasVisibility(false);
 
         const canvas = canvasRef.current;
         if (!canvas) return;
@@ -426,12 +927,26 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             canvas.width = srcWidth;
             canvas.height = srcHeight;
           }
+
+          const frameIdx = quantizeFrameIdx(currentTime);
+          const cached = !isStatic ? touchCachedFrame(frameIdx) : undefined;
+          if (cached) {
+            ctx.drawImage(cached.canvas, 0, 0);
+            if (inspectAnalysisRef.current && forceMetrics) {
+              lastMetricsAtRef.current = performance.now();
+              onFieldMetrics(analyzeFieldPixels(ctx.getImageData(0, 0, srcWidth, srcHeight).data));
+            }
+            return;
+          }
+
           const img = ctx.createImageData(srcWidth, srcHeight);
           executor.renderFieldBuffer(srcWidth, srcHeight, currentTime, params, img.data);
           ctx.putImageData(img, 0, 0);
           if (isStatic) {
             staticProgramRef.current = executor;
             staticFrameKeyRef.current = frameKey;
+          } else {
+            storeCachedFrame(frameIdx, canvas, srcWidth, srcHeight);
           }
           if (inspectAnalysisRef.current) {
             const now = performance.now();
@@ -448,63 +963,86 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             canvas.height = h;
           }
           const buf = audioBufferRef.current;
-          ctx.fillStyle = bgCol;
-          ctx.fillRect(0, 0, w, h);
+          const bgKey = `${programName}|${audioKeyRef.current}|${themeKey ?? ''}|${buf?.length ?? 0}`;
+          if (!audioBgCacheRef.current || audioBgCacheRef.current.key !== bgKey) {
+            const bgCanvas = audioBgCacheRef.current?.canvas ?? document.createElement('canvas');
+            bgCanvas.width = w;
+            bgCanvas.height = h;
+            const bctx = bgCanvas.getContext('2d');
+            if (bctx) {
+              bctx.fillStyle = bgCol;
+              bctx.fillRect(0, 0, w, h);
 
-          ctx.strokeStyle = gridCol;
-          ctx.lineWidth = 1;
-          for (let gy = 1; gy < 8; gy++) {
-            const y = (h / 8) * gy;
-            ctx.beginPath();
-            ctx.moveTo(0, y);
-            ctx.lineTo(w, y);
-            ctx.stroke();
-          }
-          for (let gx = 1; gx < 8; gx++) {
-            const x = (w / 8) * gx;
-            ctx.beginPath();
-            ctx.moveTo(x, 0);
-            ctx.lineTo(x, h);
-            ctx.stroke();
+              bctx.strokeStyle = gridCol;
+              bctx.lineWidth = 1;
+              for (let gy = 1; gy < 8; gy++) {
+                const y = (h / 8) * gy;
+                bctx.beginPath();
+                bctx.moveTo(0, y);
+                bctx.lineTo(w, y);
+                bctx.stroke();
+              }
+              for (let gx = 1; gx < 8; gx++) {
+                const x = (w / 8) * gx;
+                bctx.beginPath();
+                bctx.moveTo(x, 0);
+                bctx.lineTo(x, h);
+                bctx.stroke();
+              }
+
+              bctx.strokeStyle = axisCol;
+              bctx.beginPath();
+              bctx.moveTo(0, h / 2);
+              bctx.lineTo(w, h / 2);
+              bctx.stroke();
+
+              if (buf && buf.length > 0) {
+                const samplesPerPx = buf.length / w;
+                bctx.save();
+                bctx.globalAlpha = 0.25;
+                bctx.fillStyle = accentCol;
+                bctx.beginPath();
+                for (let px = 0; px < w; px++) {
+                  const start = Math.floor(px * samplesPerPx);
+                  const end = Math.min(buf.length, Math.floor((px + 1) * samplesPerPx) + 1);
+                  let max = -1;
+                  for (let i = start; i < end; i++) {
+                    if (buf[i] > max) max = buf[i];
+                  }
+                  const y = h / 2 - max * (h * 0.42);
+                  if (px === 0) bctx.moveTo(px, y);
+                  else bctx.lineTo(px, y);
+                }
+                for (let px = w - 1; px >= 0; px--) {
+                  const start = Math.floor(px * samplesPerPx);
+                  const end = Math.min(buf.length, Math.floor((px + 1) * samplesPerPx) + 1);
+                  let min = 1;
+                  for (let i = start; i < end; i++) {
+                    if (buf[i] < min) min = buf[i];
+                  }
+                  const y = h / 2 - min * (h * 0.42);
+                  bctx.lineTo(px, y);
+                }
+                bctx.closePath();
+                bctx.fill();
+                bctx.restore();
+              }
+
+              bctx.fillStyle = textMuted;
+              bctx.font = '11px "JetBrains Mono", monospace';
+              bctx.fillText('+1.0', 8, 18);
+              bctx.fillText('0.0', 8, h / 2 - 6);
+              bctx.fillText('-1.0', 8, h - 10);
+              if (buf && buf.length > 0) {
+                bctx.fillText(`${(buf.length / srcSampleRate).toFixed(2)}s · ${srcSampleRate} Hz`, w - 135, h - 10);
+              }
+            }
+            audioBgCacheRef.current = { key: bgKey, canvas: bgCanvas };
           }
 
-          ctx.strokeStyle = axisCol;
-          ctx.beginPath();
-          ctx.moveTo(0, h / 2);
-          ctx.lineTo(w, h / 2);
-          ctx.stroke();
+          ctx.drawImage(audioBgCacheRef.current.canvas, 0, 0);
 
           if (buf && buf.length > 0) {
-            const samplesPerPx = buf.length / w;
-            ctx.save();
-            ctx.globalAlpha = 0.25;
-            ctx.fillStyle = accentCol;
-            ctx.beginPath();
-            for (let px = 0; px < w; px++) {
-              const start = Math.floor(px * samplesPerPx);
-              const end = Math.min(buf.length, Math.floor((px + 1) * samplesPerPx) + 1);
-              let max = -1;
-              for (let i = start; i < end; i++) {
-                if (buf[i] > max) max = buf[i];
-              }
-              const y = h / 2 - max * (h * 0.42);
-              if (px === 0) ctx.moveTo(px, y);
-              else ctx.lineTo(px, y);
-            }
-            for (let px = w - 1; px >= 0; px--) {
-              const start = Math.floor(px * samplesPerPx);
-              const end = Math.min(buf.length, Math.floor((px + 1) * samplesPerPx) + 1);
-              let min = 1;
-              for (let i = start; i < end; i++) {
-                if (buf[i] < min) min = buf[i];
-              }
-              const y = h / 2 - min * (h * 0.42);
-              ctx.lineTo(px, y);
-            }
-            ctx.closePath();
-            ctx.fill();
-            ctx.restore();
-
             const winLen = Math.min(buf.length, 512);
             const prog = audioPlaying ? audioEngine.getProgress() : Math.min(1, currentTime / srcDuration);
             const winOffset = Math.max(
@@ -529,19 +1067,26 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             ctx.moveTo(px, 0);
             ctx.lineTo(px, h);
             ctx.stroke();
-
-            ctx.fillStyle = textMuted;
-            ctx.font = '11px "JetBrains Mono", monospace';
-            ctx.fillText('+1.0', 8, 18);
-            ctx.fillText('0.0', 8, h / 2 - 6);
-            ctx.fillText('-1.0', 8, h - 10);
-            ctx.fillText(`${(buf.length / srcSampleRate).toFixed(2)}s · ${srcSampleRate} Hz`, w - 135, h - 10);
           }
         } else if (domain === 'curve') {
           if (canvas.width !== srcWidth || canvas.height !== srcHeight) {
             canvas.width = srcWidth;
             canvas.height = srcHeight;
           }
+          const frameIdx = quantizeFrameIdx(currentTime);
+          const cached = !isStatic ? touchCachedFrame(frameIdx) : undefined;
+          if (cached) {
+            ctx.drawImage(cached.canvas, 0, 0);
+            if (cached.points) {
+              const now = performance.now();
+              if (forceMetrics || now - lastMetricsAtRef.current >= 240) {
+                lastMetricsAtRef.current = now;
+                onCurveMetrics(analyzeCurvePoints(cached.points));
+              }
+            }
+            return;
+          }
+
           const w = srcWidth;
           const h = srcHeight;
           ctx.fillStyle = bgCol;
@@ -602,60 +1147,107 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             ctx.fill();
           }
 
+          if (!isStatic) {
+            storeCachedFrame(frameIdx, canvas, w, h, points);
+          }
+
           const now = performance.now();
           if (forceMetrics || now - lastMetricsAtRef.current >= 240) {
             lastMetricsAtRef.current = now;
             onCurveMetrics(analyzeCurvePoints(points));
           }
         }
+        drawSpectrumOverlay(currentTime);
+        if (onTimeChangeRef.current && loopDuration > 0) {
+          const now = performance.now();
+          if (forceMetrics || now - lastTimeNotifyRef.current >= 33) {
+            lastTimeNotifyRef.current = now;
+            onTimeChangeRef.current(Math.max(0, Math.min(1, currentTime / loopDuration)));
+          }
+        }
       };
+
+      updateCacheProgressUi();
 
       renderFrameFnRef.current = renderFrame;
       if (isStatic) {
         timeRef.current = 0;
         setTime(0);
+      } else if (loopDuration > 0 && timeRef.current >= loopDuration) {
+        timeRef.current %= loopDuration;
       }
-      renderFrame(isStatic ? 0 : timeRef.current, true);
+      const initialT = isStatic ? 0 : timeRef.current;
+      syncScrubberUi(initialT);
+      renderFrame(initialT, true);
 
       if (!isActivelyPlaying) return;
 
       let rafId = 0;
-      let last = performance.now();
-      let acc = 0;
+      rafLastRef.current = performance.now();
+      rafAccRef.current = 0;
       const frameInterval = 1 / srcFps;
 
       const tick = (now: number) => {
-        const dt = Math.min(0.05, (now - last) / 1000);
-        last = now;
-        acc += dt;
-        if (domain === 'audio') {
-          const synced = audioEngine.getProgress() * srcDuration;
-          timeRef.current = synced;
-          if (acc >= frameInterval) {
-            acc %= frameInterval;
-            setTime(synced);
+        const dt = Math.min(0.1, Math.max(0, (now - rafLastRef.current) / 1000));
+        rafLastRef.current = now;
+
+        if (isScrubbingRef.current) {
+          rafAccRef.current = 0;
+          rafId = requestAnimationFrame(tick);
+          return;
+        }
+
+        rafAccRef.current += dt;
+        const lr = loopRangeRef.current;
+        const rangeStart = lr.a !== null && lr.b !== null ? Math.min(lr.a, lr.b) : 0;
+        const rangeEnd = lr.a !== null && lr.b !== null ? Math.max(lr.a, lr.b) : loopDuration;
+        const hasRange = rangeEnd - rangeStart > 0.04;
+
+        if (hasAudio && audioPlaying && audioEngine.isPlaying() && loopDuration > 0) {
+          let syncedTime = audioEngine.getProgress() * loopDuration;
+          if (hasRange && syncedTime >= rangeEnd) {
+            if (loopEnabledRef.current) {
+              syncedTime = rangeStart;
+              if (audioBufferRef.current) {
+                audioEngine.play(audioBufferRef.current, srcSampleRate, volume, true, undefined, rangeStart, playbackRateRef.current);
+              }
+            } else {
+              syncedTime = rangeEnd;
+              audioEngine.stop();
+              setAudioPlaying(false);
+            }
+          } else if (!loopEnabledRef.current && syncedTime >= loopDuration - 1 / srcFps) {
+            syncedTime = loopDuration;
+            audioEngine.stop();
+            setAudioPlaying(false);
           }
-          renderFrame(synced);
-        } else if (domain === 'av' && audioPlaying && srcDuration > 0) {
-          const syncedTime = audioEngine.getProgress() * srcDuration;
           timeRef.current = syncedTime;
-          if (acc >= frameInterval) {
-            acc %= frameInterval;
-            setTime(syncedTime);
-          }
           renderFrame(syncedTime);
-        } else if (acc >= frameInterval) {
-          const step = acc;
-          acc %= frameInterval;
-          timeRef.current += step;
-          if (renderConfig.lengthMode === 'frames' && renderConfig.frameCount !== null) {
-            const maxT = renderConfig.frameCount / srcFps;
-            if (maxT > 0 && timeRef.current >= maxT) timeRef.current %= maxT;
-          } else if ((renderConfig.lengthMode === 'duration' || domain === 'av') && srcDuration > 0) {
-            if (timeRef.current >= srcDuration) timeRef.current %= srcDuration;
+          syncScrubberUi(syncedTime);
+        } else if (rafAccRef.current >= frameInterval) {
+          const step = rafAccRef.current * playbackRateRef.current;
+          rafAccRef.current %= frameInterval;
+          const minT = hasRange ? rangeStart : 0;
+          const maxT = hasRange ? rangeEnd : loopDuration;
+          let nextT = timeRef.current + step;
+          if (maxT > minT) {
+            if (nextT >= maxT) {
+              if (loopEnabledRef.current) {
+                nextT = minT + ((nextT - minT) % (maxT - minT));
+              } else {
+                nextT = maxT;
+                timeRef.current = nextT;
+                renderFrame(nextT);
+                syncScrubberUi(nextT);
+                setTime(nextT);
+                onToggleAnimate();
+                return;
+              }
+            }
           }
-          setTime(timeRef.current);
-          renderFrame(timeRef.current);
+          timeRef.current = nextT;
+          renderFrame(nextT);
+          syncScrubberUi(nextT);
         }
         rafId = requestAnimationFrame(tick);
       };
@@ -680,6 +1272,9 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       viewZoom,
       viewCenter,
       themeKey,
+      userImageName,
+      userAudioName,
+      micActive,
     ]);
 
     // Trigger immediate metrics readback when Inspector Analysis tab becomes active
@@ -692,28 +1287,172 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
     const handleToggleAudio = () => {
       if (!audioBufferRef.current) return;
       if (audioPlaying) {
+        // Freeze exact synced timestamp before stopping audio so Pause holds both video & audio
+        if (loopDuration > 0) {
+          const pausedAt = audioEngine.getProgress() * loopDuration;
+          timeRef.current = pausedAt;
+          setTime(pausedAt);
+        }
         audioEngine.stop();
         setAudioPlaying(false);
       } else {
-        audioEngine.play(audioBufferRef.current, srcSampleRate, volume, true);
+        const startAt = loopDuration > 0 ? timeRef.current % loopDuration : 0;
+        audioEngine.play(
+          audioBufferRef.current,
+          srcSampleRate,
+          volume,
+          loopEnabledRef.current,
+          () => setAudioPlaying(false),
+          startAt,
+          playbackRateRef.current
+        );
         setAudioPlaying(true);
       }
     };
 
     const handleResetTime = () => {
+      if (hasAudio && audioPlaying) {
+        audioEngine.stop();
+        setAudioPlaying(false);
+      }
+      gpuRef.current?.resetFeedback();
       timeRef.current = 0;
+      rafAccRef.current = 0;
+      rafLastRef.current = performance.now();
       setTime(0);
+      syncScrubberUi(0);
       renderFrameFnRef.current?.(0, true);
-      if (audioPlaying && audioBufferRef.current) {
-        audioEngine.play(audioBufferRef.current, srcSampleRate, volume, true);
+    };
+
+    const handleStepFrame = (delta: number) => {
+      if (isStatic || !executor) return;
+      const stepSec = 1 / srcFps;
+      let nextT = timeRef.current + delta * stepSec;
+      if (nextT < 0) nextT = loopEnabledRef.current ? Math.max(0, loopDuration - stepSec) : 0;
+      if (nextT > loopDuration) nextT = loopEnabledRef.current ? 0 : loopDuration;
+      timeRef.current = nextT;
+      setTime(nextT);
+      syncScrubberUi(nextT);
+      renderFrameFnRef.current?.(nextT, true);
+      if (hasAudio && audioPlaying && audioBufferRef.current) {
+        audioEngine.play(audioBufferRef.current, srcSampleRate, volume, loopEnabledRef.current, () => setAudioPlaying(false), nextT, playbackRateRef.current);
+      }
+    };
+
+    const handleToggleBake = () => {
+      if (isBaking) {
+        bakeCancelRef.current = true;
+        return;
+      }
+      if (isStatic || !executor || domain === 'audio' || usesFeedbackRef.current) return;
+      const total = Math.min(MAX_FRAME_CACHE_COUNT, totalFramesDisplay);
+      if (total <= 0) return;
+      bakeCancelRef.current = false;
+      setIsBaking(true);
+      setBakePct(0);
+      const savedT = timeRef.current;
+      let idx = 0;
+      const stepBake = () => {
+        if (bakeCancelRef.current || idx >= total) {
+          setIsBaking(false);
+          setBakePct(bakeCancelRef.current ? 0 : 100);
+          timeRef.current = savedT;
+          syncScrubberUi(savedT);
+          renderFrameFnRef.current?.(savedT, true);
+          return;
+        }
+        const batchEnd = Math.min(total, idx + 2);
+        while (idx < batchEnd) {
+          const t = idx / srcFps;
+          renderFrameFnRef.current?.(t, false);
+          idx++;
+        }
+        setBakePct(Math.round((idx / total) * 100));
+        setTimeout(stepBake, 0);
+      };
+      stepBake();
+    };
+
+    const handleToggleCompareSnapshot = () => {
+      if (compareActive) {
+        setCompareActive(false);
+        return;
+      }
+      const sourceEl =
+        hasVisual && useGpu && !showingCachedGpuRef.current ? glCanvasRef.current : canvasRef.current;
+      if (!sourceEl || sourceEl.width === 0 || sourceEl.height === 0) return;
+      const snap = compareSnapshotRef.current ?? document.createElement('canvas');
+      snap.width = sourceEl.width;
+      snap.height = sourceEl.height;
+      const sctx = snap.getContext('2d');
+      if (!sctx) return;
+      sctx.drawImage(sourceEl, 0, 0);
+      compareSnapshotRef.current = snap;
+      setCompareSplit(0.5);
+      setCompareActive(true);
+    };
+
+    useEffect(() => {
+      if (!compareActive || !compareSnapshotRef.current || !compareCanvasRef.current) return;
+      const dst = compareCanvasRef.current;
+      const src = compareSnapshotRef.current;
+      dst.width = src.width;
+      dst.height = src.height;
+      const ctx = dst.getContext('2d');
+      ctx?.drawImage(src, 0, 0);
+    }, [compareActive]);
+
+    useEffect(() => {
+      const onKey = (e: KeyboardEvent) => {
+        const tag = (e.target as HTMLElement)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.metaKey || e.ctrlKey || e.altKey) return;
+        if (e.key === 'ArrowLeft' && !isStatic) {
+          e.preventDefault();
+          handleStepFrame(-1);
+        } else if (e.key === 'ArrowRight' && !isStatic) {
+          e.preventDefault();
+          handleStepFrame(1);
+        }
+      };
+      window.addEventListener('keydown', onKey);
+      return () => window.removeEventListener('keydown', onKey);
+    });
+
+    const handleScrubStart = () => {
+      if (isScrubbingRef.current) return;
+      isScrubbingRef.current = true;
+      wasPlayingBeforeScrubRef.current = hasAudio && audioPlaying;
+      if (hasAudio && audioPlaying) {
+        audioEngine.stop();
       }
     };
 
     const handleScrub = (nextT: number) => {
-      const clamped = Math.max(0, Math.min(srcDuration, nextT));
+      const clamped = Math.max(0, Math.min(loopDuration, nextT));
       timeRef.current = clamped;
-      setTime(clamped);
-      renderFrameFnRef.current?.(clamped, true);
+      syncScrubberUi(clamped);
+      renderFrameFnRef.current?.(clamped, !isScrubbingRef.current);
+      if (!isScrubbingRef.current) {
+        setTime(clamped);
+        if (hasAudio && audioPlaying && audioBufferRef.current) {
+          audioEngine.play(audioBufferRef.current, srcSampleRate, volume, loopEnabledRef.current, () => setAudioPlaying(false), clamped, playbackRateRef.current);
+        }
+      }
+    };
+
+    const handleScrubEnd = () => {
+      if (!isScrubbingRef.current) return;
+      isScrubbingRef.current = false;
+      rafAccRef.current = 0;
+      rafLastRef.current = performance.now();
+      const t = timeRef.current;
+      setTime(t);
+      syncScrubberUi(t);
+      renderFrameFnRef.current?.(t, true);
+      if (hasAudio && wasPlayingBeforeScrubRef.current && audioBufferRef.current) {
+        wasPlayingBeforeScrubRef.current = false;
+        audioEngine.play(audioBufferRef.current, srcSampleRate, volume, loopEnabledRef.current, () => setAudioPlaying(false), t, playbackRateRef.current);
+      }
     };
 
     // Wheel zoom centered at pointer in fullscreen mode
@@ -741,9 +1480,25 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       setViewZoom(nextZoom);
     };
 
+    const updateInteractivePointer = (e: React.PointerEvent<HTMLDivElement>, mdValue?: number) => {
+      const canvasEl = hasVisual && useGpu ? glCanvasRef.current : canvasRef.current;
+      if (!canvasEl) return;
+      const rect = canvasEl.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      const ny = 1 - ((e.clientY - rect.top) / rect.height) * 2;
+      pointerRef.current.mx = nx * scaleX;
+      pointerRef.current.my = ny * scaleY;
+      if (mdValue !== undefined) pointerRef.current.md = mdValue;
+      if (!isActivelyPlaying && hasVisual && glslInfoRef.current?.usesPointer) {
+        renderFrameFnRef.current?.(isStatic ? 0 : timeRef.current, false);
+      }
+    };
+
     const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-      if (!isFullscreen || e.button !== 0) return;
       if ((e.target as HTMLElement).closest('button, input')) return;
+      if (e.button === 0) updateInteractivePointer(e, 1);
+      if (!isFullscreen || e.button !== 0) return;
       bumpControlsVisibility();
       dragRef.current = {
         active: true,
@@ -757,6 +1512,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
     };
 
     const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+      updateInteractivePointer(e);
       if (isFullscreen) bumpControlsVisibility();
       if (!dragRef.current.active) return;
       const canvasEl = hasVisual && useGpu ? glCanvasRef.current : canvasRef.current;
@@ -774,6 +1530,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
     };
 
     const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+      pointerRef.current.md = 0;
       if (!dragRef.current.active) return;
       dragRef.current.active = false;
       setIsDragging(false);
@@ -793,6 +1550,21 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
         ];
       }
       if (domain === 'curve') {
+        if (hasAudio) {
+          return [
+            { id: 'mp4', label: 'MP4', group: 'Video + Audio', note: `${srcFps} fps` },
+            { id: 'webm', label: 'WebM', group: 'Video + Audio', note: `${srcFps} fps` },
+            { id: 'gif', label: 'GIF', group: 'Animation', note: 'Looping' },
+            { id: 'spritesheet', label: 'Sprite Sheet', group: 'Animation', note: 'PNG grid' },
+            { id: 'svg', label: 'SVG', group: 'Vector', note: 'Path geometry' },
+            { id: 'png', label: 'PNG', group: 'Image', note: 'Lossless' },
+            { id: 'jpg', label: 'JPG', group: 'Image', note: 'Compressed' },
+            { id: 'webp', label: 'WebP', group: 'Image', note: 'Modern raster' },
+            { id: 'wav', label: 'WAV', group: 'Audio', note: 'Lossless 16-bit' },
+            { id: 'mp3', label: 'MP3', group: 'Audio', note: '192 kbps' },
+            { id: 'csv', label: 'CSV', group: 'Data', note: 'XY points' },
+          ];
+        }
         return [
           { id: 'svg', label: 'SVG', group: 'Vector', note: 'Path geometry' },
           { id: 'png', label: 'PNG', group: 'Image', note: 'Lossless' },
@@ -800,6 +1572,8 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
           { id: 'webp', label: 'WebP', group: 'Image', note: 'Modern raster' },
           { id: 'mp4', label: 'MP4', group: 'Video', note: `${srcFps} fps` },
           { id: 'webm', label: 'WebM', group: 'Video', note: `${srcFps} fps` },
+          { id: 'gif', label: 'GIF', group: 'Animation', note: 'Looping' },
+          { id: 'spritesheet', label: 'Sprite Sheet', group: 'Animation', note: 'PNG grid' },
           { id: 'csv', label: 'CSV', group: 'Data', note: 'XY points' },
         ];
       }
@@ -807,10 +1581,13 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
         return [
           { id: 'mp4', label: 'MP4', group: 'Video + Audio', note: `GPU · ${srcFps} fps` },
           { id: 'webm', label: 'WebM', group: 'Video + Audio', note: `GPU · ${srcFps} fps` },
+          { id: 'gif', label: 'GIF', group: 'Animation', note: 'Looping' },
+          { id: 'spritesheet', label: 'Sprite Sheet', group: 'Animation', note: 'PNG grid' },
           { id: 'png', label: 'PNG', group: 'Image', note: 'GPU frame' },
           { id: 'jpg', label: 'JPG', group: 'Image', note: 'GPU frame' },
           { id: 'webp', label: 'WebP', group: 'Image', note: 'GPU frame' },
           { id: 'svg', label: 'SVG', group: 'Image', note: 'Wrapped SVG' },
+          { id: 'glsl', label: 'GLSL', group: 'Code', note: '.frag shader' },
           { id: 'wav', label: 'WAV', group: 'Audio', note: 'Lossless 16-bit' },
           { id: 'mp3', label: 'MP3', group: 'Audio', note: '192 kbps' },
         ];
@@ -822,8 +1599,11 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
         { id: 'svg', label: 'SVG', group: 'Image', note: 'Wrapped SVG' },
         { id: 'mp4', label: 'MP4', group: 'Video', note: isStatic ? 'Hold frame' : `GPU · ${srcFps} fps` },
         { id: 'webm', label: 'WebM', group: 'Video', note: isStatic ? 'Hold frame' : `GPU · ${srcFps} fps` },
+        { id: 'gif', label: 'GIF', group: 'Animation', note: 'Looping' },
+        { id: 'spritesheet', label: 'Sprite Sheet', group: 'Animation', note: 'PNG grid' },
+        { id: 'glsl', label: 'GLSL', group: 'Code', note: '.frag shader' },
       ];
-    }, [domain, srcFps, isStatic]);
+    }, [domain, hasAudio, srcFps, isStatic]);
 
     useEffect(() => {
       onExportOptionsChange?.(exportOptions);
@@ -836,9 +1616,9 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
         const base = sanitizeBaseName(programName);
         const filename = `${base}.${format}`;
         const job = exportJobStore.startJob({
-          filename,
+          filename: format === 'glsl' ? `${base}.frag` : format === 'spritesheet' ? `${base}-sheet.png` : filename,
           format,
-          cancellable: format === 'mp4' || format === 'webm' || format === 'mp3',
+          cancellable: format === 'mp4' || format === 'webm' || format === 'mp3' || format === 'gif' || format === 'spritesheet',
         });
 
         let offscreenGpu: WebGl2FieldRenderer | null = null;
@@ -852,10 +1632,24 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             glC.height = targetH;
             const gpu = new WebGl2FieldRenderer(glC, true);
             if (gpu.isAvailable()) {
-              const linked = gpu.setShader(glsl.fragmentShader, glsl.paramNames);
+              const linked = gpu.setShader(glsl.fragmentShader, glsl.paramNames, glsl.usesFeedback);
               if (linked.ok) {
+                if (userImageElRef.current) gpu.setUserImage(userImageElRef.current);
                 offscreenGpu = gpu;
+                const fxSnap = postFxRef.current;
+                const fxCanvas = isPostFxActive(fxSnap) ? document.createElement('canvas') : null;
+                if (fxCanvas) {
+                  fxCanvas.width = targetW;
+                  fxCanvas.height = targetH;
+                }
+                const fxCtx = fxCanvas ? fxCanvas.getContext('2d') : null;
                 return (t: number) => {
+                  const bands =
+                    userAudioBufRef.current
+                      ? computeAudioBands(userAudioBufRef.current, userAudioSrRef.current, t)
+                      : hasAudio && audioBufferRef.current
+                      ? computeAudioBands(audioBufferRef.current, srcSampleRate, t)
+                      : null;
                   gpu.draw({
                     width: targetW,
                     height: targetH,
@@ -870,8 +1664,21 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                     viewZoom: 1.0,
                     viewCenterX: 0.0,
                     viewCenterY: 0.0,
+                    rms: bands?.rms ?? 0,
+                    bass: bands?.bass ?? 0,
+                    mid: bands?.mid ?? 0,
+                    high: bands?.high ?? 0,
+                    mx: pointerRef.current.mx,
+                    my: pointerRef.current.my,
+                    md: 0,
                     params,
                   });
+                  if (fxCanvas && fxCtx) {
+                    fxCtx.clearRect(0, 0, targetW, targetH);
+                    fxCtx.drawImage(gpu.getCanvas(), 0, 0);
+                    applyPostFxToCanvas(fxCanvas, fxSnap, t);
+                    return fxCanvas;
+                  }
                   return gpu.getCanvas();
                 };
               }
@@ -921,6 +1728,9 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                 else ctx.lineTo(px, py);
               }
               ctx.stroke();
+            }
+            if (isPostFxActive(postFxRef.current)) {
+              applyPostFxToCanvas(c2d, postFxRef.current, t);
             }
             return c2d;
           };
@@ -1031,6 +1841,51 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
               mime: res.mime,
             });
             job.complete(saved.filename, saved.byteSize);
+          } else if (format === 'glsl') {
+            if (!glslInfoRef.current?.fragmentShader) throw new Error('No compiled GLSL shader available.');
+            const res = encodeGlslFile(glslInfoRef.current.fragmentShader);
+            const saved = await platform.files.saveFile({
+              filename: `${base}.${res.ext}`,
+              content: res.blob,
+              mime: res.mime,
+            });
+            job.complete(saved.filename, saved.byteSize);
+          } else if (format === 'gif') {
+            job.update({ status: 'rendering', progress: 4 });
+            const renderAt = createDedicatedRenderer(srcWidth, srcHeight);
+            const res = await exportAnimatedGif({
+              width: srcWidth,
+              height: srcHeight,
+              fps: Math.min(16, srcFps),
+              duration: Math.max(0.5, isStatic ? 1.5 : loopDuration),
+              renderFrameAt: renderAt,
+              signal: job.signal,
+              onProgress: (pct) => job.update({ status: pct > 65 ? 'encoding' : 'rendering', progress: pct }),
+            });
+            const saved = await platform.files.saveFile({
+              filename: `${base}.${res.ext}`,
+              content: res.blob,
+              mime: res.mime,
+            });
+            job.complete(saved.filename, saved.byteSize);
+          } else if (format === 'spritesheet') {
+            job.update({ status: 'rendering', progress: 4 });
+            const renderAt = createDedicatedRenderer(srcWidth, srcHeight);
+            const res = await exportSpriteSheet({
+              width: srcWidth,
+              height: srcHeight,
+              duration: Math.max(0.5, isStatic ? 1.0 : loopDuration),
+              frameCount: 16,
+              renderFrameAt: renderAt,
+              signal: job.signal,
+              onProgress: (pct) => job.update({ status: pct > 90 ? 'encoding' : 'rendering', progress: pct }),
+            });
+            const saved = await platform.files.saveFile({
+              filename: `${base}-sheet.${res.ext}`,
+              content: res.blob,
+              mime: res.mime,
+            });
+            job.complete(saved.filename, saved.byteSize);
           }
         } catch (err) {
           job.fail(err);
@@ -1069,8 +1924,18 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       () => ({
         exportFormat: handleExportFormat,
         getExportOptions: () => exportOptions,
+        togglePlay: () => {
+          if (isStatic || !executor) return;
+          if (hasAudio) handleToggleAudio();
+          else onToggleAnimate();
+        },
+        resetTime: handleResetTime,
+        stepFrame: handleStepFrame,
+        toggleBake: handleToggleBake,
+        toggleCompareSnapshot: handleToggleCompareSnapshot,
+        toggleSpectrum: () => setShowSpectrum((s) => !s),
       }),
-      [handleExportFormat, exportOptions]
+      [handleExportFormat, exportOptions, isStatic, executor, hasAudio, handleToggleAudio, handleResetTime, handleStepFrame, handleToggleBake, handleToggleCompareSnapshot, onToggleAnimate]
     );
 
     const cssTransformStyle: React.CSSProperties | undefined = useCssZoom
@@ -1126,77 +1991,201 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             >
               {sourceSpecLabel}
             </span>
-            {domain !== 'audio' && !isStatic && !isFullscreen && (
-              <span
-                className="font-mono-code text-[11px] tabular-nums whitespace-nowrap shrink-0"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                t={time.toFixed(2)}s
-              </span>
-            )}
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {hasAudio ? (
+            <input
+              ref={imgInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={handleImageUpload}
+            />
+            <input
+              ref={audioInputRef}
+              type="file"
+              accept="audio/*"
+              className="hidden"
+              onChange={(e) => void handleAudioTrackUpload(e)}
+            />
+
+            {hasVisual && (
+              <button
+                type="button"
+                onClick={() => (userImageName ? handleClearUserImage() : imgInputRef.current?.click())}
+                title={userImageName ? `Loaded image: ${userImageName} (click to clear)` : 'Load local image texture for sample_img(u, v)'}
+                aria-label={userImageName ? 'Clear image input' : 'Load image input'}
+                className="flex items-center justify-center w-6 h-6 rounded border transition-colors shrink-0 cursor-pointer"
+                style={{
+                  backgroundColor: userImageName ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                  borderColor: userImageName ? 'var(--accent-primary)' : 'var(--border-strong)',
+                  color: userImageName ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                }}
+              >
+                <ImageIcon className="w-3 h-3" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => (userAudioName ? handleClearUserAudio() : audioInputRef.current?.click())}
+              title={userAudioName ? `Loaded track: ${userAudioName} (click to clear)` : 'Load local audio track for FFT bands'}
+              aria-label={userAudioName ? 'Clear audio track' : 'Load audio track'}
+              className="flex items-center justify-center w-6 h-6 rounded border transition-colors shrink-0 cursor-pointer"
+              style={{
+                backgroundColor: userAudioName ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                borderColor: userAudioName ? 'var(--accent-primary)' : 'var(--border-strong)',
+                color: userAudioName ? 'var(--accent-primary)' : 'var(--text-secondary)',
+              }}
+            >
+              <Music className="w-3 h-3" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleToggleMic()}
+              title={micError ?? (micActive ? 'Stop live microphone FFT input' : 'Enable live microphone FFT input')}
+              aria-label="Toggle microphone input"
+              className="flex items-center justify-center w-6 h-6 rounded border transition-colors shrink-0 cursor-pointer"
+              style={{
+                backgroundColor: micActive ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                borderColor: micActive ? 'var(--accent-primary)' : 'var(--border-strong)',
+                color: micActive ? 'var(--accent-primary)' : 'var(--text-secondary)',
+              }}
+            >
+              {micActive ? <Mic className="w-3 h-3" /> : <MicOff className="w-3 h-3" />}
+            </button>
+
+            {(hasAudio || micActive || Boolean(userAudioName)) && (
               <>
-                <div className="hidden sm:flex items-center gap-1 mr-0.5">
-                  <Volume2 className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
-                  <input
-                    type="range"
-                    aria-label="Playback volume"
-                    min={0}
-                    max={1}
-                    step={0.01}
-                    value={volume}
-                    onChange={(e) => setVolume(Number(e.target.value))}
-                    className="continuum-slider w-14"
-                  />
-                </div>
                 <button
                   type="button"
-                  onClick={handleToggleAudio}
-                  disabled={!executor}
-                  className="flex items-center gap-1 h-6 px-2 rounded border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40"
+                  onClick={() => setShowSpectrum((s) => !s)}
+                  title={showSpectrum ? 'Hide live FFT spectrum overlay' : 'Show live FFT spectrum overlay'}
+                  aria-label="Toggle live audio spectrum"
+                  className="flex items-center justify-center w-6 h-6 rounded border transition-colors shrink-0 cursor-pointer"
                   style={{
-                    backgroundColor: audioPlaying ? 'rgba(16, 185, 129, 0.18)' : 'var(--bg-surface)',
-                    borderColor: audioPlaying ? 'rgba(16, 185, 129, 0.45)' : 'var(--border-strong)',
-                    color: audioPlaying ? '#10b981' : isFullscreen ? '#f1f5f9' : 'var(--text-primary)',
+                    backgroundColor: showSpectrum ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                    borderColor: showSpectrum ? 'var(--accent-primary)' : 'var(--border-strong)',
+                    color: showSpectrum ? 'var(--accent-primary)' : 'var(--text-secondary)',
                   }}
                 >
-                  {audioPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                  {audioPlaying ? 'Stop' : 'Play'}
+                  <Activity className="w-3 h-3" />
                 </button>
+                {hasAudio && (
+                  <div className="hidden sm:flex items-center gap-1 mr-0.5">
+                    <Volume2 className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
+                    <input
+                      type="range"
+                      aria-label="Playback volume"
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={volume}
+                      onChange={(e) => setVolume(Number(e.target.value))}
+                      className="continuum-slider w-14"
+                    />
+                  </div>
+                )}
               </>
-            ) : !isStatic ? (
-              <>
+            )}
+
+            {domain !== 'audio' && (
+              <div className="relative">
                 <button
                   type="button"
-                  onClick={onToggleAnimate}
-                  className="flex items-center gap-1 h-6 px-2 rounded border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  onClick={() => setFxOpen((v) => !v)}
+                  title="Non-destructive Post-FX grading (exposure, gamma, saturation, bloom, vignette, grain)"
+                  aria-label="Post-FX grading"
+                  className="flex items-center justify-center w-6 h-6 rounded border transition-colors shrink-0 cursor-pointer"
                   style={{
-                    backgroundColor: isAnimating ? 'var(--accent-soft)' : 'var(--bg-surface)',
-                    borderColor: isAnimating ? 'var(--accent-primary)' : 'var(--border-strong)',
-                    color: isAnimating ? 'var(--accent-primary)' : isFullscreen ? '#f1f5f9' : 'var(--text-primary)',
+                    backgroundColor: isPostFxActive(postFx) || fxOpen ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                    borderColor: isPostFxActive(postFx) || fxOpen ? 'var(--accent-primary)' : 'var(--border-strong)',
+                    color: isPostFxActive(postFx) || fxOpen ? 'var(--accent-primary)' : 'var(--text-secondary)',
                   }}
                 >
-                  {isAnimating ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                  {isAnimating ? 'Pause' : 'Play'}
+                  <Sliders className="w-3 h-3" />
                 </button>
-                <button
-                  type="button"
-                  onClick={handleResetTime}
-                  title="Reset playback clock to 0.00s"
-                  className="flex items-center justify-center w-6 h-6 rounded border transition-colors cursor-pointer"
-                  style={{
-                    backgroundColor: 'var(--bg-surface)',
-                    borderColor: 'var(--border-strong)',
-                    color: 'var(--text-secondary)',
-                  }}
-                >
-                  <RotateCcw className="w-3 h-3" />
-                </button>
-              </>
-            ) : null}
+                {fxOpen && (
+                  <div
+                    className="absolute right-0 mt-1.5 w-60 rounded-lg border shadow-2xl p-3 z-40 space-y-2 text-[11px]"
+                    style={{
+                      backgroundColor: 'var(--bg-panel)',
+                      borderColor: 'var(--border-strong)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <div className="flex items-center justify-between">
+                      <label className="flex items-center gap-1.5 font-medium cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={postFx.enabled}
+                          onChange={(e) => setPostFx((f) => ({ ...f, enabled: e.target.checked }))}
+                        />
+                        Post-FX
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setPostFx(DEFAULT_POST_FX)}
+                        className="text-[10px] cursor-pointer"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        Reset
+                      </button>
+                    </div>
+                    {(
+                      [
+                        { key: 'exposure', label: 'Exposure', min: 0.5, max: 2.0, step: 0.05 },
+                        { key: 'gamma', label: 'Gamma', min: 0.6, max: 2.2, step: 0.05 },
+                        { key: 'saturation', label: 'Saturation', min: 0.0, max: 2.0, step: 0.05 },
+                        { key: 'bloom', label: 'Bloom', min: 0.0, max: 1.0, step: 0.05 },
+                        { key: 'vignette', label: 'Vignette', min: 0.0, max: 1.0, step: 0.05 },
+                        { key: 'grain', label: 'Grain', min: 0.0, max: 0.4, step: 0.02 },
+                      ] as const
+                    ).map((s) => (
+                      <div key={s.key} className="space-y-0.5">
+                        <div className="flex justify-between font-mono-code text-[10px]">
+                          <span style={{ color: 'var(--text-secondary)' }}>{s.label}</span>
+                          <span style={{ color: 'var(--accent-primary)' }}>{postFx[s.key].toFixed(2)}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={s.min}
+                          max={s.max}
+                          step={s.step}
+                          value={postFx[s.key]}
+                          onChange={(e) =>
+                            setPostFx((f) => ({
+                              ...f,
+                              enabled: true,
+                              [s.key]: Number(e.target.value),
+                            }))
+                          }
+                          className="continuum-slider w-full"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {executor && domain !== 'audio' && (
+              <button
+                type="button"
+                onClick={handleToggleCompareSnapshot}
+                title={compareActive ? 'Clear A/B compare snapshot' : 'Pin current frame for A/B wipe compare'}
+                aria-label="Toggle A/B compare snapshot"
+                className="flex items-center justify-center w-6 h-6 rounded border transition-colors shrink-0 cursor-pointer"
+                style={{
+                  backgroundColor: compareActive ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                  borderColor: compareActive ? 'var(--accent-primary)' : 'var(--border-strong)',
+                  color: compareActive ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                }}
+              >
+                <Columns2 className="w-3 h-3" />
+              </button>
+            )}
 
             <button
               type="button"
@@ -1233,20 +2222,18 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
               Fix compile diagnostics to synthesize output.
             </div>
           ) : (
-            <>
+            <div className="relative max-w-full max-h-full flex items-center justify-center">
               <canvas
                 ref={glCanvasRef}
                 style={{
                   aspectRatio: `${srcWidth} / ${srcHeight}`,
                   borderColor: isFullscreen ? 'rgba(255,255,255,0.12)' : 'var(--border-subtle)',
                   backgroundColor: 'var(--canvas-bg)',
+                  display: hasVisual && useGpu && !showingCachedGpuRef.current ? undefined : 'none',
+                  filter: buildCssFilterForPostFx(postFx),
                   ...cssTransformStyle,
                 }}
-                className={
-                  hasVisual && useGpu
-                    ? 'max-w-full max-h-full w-auto h-auto rounded border object-contain'
-                    : 'hidden'
-                }
+                className="max-w-full max-h-full w-auto h-auto rounded border object-contain"
               />
               <canvas
                 ref={canvasRef}
@@ -1254,15 +2241,87 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                   aspectRatio: domain === 'audio' ? '16 / 9' : `${srcWidth} / ${srcHeight}`,
                   borderColor: isFullscreen ? 'rgba(255,255,255,0.12)' : 'var(--border-subtle)',
                   backgroundColor: 'var(--canvas-bg)',
+                  display: hasVisual && useGpu && !showingCachedGpuRef.current ? 'none' : undefined,
+                  filter: buildCssFilterForPostFx(postFx),
                   ...cssTransformStyle,
                 }}
-                className={
-                  hasVisual && useGpu
-                    ? 'hidden'
-                    : 'max-w-full max-h-full w-auto h-auto rounded border object-contain'
-                }
+                className="max-w-full max-h-full w-auto h-auto rounded border object-contain"
               />
-            </>
+
+              {/* Non-destructive live vignette overlay */}
+              {isPostFxActive(postFx) && postFx.vignette > 0.01 && (
+                <div
+                  className="pointer-events-none absolute inset-0 rounded"
+                  style={{
+                    background: `radial-gradient(circle, rgba(0,0,0,0) 45%, rgba(0,0,0,${Math.min(0.9, postFx.vignette * 0.85).toFixed(3)}) 100%)`,
+                  }}
+                />
+              )}
+
+              {/* A/B Wipe Compare Snapshot Overlay */}
+              {compareActive && (
+                <div
+                  className="absolute inset-0 rounded overflow-hidden"
+                  onPointerDown={(e) => {
+                    if ((e.target as HTMLElement).closest('button')) return;
+                    e.stopPropagation();
+                    compareDragRef.current = true;
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    if (rect.width > 0) setCompareSplit(Math.max(0.02, Math.min(0.98, (e.clientX - rect.left) / rect.width)));
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  }}
+                  onPointerMove={(e) => {
+                    if (!compareDragRef.current) return;
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    if (rect.width > 0) setCompareSplit(Math.max(0.02, Math.min(0.98, (e.clientX - rect.left) / rect.width)));
+                  }}
+                  onPointerUp={(e) => {
+                    if (!compareDragRef.current) return;
+                    compareDragRef.current = false;
+                    try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+                  }}
+                  style={{ cursor: 'ew-resize' }}
+                >
+                  <canvas
+                    ref={compareCanvasRef}
+                    className="w-full h-full object-contain pointer-events-none"
+                    style={{ clipPath: `inset(0 ${(1 - compareSplit) * 100}% 0 0)` }}
+                  />
+                  <div
+                    className="pointer-events-none absolute inset-y-0 w-px bg-white/90 shadow-[0_0_6px_rgba(0,0,0,0.85)]"
+                    style={{ left: `${compareSplit * 100}%` }}
+                  />
+                  <span className="pointer-events-none absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/65 text-[10px] font-mono-code text-white">
+                    A
+                  </span>
+                  <span className="pointer-events-none absolute top-2 right-8 px-1.5 py-0.5 rounded bg-black/65 text-[10px] font-mono-code text-white">
+                    B
+                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setCompareActive(false);
+                    }}
+                    title="Clear compare snapshot"
+                    aria-label="Clear compare snapshot"
+                    className="absolute top-1.5 right-1.5 w-5 h-5 rounded bg-black/70 hover:bg-black/90 text-white flex items-center justify-center cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
+
+              {/* Live Audio FFT Spectrum Overlay */}
+              {showSpectrum && (hasAudio || micActive || Boolean(userAudioName)) && (
+                <canvas
+                  ref={spectrumCanvasRef}
+                  width={480}
+                  height={96}
+                  className="pointer-events-none absolute inset-x-0 bottom-0 w-full h-16 rounded-b"
+                />
+              )}
+            </div>
           )}
 
           {/* Fullscreen Auto-Hiding Floating Scrim Control Bar */}
@@ -1303,26 +2362,39 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                 </div>
               )}
 
-              {/* Timeline Scrubber */}
+              {/* Timeline Scrubber with RAM cache fill */}
               {!isStatic && (
-                <div className="flex items-center gap-2 min-w-[190px] sm:min-w-[260px]">
-                  <input
-                    type="range"
-                    aria-label="Timeline scrubber"
-                    min={0}
-                    max={srcDuration}
-                    step={Math.max(0.001, 1 / srcFps)}
-                    value={Math.min(srcDuration, time)}
-                    onMouseDown={() => setIsScrubbing(true)}
-                    onMouseUp={() => setIsScrubbing(false)}
-                    onTouchStart={() => setIsScrubbing(true)}
-                    onTouchEnd={() => setIsScrubbing(false)}
-                    onChange={(e) => handleScrub(Number(e.target.value))}
-                    className="continuum-slider flex-1"
+                <div className="flex items-center gap-2 min-w-[210px] sm:min-w-[270px]">
+                  <div className="relative flex-1 flex items-center h-4">
+                    {domain !== 'audio' && (
+                      <div className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 h-[4px] rounded overflow-hidden bg-white/15">
+                        <div
+                          ref={fullscreenCacheBarRef}
+                          className="h-full transition-[width] duration-150"
+                          style={{ width: '0%', backgroundColor: 'rgba(125, 211, 252, 0.45)' }}
+                        />
+                      </div>
+                    )}
+                    <input
+                      ref={fullscreenScrubberInputRef}
+                      type="range"
+                      aria-label="Timeline scrubber"
+                      min={0}
+                      max={loopDuration}
+                      step={0.001}
+                      defaultValue={0}
+                      onPointerDown={handleScrubStart}
+                      onPointerUp={handleScrubEnd}
+                      onPointerCancel={handleScrubEnd}
+                      onBlur={handleScrubEnd}
+                      onChange={(e) => handleScrub(Number(e.target.value))}
+                      className={`continuum-slider relative z-10 w-full ${domain !== 'audio' ? 'continuum-slider-cached' : ''}`}
+                    />
+                  </div>
+                  <span
+                    ref={fullscreenCacheReadoutRef}
+                    className="font-mono-code text-[11px] tabular-nums text-slate-300 whitespace-nowrap"
                   />
-                  <span className="font-mono-code text-[11px] tabular-nums text-slate-300 whitespace-nowrap">
-                    {time.toFixed(2)}s · f{currentFrameNum}/{totalFrames}
-                  </span>
                 </div>
               )}
 
@@ -1367,6 +2439,227 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             </div>
           )}
         </div>
+
+        {/* Inline Transport & Timeline Scrubber for Standard Viewport */}
+        {!isFullscreen && !isStatic && executor && (
+          <div
+            className="shrink-0 flex flex-wrap items-center gap-1.5 px-3 py-1.5 min-h-[36px] border-t"
+            style={{
+              backgroundColor: 'var(--bg-header)',
+              borderColor: 'var(--border-subtle)',
+            }}
+          >
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleStepFrame(-1)}
+                title="Previous frame (←)"
+                aria-label="Previous frame"
+                className="flex items-center justify-center w-6 h-6 rounded border transition-colors cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-strong)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <ChevronLeft className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => (hasAudio ? handleToggleAudio() : onToggleAnimate())}
+                disabled={!executor}
+                title={isActivelyPlaying ? 'Pause' : 'Play'}
+                aria-label={isActivelyPlaying ? 'Pause' : 'Play'}
+                className="flex items-center justify-center w-6 h-6 rounded border transition-colors cursor-pointer disabled:opacity-40 focus:outline-none focus-visible:ring-1"
+                style={{
+                  backgroundColor: isActivelyPlaying
+                    ? hasAudio
+                      ? 'rgba(16, 185, 129, 0.18)'
+                      : 'var(--accent-soft)'
+                    : 'var(--bg-surface)',
+                  borderColor: isActivelyPlaying
+                    ? hasAudio
+                      ? 'rgba(16, 185, 129, 0.45)'
+                      : 'var(--accent-primary)'
+                    : 'var(--border-strong)',
+                  color: isActivelyPlaying
+                    ? hasAudio
+                      ? '#10b981'
+                      : 'var(--accent-primary)'
+                    : 'var(--text-primary)',
+                }}
+              >
+                {isActivelyPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleStepFrame(1)}
+                title="Next frame (→)"
+                aria-label="Next frame"
+                className="flex items-center justify-center w-6 h-6 rounded border transition-colors cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-strong)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <ChevronRight className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={handleResetTime}
+                disabled={!executor}
+                title="Stop and reset playback clock to 0.00s"
+                aria-label="Stop and reset playback"
+                className="flex items-center justify-center w-6 h-6 rounded border transition-colors cursor-pointer disabled:opacity-40 focus:outline-none focus-visible:ring-1"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-strong)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <RotateCcw className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setLoopEnabled((l) => !l)}
+                title={loopEnabled ? 'Loop playback enabled' : 'Loop playback disabled'}
+                aria-label="Toggle loop playback"
+                className="flex items-center justify-center w-6 h-6 rounded border transition-colors cursor-pointer"
+                style={{
+                  backgroundColor: loopEnabled ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                  borderColor: loopEnabled ? 'var(--accent-primary)' : 'var(--border-strong)',
+                  color: loopEnabled ? 'var(--accent-primary)' : 'var(--text-muted)',
+                }}
+              >
+                <Repeat className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setLoopRange((prev) => ({ ...prev, a: prev.a !== null && Math.abs(prev.a - timeRef.current) < 0.05 ? null : timeRef.current }))}
+                title={loopRange.a !== null ? `Loop In A: ${loopRange.a.toFixed(2)}s (click to move/clear)` : 'Set loop In point A'}
+                className="flex items-center justify-center px-1.5 h-6 rounded border font-mono-code text-[10px] font-semibold cursor-pointer"
+                style={{
+                  backgroundColor: loopRange.a !== null ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                  borderColor: loopRange.a !== null ? 'var(--accent-primary)' : 'var(--border-strong)',
+                  color: loopRange.a !== null ? 'var(--accent-primary)' : 'var(--text-muted)',
+                }}
+              >
+                [
+              </button>
+              <button
+                type="button"
+                onClick={() => setLoopRange((prev) => ({ ...prev, b: prev.b !== null && Math.abs(prev.b - timeRef.current) < 0.05 ? null : timeRef.current }))}
+                title={loopRange.b !== null ? `Loop Out B: ${loopRange.b.toFixed(2)}s (click to move/clear)` : 'Set loop Out point B'}
+                className="flex items-center justify-center px-1.5 h-6 rounded border font-mono-code text-[10px] font-semibold cursor-pointer"
+                style={{
+                  backgroundColor: loopRange.b !== null ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                  borderColor: loopRange.b !== null ? 'var(--accent-primary)' : 'var(--border-strong)',
+                  color: loopRange.b !== null ? 'var(--accent-primary)' : 'var(--text-muted)',
+                }}
+              >
+                ]
+              </button>
+              {(loopRange.a !== null || loopRange.b !== null) && (
+                <button
+                  type="button"
+                  onClick={() => setLoopRange({ a: null, b: null })}
+                  title="Clear A–B loop range"
+                  className="flex items-center justify-center w-5 h-6 rounded text-[10px] cursor-pointer"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+
+            <div className="relative flex-1 min-w-[90px] flex items-center h-4">
+              {domain !== 'audio' && (
+                <div
+                  className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 h-[4px] rounded overflow-hidden"
+                  style={{ backgroundColor: 'var(--slider-track)' }}
+                >
+                  <div
+                    ref={cacheBarRef}
+                    className="h-full transition-[width] duration-150"
+                    style={{
+                      width: '0%',
+                      backgroundColor: 'var(--accent-primary)',
+                      opacity: 0.42,
+                    }}
+                  />
+                  {loopRange.a !== null && loopRange.b !== null && loopDuration > 0 && (
+                    <div
+                      className="absolute inset-y-0"
+                      style={{
+                        left: `${(Math.min(loopRange.a, loopRange.b) / loopDuration) * 100}%`,
+                        width: `${(Math.abs(loopRange.b - loopRange.a) / loopDuration) * 100}%`,
+                        backgroundColor: '#10b981',
+                        opacity: 0.55,
+                      }}
+                    />
+                  )}
+                </div>
+              )}
+              <input
+                ref={scrubberInputRef}
+                type="range"
+                aria-label="Timeline scrubber"
+                min={0}
+                max={loopDuration}
+                step={0.001}
+                defaultValue={0}
+                onPointerDown={handleScrubStart}
+                onPointerUp={handleScrubEnd}
+                onPointerCancel={handleScrubEnd}
+                onBlur={handleScrubEnd}
+                onChange={(e) => handleScrub(Number(e.target.value))}
+                className={`continuum-slider relative z-10 w-full min-w-0 ${domain !== 'audio' ? 'continuum-slider-cached' : ''}`}
+              />
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <select
+                aria-label="Playback speed"
+                value={playbackRate}
+                onChange={(e) => setPlaybackRate(Number(e.target.value))}
+                className="h-6 px-1 rounded border font-mono-code text-[10px] cursor-pointer focus:outline-none"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-strong)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                {[0.25, 0.5, 1, 1.5, 2].map((r) => (
+                  <option key={r} value={r}>{r}×</option>
+                ))}
+              </select>
+
+              {domain !== 'audio' && !usesFeedbackRef.current && (
+                <button
+                  type="button"
+                  onClick={handleToggleBake}
+                  title={isBaking ? 'Cancel pre-render bake' : 'Pre-render animation frames into RAM cache'}
+                  className="flex items-center gap-1 px-1.5 h-6 rounded border font-mono-code text-[10px] cursor-pointer whitespace-nowrap"
+                  style={{
+                    backgroundColor: isBaking ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                    borderColor: isBaking ? 'var(--accent-primary)' : 'var(--border-strong)',
+                    color: isBaking ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                  }}
+                >
+                  <Layers className="w-3 h-3" />
+                  <span>{isBaking ? `${bakePct}%` : 'Bake'}</span>
+                </button>
+              )}
+
+              <span
+                ref={cacheReadoutRef}
+                className="font-mono-code text-[10.5px] tabular-nums whitespace-nowrap shrink-0"
+                style={{ color: 'var(--text-muted)' }}
+              />
+            </div>
+          </div>
+        )}
       </div>
     );
   }

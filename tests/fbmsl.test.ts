@@ -31,6 +31,14 @@ import {
   validateNodeName,
   WorkspaceFolder,
 } from '../ide/src/workspace/tree.ts';
+import {
+  DEFAULT_PREFERENCES,
+  MONO_FONT_OPTIONS,
+  sanitizePreferences,
+  THEME_CATEGORIES,
+  THEME_PRESETS,
+  UI_FONT_OPTIONS,
+} from '../ide/src/platform/preferences.ts';
 
 test('1. Implicit RGB initialisation when init block is omitted', () => {
   const src = `
@@ -1036,6 +1044,17 @@ test('22. Loops and if/then/else (including nested output) work in audio, curve,
   const seqAudio = seqCompiled.executor!.renderAudioBuffer(1000, 44100, {});
   const maxAmp = seqAudio.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
   assert.ok(maxAmp > 0.05, `Expected non-silent sequencer AV audio, got maxAmp=${maxAmp}`);
+  const seqGlsl = compileFbmslToGlsl(seqCompiled.parseResult.program!);
+  assert.equal(seqGlsl.success, true, seqGlsl.error ?? 'Expected AV sequencer GLSL compile');
+  assert.ok(
+    seqGlsl.fragmentShader!.includes('fb_out_color = vec4(') &&
+      seqGlsl.fragmentShader!.includes('fb_has_out_color ? fb_out_color'),
+    'Expected AV sequencer GLSL shader to preserve output rgb(...) despite trailing audio output'
+  );
+  assert.ok(
+    seqGlsl.fragmentShader!.includes('v_cr') && seqGlsl.fragmentShader!.includes('v_mix_g'),
+    'Expected AV sequencer GLSL shader color output to reference computed color variables'
+  );
 });
 
 test('23. App-first core isolation, GLSL camera uniforms, and Cathedral n-fold symmetry (odd & even)', () => {
@@ -1355,4 +1374,697 @@ test('27. Modular top-level folders, WiX v4 MSI FeatureTree, and GitHub workflow
   const stageScript = fs.readFileSync(path.join(root, 'scripts', 'stage-msi.mjs'), 'utf8');
   assert.equal(stageScript.includes('npm.cmd'), false, 'Do not spawn npm.cmd without shell on Windows Node 22');
   assert.ok(wxs.includes('Advertise="yes"'), 'Expected pure perMachine advertised Start Menu shortcut');
+});
+
+test('28. Language edge-case fixes: lexer exponent, safeMod/safePow, re-entrant f(f(x)), mutual recursion, output arity, and envAdsr', () => {
+  // 1) Trailing exponent without digits produces lexer error FBMSL_BAD_NUMBER
+  const badExp = compileFbmsl('process { execute { R = 1e+; G = 0; B = 0; } }', 'msls');
+  assert.equal(badExp.success, false);
+  assert.ok(badExp.diagnostics.some((d) => d.code === 'FBMSL_BAD_NUMBER'), JSON.stringify(badExp.diagnostics));
+
+  // 2) Negative integer pow, safeMod in [0, |b|), and right-assoc 2^3^2 = 512
+  const mathSrc = `
+program MathEdge
+process {
+  execute {
+    let p_neg_odd = (-2) ^ 3;
+    let p_neg_even = (-2) ^ 4;
+    let p_neg_frac = (-2) ^ 0.5;
+    let p_chain = 2 ^ 3 ^ 2;
+    let m_neg = (-0.1) % 1.0;
+    R = clamp((p_neg_odd + 8) + (p_neg_even - 16) + p_neg_frac, 0, 1);
+    G = clamp(p_chain / 1000, 0, 1);
+    B = m_neg;
+  }
+}`;
+  const mathRes = compileFbmsl(mathSrc, 'msls');
+  assert.equal(mathRes.success, true, JSON.stringify(mathRes.diagnostics));
+  const out = new Float64Array(3);
+  mathRes.executor!.evaluateField(0, 0, 0.5, 0.5, 0, {}, out);
+  assert.ok(Math.abs(out[0] - 0) < 1e-6, `Expected R=0 from (-2)^3=-8, (-2)^4=16, (-2)^0.5=0, got ${out[0]}`);
+  assert.ok(Math.abs(out[1] - 0.512) < 1e-6, `Expected G=0.512 from 2^3^2=512, got ${out[1]}`);
+  assert.ok(Math.abs(out[2] - 0.9) < 1e-6, `Expected B=0.9 from (-0.1)%1.0, got ${out[2]}`);
+
+  // 3) Re-entrant user function calls f(f(x)) do not clobber parameter scratch
+  const reentSrc = `
+program Reentrant
+process {
+  functions {
+    fn f(a) = a * 2 + 0.1;
+  }
+  execute {
+    R = f(f(0.1));
+    G = 0;
+    B = 0;
+  }
+}`;
+  const reent = compileFbmsl(reentSrc, 'msls');
+  assert.equal(reent.success, true, JSON.stringify(reent.diagnostics));
+  reent.executor!.evaluateField(0, 0, 0.5, 0.5, 0, {}, out);
+  assert.ok(Math.abs(out[0] - 0.7) < 1e-6, `Expected f(f(0.1)) = 0.7, got ${out[0]}`);
+
+  // 4) Mutual recursion cycle across block functions produces FBMSL_FN_RECURSION
+  const mutRecSrc = `
+process {
+  functions {
+    fn a(x) = b(x) + 1;
+    fn b(x) = a(x) + 1;
+  }
+  execute {
+    R = a(0.1);
+    G = 0;
+    B = 0;
+  }
+}`;
+  const mutRec = compileFbmsl(mutRecSrc, 'msls');
+  assert.equal(mutRec.success, false);
+  assert.ok(mutRec.diagnostics.some((d) => d.code === 'FBMSL_FN_RECURSION'), JSON.stringify(mutRec.diagnostics));
+
+  // 5) Output constructor arity validation rejects wrong arg counts
+  const badRgb = compileFbmsl('process { execute { output rgb(0.1, 0.2); } }', 'msls');
+  assert.equal(badRgb.success, false);
+  assert.ok(badRgb.diagnostics.some((d) => d.severity === 'error'), JSON.stringify(badRgb.diagnostics));
+
+  // 6) Short-duration envAdsr scales smoothly without NaN or abrupt step
+  const envSrc = `
+init { identity { duration: 0.1; sample_rate: 44100; } }
+process {
+  execute {
+    output env(t, 0.2, 0.2, 0.5, 0.2, dur);
+  }
+}
+render { mode: audio; }`;
+  const envRes = compileFbmsl(envSrc, 'msls');
+  assert.equal(envRes.success, true, JSON.stringify(envRes.diagnostics));
+  const peak = envRes.executor!.evaluateAudio(0.033, 0, 44100, 0.1, {});
+  const tail = envRes.executor!.evaluateAudio(0.099, 0, 44100, 0.1, {});
+  assert.ok(Number.isFinite(peak) && peak > 0.7, `Expected scaled ADSR peak near 1.0, got ${peak}`);
+  assert.ok(Number.isFinite(tail) && tail >= 0 && tail < 0.15, `Expected scaled ADSR tail near 0, got ${tail}`);
+});
+
+test('29. Five new language features (short-circuit/ternary, break/continue, vectors, palettes, arrays) + 28 full-character themes', () => {
+  // 1) break / continue outside loops are rejected
+  const badBreak = compileFbmsl('process { execute { break; R = 0; G = 0; B = 0; } }', 'msls');
+  assert.ok(badBreak.diagnostics.some((d) => d.code === 'FBMSL_BREAK_OUTSIDE_LOOP'));
+  const badCont = compileFbmsl('@process\ncontinue\nR=0\nG=0\nB=0', 'mslc');
+  assert.ok(badCont.diagnostics.some((d) => d.code === 'FBMSL_CONTINUE_OUTSIDE_LOOP'));
+
+  // 2) Full MSLS program exercising ALL 5 new features simultaneously (CPU + GLSL + round-trip)
+  const mslsAll = `
+program AllFiveFeatures
+init {
+  identity {
+    colorspace: RGB;
+    resolution: 128x128;
+  }
+  palette sunset {
+    0.0: "#000000";
+    0.5: rgb(1.0, 0.5, 0.0);
+    1.0: "#ffffff";
+  }
+}
+process {
+  execute {
+    let acc = 0.0;
+    for k = 1 to 10 step 1 {
+      if k % 2 == 0 then continue;
+      if k > 5 then break;
+      acc = acc + k;
+    }
+    // acc = 1 + 3 + 5 = 9
+
+    let weights = [0.1, 0.2, 0.3, 0.4];
+    let w_idx = 2;
+    let w = weights[w_idx]; // 0.3
+    let wlen = weights.length; // 4
+
+    let pos = vec2(3.0, 4.0);
+    let plen = pos.len; // 5.0
+    let nx = norm2x(pos.x, pos.y); // 0.6
+    let ny = norm2y(pos.x, pos.y); // 0.8
+    let dp = dot2(nx, ny, 1.0, 0.0); // 0.6
+
+    let safeCheck = (0 && (1 / 0 > 0)) ? 1.0 : 0.0; // short-circuit false -> 0.0
+    let c = palette(sunset, 0.5); // (1.0, 0.5, 0.0)
+
+    R = (acc / 10.0) + safeCheck; // 0.9
+    G = c.g; // 0.5
+    B = clamp(w + (wlen == 4 ? 0.0 : 1.0) + (plen == 5 ? 0.1 : 0.0) + dp * 0.1, 0, 1); // 0.46
+  }
+}
+render {
+  mode: visual;
+}`;
+  const compiled = compileFbmsl(mslsAll, 'msls');
+  assert.equal(compiled.success, true, JSON.stringify(compiled.diagnostics));
+  const out = new Float64Array(3);
+  compiled.executor!.evaluateField(0, 0, 0.5, 0.5, 0, {}, out);
+  assert.ok(Math.abs(out[0] - 0.9) < 1e-6, `Expected R=0.9 (break/continue + short-circuit), got ${out[0]}`);
+  assert.ok(Math.abs(out[1] - 0.5) < 1e-6, `Expected G=0.5 (palette sunset mid-stop), got ${out[1]}`);
+  assert.ok(Math.abs(out[2] - 0.46) < 1e-6, `Expected B=0.46 (array + vec2 + dot2), got ${out[2]}`);
+
+  // Round-trip MSLS serialize -> reparse
+  const rt = parseMsls(serializeMsls(compiled.parseResult.program!));
+  assert.equal(rt.diagnostics.filter((d) => d.severity === 'error').length, 0, JSON.stringify(rt.diagnostics));
+
+  // GLSL compilation retains palette helper, array literal, break/continue with loop increment
+  const glsl = compileFbmslToGlsl(compiled.parseResult.program!);
+  assert.equal(glsl.success, true, glsl.error);
+  assert.ok(glsl.fragmentShader!.includes('vec3 fb_pal_sunset(float t)'), 'Missing GLSL palette helper');
+  assert.ok(glsl.fragmentShader!.includes('continue;') && glsl.fragmentShader!.includes('break;'), 'Missing GLSL break/continue');
+
+  // 3) MSLC palette + array + break/continue + round-trip
+  const mslcSrc = `@init
+#CompactAll
+cs=RGB res=64x64
+palette ocean=(0.0:"#002244", 1.0:"#00ffff")
+
+@process
+arr=[0.2,0.5,0.8]
+s=0
+for k=1 to 6{if k==2{continue};if k==5{break};s=s+k}
+p=palette(ocean,0.5)
+=> rgb(arr[1],p.g,s/10)
+
+@render
+out=visual`;
+  const mslcRes = compileFbmsl(mslcSrc, 'mslc');
+  assert.equal(mslcRes.success, true, JSON.stringify(mslcRes.diagnostics));
+  mslcRes.executor!.evaluateField(0, 0, 0.5, 0.5, 0, {}, out);
+  assert.ok(Math.abs(out[0] - 0.5) < 1e-6, `Expected MSLC R=0.5, got ${out[0]}`);
+  assert.ok(Math.abs(out[2] - 0.8) < 1e-6, `Expected MSLC B=0.8 (1+3+4=8), got ${out[2]}`);
+
+  const mslcRt = parseMslc(serializeMslc(mslcRes.parseResult.program!));
+  assert.equal(mslcRt.diagnostics.filter((d) => d.severity === 'error').length, 0, JSON.stringify(mslcRt.diagnostics));
+
+  // 4) Validate all 28 full-character themes & font registries
+  assert.ok(THEME_PRESETS.length >= 25, `Expected >= 25 themes, got ${THEME_PRESETS.length}`);
+  assert.equal(THEME_PRESETS.length, 28);
+  const ids = new Set<string>();
+  const requiredTokens = [
+    '--bg-canvas', '--bg-panel', '--bg-editor', '--border-subtle', '--border-strong',
+    '--border-width', '--border-style', '--radius-sm', '--radius-md', '--radius-lg',
+    '--shadow-panel', '--shadow-floating', '--font-sans', '--font-heading', '--font-mono',
+    '--weight-heading', '--weight-body', '--tracking-heading', '--text-primary', '--text-secondary',
+  ];
+  for (const t of THEME_PRESETS) {
+    assert.equal(ids.has(t.id), false, `Duplicate theme id: ${t.id}`);
+    ids.add(t.id);
+    assert.ok(THEME_CATEGORIES.includes(t.category), `Invalid category on ${t.id}`);
+    assert.equal(t.swatches.length, 3, `Theme ${t.id} must have 3 showcase swatches`);
+    for (const tok of requiredTokens) {
+      assert.ok(typeof t.vars[tok] === 'string' && t.vars[tok].length > 0, `Theme ${t.id} missing token ${tok}`);
+    }
+    const san = sanitizePreferences({ theme: t.id });
+    assert.equal(san.isDark, t.isDark, `sanitizePreferences must sync isDark for ${t.id}`);
+  }
+  assert.ok(UI_FONT_OPTIONS.length >= 10 && UI_FONT_OPTIONS[0].id === 'theme');
+  assert.ok(MONO_FONT_OPTIONS.length >= 6 && MONO_FONT_OPTIONS[0].id === 'theme');
+  assert.equal(DEFAULT_PREFERENCES.editorLigatures, true);
+  assert.equal(sanitizePreferences({ editorLigatures: false }).editorLigatures, false);
+  assert.equal(sanitizePreferences({}).editorLigatures, true);
+});
+
+test('30. CMYK and HEX color spaces, 0x hex literals, GLSL pruning, and sample presets', () => {
+  // 1) Registry specs
+  assert.equal(defaultColorSpaceRegistry.has('CMYK'), true);
+  assert.equal(defaultColorSpaceRegistry.has('HEX'), true);
+  assert.deepEqual(defaultColorSpaceRegistry.get('CMYK')!.defaultChannels, ['C', 'M', 'Y', 'K']);
+  assert.deepEqual(defaultColorSpaceRegistry.get('HEX')!.defaultChannels, ['H']);
+
+  // Direct conversion checks
+  const cyan = defaultColorSpaceRegistry.get('CMYK')!.toRgba([1, 0, 0, 0]);
+  assert.deepEqual(cyan, [0, 1, 1, 1]);
+  const black = defaultColorSpaceRegistry.get('CMYK')!.toRgba([0, 0, 0, 1]);
+  assert.deepEqual(black, [0, 0, 0, 1]);
+  const red = defaultColorSpaceRegistry.get('CMYK')!.toRgba([0, 1, 1, 0]);
+  assert.deepEqual(red, [1, 0, 0, 1]);
+  const orange = defaultColorSpaceRegistry.get('HEX')!.toRgba([0xff8000]);
+  assert.ok(Math.abs(orange[0] - 1) < 1e-6);
+  assert.ok(Math.abs(orange[1] - 128 / 255) < 1e-6);
+  assert.ok(Math.abs(orange[2] - 0) < 1e-6);
+  assert.equal(orange[3], 1);
+
+  // 2) Bad hex literal fails cleanly with FBMSL_BAD_NUMBER
+  const badHex = compileFbmsl(
+    `init { identity { colorspace: HEX; } }
+process { execute { H = 0x; } }
+render { mode: visual; }`,
+    'msls'
+  );
+  assert.equal(badHex.success, false);
+  assert.ok(
+    badHex.diagnostics.some((d) => d.code === 'FBMSL_BAD_NUMBER'),
+    `Expected FBMSL_BAD_NUMBER, got ${JSON.stringify(badHex.diagnostics)}`
+  );
+
+  // 3) Output constructor arity validation
+  const badCmykArity = compileFbmsl(
+    `process { execute { output cmyk(1.0, 0.0, 0.0); } } render { mode: visual; }`,
+    'msls'
+  );
+  assert.equal(badCmykArity.success, false);
+  const badHexArity = compileFbmsl(
+    `process { execute { output hex(0xff0000, 0.5); } } render { mode: visual; }`,
+    'msls'
+  );
+  assert.equal(badHexArity.success, false);
+
+  // 4) Member access on inline + local cmyk() / hex() and output constructors
+  const out = new Float32Array(4);
+  const ctorSrc = `
+init { identity { colorspace: RGB; res: 32x32; } }
+process {
+  execute {
+    let ink = cmyk(0.0, 1.0, 1.0, 0.0);
+    let col = hex(0x0080ff);
+    R = ink.r;
+    G = col.g;
+    B = hex(0x0000cc).b;
+  }
+}
+render { mode: visual; }`;
+  const ctorRes = compileFbmsl(ctorSrc, 'msls');
+  assert.equal(ctorRes.success, true, JSON.stringify(ctorRes.diagnostics));
+  ctorRes.executor!.evaluateField(0, 0, 0.5, 0.5, 0, {}, out);
+  assert.ok(Math.abs(out[0] - 1) < 1e-6, `Expected R=1.0, got ${out[0]}`);
+  assert.ok(Math.abs(out[1] - 128 / 255) < 1e-6, `Expected G=128/255, got ${out[1]}`);
+  assert.ok(Math.abs(out[2] - 0xcc / 255) < 1e-6, `Expected B=204/255, got ${out[2]}`);
+
+  const ctorGlsl = compileFbmslToGlsl(ctorRes.parseResult.program!);
+  assert.equal(ctorGlsl.success, true, ctorGlsl.error);
+  assert.ok(ctorGlsl.fragmentShader!.includes('fb_cmyk_to_rgb('), 'Expected fb_cmyk_to_rgb helper');
+  assert.ok(ctorGlsl.fragmentShader!.includes('fb_hex_to_rgb('), 'Expected fb_hex_to_rgb helper');
+
+  // 5) Dead-helper elimination: plain RGB shader omits CMYK & HEX helpers
+  const rgbOnly = compileFbmsl(`process { execute { R = u; G = v; B = 0.5; } } render { mode: visual; }`, 'msls');
+  const rgbGlsl = compileFbmslToGlsl(rgbOnly.parseResult.program!);
+  assert.equal(rgbGlsl.success, true);
+  assert.ok(!rgbGlsl.fragmentShader!.includes('fb_cmyk_to_rgb'), 'fb_cmyk_to_rgb should be pruned');
+  assert.ok(!rgbGlsl.fragmentShader!.includes('fb_hex_to_rgb'), 'fb_hex_to_rgb should be pruned');
+
+  // 6) Verify output cmyk(...) and output hex(...) in MSLC + round-trip serialization
+  const outMslc = compileFbmsl(
+    `@init
+cs=CMYK res=32x32
+@process
+=> cmyk(1, 0, 0, 0)
+@render
+out=visual`,
+    'mslc'
+  );
+  assert.equal(outMslc.success, true, JSON.stringify(outMslc.diagnostics));
+  outMslc.executor!.evaluateField(0, 0, 0.5, 0.5, 0, {}, out);
+  assert.deepEqual([out[0], out[1], out[2]], [0, 1, 1]);
+  const outMslcRt = parseMslc(serializeMslc(outMslc.parseResult.program!));
+  assert.equal(outMslcRt.diagnostics.filter((d) => d.severity === 'error').length, 0);
+
+  // 7) Verify new CMYK & HEX presets compile on CPU & GLSL, round-trip, and render non-blank frames
+  const cmykPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-cmyk-print');
+  const hexPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-hex-mosaic');
+  assert.ok(cmykPreset && hexPreset, 'Expected CMYK and HEX sample presets to exist');
+
+  for (const preset of [cmykPreset, hexPreset]) {
+    const compiled = compileFbmsl(preset.code, preset.variant);
+    assert.equal(compiled.success, true, `${preset.id}: ${JSON.stringify(compiled.diagnostics)}`);
+    const glsl = compileFbmslToGlsl(compiled.parseResult.program!);
+    assert.equal(glsl.success, true, `${preset.id}: ${glsl.error}`);
+    const expectedHelper = preset.id === 'preset-msls-cmyk-print' ? 'fb_cmyk_to_rgb' : 'fb_hex_to_rgb';
+    assert.ok(glsl.fragmentShader!.includes(expectedHelper), `${preset.id} missing ${expectedHelper}`);
+    let energy = 0;
+    for (let gy = 0; gy < 8; gy++) {
+      for (let gx = 0; gx < 8; gx++) {
+        compiled.executor!.evaluateField((gx / 7) * 2 - 1, (gy / 7) * 2 - 1, gx / 7, gy / 7, 0.5, {}, out);
+        energy += out[0] + out[1] + out[2];
+      }
+    }
+    assert.ok(energy > 1, `${preset.id} rendered blank frame (energy=${energy})`);
+    const rt =
+      preset.variant === 'msls'
+        ? parseMsls(serializeMsls(compiled.parseResult.program!))
+        : parseMslc(serializeMslc(compiled.parseResult.program!));
+    assert.equal(
+      rt.diagnostics.filter((d) => d.severity === 'error').length,
+      0,
+      `${preset.id} round-trip failed: ${JSON.stringify(rt.diagnostics)}`
+    );
+  }
+});
+
+test('31. Hybrid parametric curve + audio mode detects scalar outputs and synthesizes both streams', () => {
+  // Plain curve without scalar audio output reports hasAudio === false
+  const plainCurve = compileFbmsl(
+    `init { identity { res: 128x128; dur: 2.0; } }
+process { execute { output vec2(cos(s), sin(s)); } }
+render { mode: curve; }`,
+    'msls'
+  );
+  assert.equal(plainCurve.success, true, JSON.stringify(plainCurve.diagnostics));
+  assert.equal(plainCurve.executor!.hasAudio, false);
+
+  // All 4 hybrid curve+audio presets emit both non-degenerate XY points and non-silent audio
+  const hybridIds = [
+    'preset-mslc-curve',
+    'preset-mslc-curve-fourier',
+    'preset-msls-art-harmonograph',
+    'preset-mslc-art-lorenz-knot',
+  ];
+  for (const id of hybridIds) {
+    const preset = PRESET_PROGRAMS.find((p) => p.id === id);
+    assert.ok(preset, `Missing hybrid preset ${id}`);
+    const compiled = compileFbmsl(preset.code, preset.variant);
+    assert.equal(compiled.success, true, `${id}: ${JSON.stringify(compiled.diagnostics)}`);
+    assert.equal(compiled.executor!.hasAudio, true, `${id} should report executor.hasAudio === true`);
+
+    const pts = compiled.executor!.renderCurvePoints(64, 0.5, {});
+    let curveEnergy = 0;
+    for (let i = 0; i < pts.length; i++) curveEnergy += Math.abs(pts[i]);
+    assert.ok(curveEnergy > 1, `${id} curve output appears blank (energy=${curveEnergy})`);
+
+    const audio = compiled.executor!.renderAudioBuffer(1024, 44100, {});
+    let peak = 0;
+    for (let i = 0; i < audio.length; i++) {
+      assert.ok(Number.isFinite(audio[i]), `${id} audio emitted non-finite sample at ${i}`);
+      peak = Math.max(peak, Math.abs(audio[i]));
+    }
+    assert.ok(peak > 0.01, `${id} audio output appears silent (peak=${peak})`);
+
+    const rt =
+      preset.variant === 'msls'
+        ? parseMsls(serializeMsls(compiled.parseResult.program!))
+        : parseMslc(serializeMslc(compiled.parseResult.program!));
+    assert.equal(
+      rt.diagnostics.filter((d) => d.severity === 'error').length,
+      0,
+      `${id} round-trip failed: ${JSON.stringify(rt.diagnostics)}`
+    );
+  }
+});
+
+test('32. Audio-reactive uniforms & multi-pass feedback dead-prune cleanly and respect local shadowing', () => {
+  // Plain shader must NOT emit audio-reactive uniforms or u_prevFrame
+  const plain = compileFbmsl(
+    `process { execute { R = u; G = v; B = 0.2; } } render { mode: visual; }`,
+    'msls'
+  );
+  assert.equal(plain.success, true);
+  const plainGlsl = compileFbmslToGlsl(plain.parseResult.program!);
+  assert.equal(plainGlsl.success, true);
+  assert.ok(!plainGlsl.usesAudioReactive, 'usesAudioReactive should be false when unused');
+  assert.ok(!plainGlsl.usesFeedback, 'usesFeedback should be false when unused');
+  assert.ok(!plainGlsl.fragmentShader!.includes('u_rms'));
+  assert.ok(!plainGlsl.fragmentShader!.includes('u_prevFrame'));
+
+  // Shader referencing bass/mid/high/rms + prev_frame emits uniforms and flags
+  const reactive = compileFbmsl(
+    `init { identity { duration: 2.0; } }
+    process { execute {
+      let trail = prev_frame(x * 0.98, y * 0.98);
+      R = clamp(trail * 0.8 + bass * 0.5, 0, 1);
+      G = clamp(mid + rms * 0.2, 0, 1);
+      B = clamp(high, 0, 1);
+    } } render { mode: visual; }`,
+    'msls'
+  );
+  assert.equal(reactive.success, true, JSON.stringify(reactive.diagnostics));
+  const reactGlsl = compileFbmslToGlsl(reactive.parseResult.program!);
+  assert.equal(reactGlsl.success, true, reactGlsl.error);
+  assert.equal(reactGlsl.usesAudioReactive, true);
+  assert.equal(reactGlsl.usesFeedback, true);
+  assert.ok(reactGlsl.fragmentShader!.includes('uniform float u_rms;'));
+  assert.ok(reactGlsl.fragmentShader!.includes('uniform float u_bass;'));
+  assert.ok(reactGlsl.fragmentShader!.includes('uniform float u_mid;'));
+  assert.ok(reactGlsl.fragmentShader!.includes('uniform float u_high;'));
+  assert.ok(reactGlsl.fragmentShader!.includes('uniform sampler2D u_prevFrame;'));
+
+  // CPU fallback evaluates safely with finite values
+  const out = new Float64Array(3);
+  reactive.executor!.evaluateField(0, 0, 0.5, 0.5, 0.1, {}, out);
+  assert.ok(Number.isFinite(out[0]) && Number.isFinite(out[1]) && Number.isFinite(out[2]));
+
+  // Local variable named `rms` must shadow uniform rather than collide
+  const shadow = compileFbmsl(
+    `process { execute { let rms = 0.7; R = rms; G = rms; B = rms; } } render { mode: visual; }`,
+    'msls'
+  );
+  assert.equal(shadow.success, true, JSON.stringify(shadow.diagnostics));
+  const shadowGlsl = compileFbmslToGlsl(shadow.parseResult.program!);
+  assert.equal(shadowGlsl.success, true);
+  assert.ok(!shadowGlsl.usesAudioReactive, 'shadowed local rms should not trigger u_rms uniform');
+  assert.ok(!shadowGlsl.fragmentShader!.includes('uniform float u_rms;'));
+});
+
+test('33. computeAudioBands detects low-frequency sine energy in bass band', async () => {
+  const { computeAudioBands } = await import('../ide/src/engine/mediaAnalysis');
+  const sr = 44100;
+  const n = 4096;
+  const samples = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    samples[i] = Math.sin((2 * Math.PI * 100 * i) / sr) * 0.8;
+  }
+  const bands = computeAudioBands(samples, sr, 0.04);
+  assert.ok(bands.rms > 0.3 && bands.rms <= 1, `Expected strong rms, got ${bands.rms}`);
+  assert.ok(bands.bass > bands.mid, `Expected bass (${bands.bass}) > mid (${bands.mid}) for 100 Hz sine`);
+  assert.ok(bands.bass > bands.high, `Expected bass (${bands.bass}) > high (${bands.high}) for 100 Hz sine`);
+  assert.ok(bands.bins.length > 0);
+});
+
+test('34. shareLink encodes/decodes UTF-8 snapshots and rejects malformed hashes', async () => {
+  const { encodeShareSnapshot, decodeShareSnapshot, buildShareUrl } = await import(
+    '../ide/src/engine/shareLink'
+  );
+  const hash = encodeShareSnapshot({
+    name: 'Nebula — Study #1',
+    code: 'process { execute { R = u; G = v; B = 0.5; } }',
+    params: { freq: 4.5, warp: 1.25 },
+  });
+  assert.ok(hash.startsWith('#s='));
+  const decoded = decodeShareSnapshot(hash);
+  assert.ok(decoded);
+  assert.equal(decoded!.name, 'Nebula — Study #1');
+  assert.equal(decoded!.params.freq, 4.5);
+  assert.equal(decoded!.params.warp, 1.25);
+
+  const url = buildShareUrl('https://example.com/studio#old', {
+    name: 'Test',
+    code: 'R=1',
+    params: {},
+  });
+  assert.ok(url.startsWith('https://example.com/studio#s='));
+
+  assert.equal(decodeShareSnapshot(''), null);
+  assert.equal(decodeShareSnapshot('#other=123'), null);
+  assert.equal(decodeShareSnapshot('#s=!!!notbase64!!!'), null);
+});
+
+test('35. encodeAnimatedGifBytes produces valid GIF89a header, NETSCAPE2.0 loop, and trailer', async () => {
+  const { encodeAnimatedGifBytes } = await import('../ide/src/engine/gifEncoder');
+  const w = 8;
+  const h = 8;
+  const frameA = new Uint8ClampedArray(w * h * 4);
+  const frameB = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < w * h; i++) {
+    frameA[i * 4] = 255;
+    frameA[i * 4 + 3] = 255;
+    frameB[i * 4 + 2] = 255;
+    frameB[i * 4 + 3] = 255;
+  }
+  const bytes = encodeAnimatedGifBytes({
+    width: w,
+    height: h,
+    frames: [{ rgba: frameA }, { rgba: frameB }],
+    defaultDelayCs: 10,
+    loopCount: 0,
+  });
+  const header = String.fromCharCode(...bytes.slice(0, 6));
+  assert.equal(header, 'GIF89a');
+  const asAscii = String.fromCharCode(...bytes);
+  assert.ok(asAscii.includes('NETSCAPE2.0'), 'Expected NETSCAPE2.0 looping extension');
+  assert.equal(bytes[bytes.length - 1], 0x3b, 'Expected GIF trailer byte 0x3b');
+});
+
+test('36. Interactive pointer (mx/my/md) and image input (sample_img/has_img) dead-prune cleanly and respect shadowing', () => {
+  // Plain shader emits neither pointer nor image texture uniforms
+  const plain = compileFbmsl(`process { execute { R = u; G = v; B = 0.3; } } render { mode: visual; }`, 'msls');
+  assert.equal(plain.success, true);
+  const plainGlsl = compileFbmslToGlsl(plain.parseResult.program!);
+  assert.equal(plainGlsl.success, true);
+  assert.ok(!plainGlsl.usesPointer);
+  assert.ok(!plainGlsl.usesImageInput);
+  assert.ok(!plainGlsl.fragmentShader!.includes('uniform float u_mx;'));
+  assert.ok(!plainGlsl.fragmentShader!.includes('uniform sampler2D u_userTex;'));
+
+  // Shader using mx/my/md + has_img + sample_img emits uniforms and flags
+  const interactive = compileFbmsl(
+    `init { identity { duration: 2.0; } }
+    process { execute {
+      let d = hypot(x - mx, y - my);
+      let tex = sample_img(u, v);
+      R = clamp(has_img > 0.5 ? tex.r : (1.0 - d), 0, 1);
+      G = clamp(tex.g + md * 0.5, 0, 1);
+      B = clamp(tex.b, 0, 1);
+    } } render { mode: visual; }`,
+    'msls'
+  );
+  assert.equal(interactive.success, true, JSON.stringify(interactive.diagnostics));
+  const interGlsl = compileFbmslToGlsl(interactive.parseResult.program!);
+  assert.equal(interGlsl.success, true, interGlsl.error);
+  assert.equal(interGlsl.usesPointer, true);
+  assert.equal(interGlsl.usesImageInput, true);
+  assert.ok(interGlsl.fragmentShader!.includes('uniform float u_mx;'));
+  assert.ok(interGlsl.fragmentShader!.includes('uniform float u_my;'));
+  assert.ok(interGlsl.fragmentShader!.includes('uniform float u_md;'));
+  assert.ok(interGlsl.fragmentShader!.includes('uniform sampler2D u_userTex;'));
+  assert.ok(interGlsl.fragmentShader!.includes('uniform float u_hasUserTex;'));
+  assert.ok(interGlsl.fragmentShader!.includes('fb_sample_img('));
+
+  // CPU fallback evaluates safely with finite values
+  const out = new Float64Array(3);
+  interactive.executor!.evaluateField(0, 0, 0.5, 0.5, 0.1, {}, out);
+  assert.ok(Number.isFinite(out[0]) && Number.isFinite(out[1]) && Number.isFinite(out[2]));
+
+  // Local variable named mx/has_img shadows built-in uniform
+  const shadow = compileFbmsl(
+    `process { execute { let mx = 0.25; let has_img = 0.0; R = mx; G = has_img; B = 0.5; } } render { mode: visual; }`,
+    'msls'
+  );
+  assert.equal(shadow.success, true, JSON.stringify(shadow.diagnostics));
+  const shadowGlsl = compileFbmslToGlsl(shadow.parseResult.program!);
+  assert.equal(shadowGlsl.success, true);
+  assert.ok(!shadowGlsl.usesPointer, 'shadowed local mx must not trigger u_mx');
+  assert.ok(!shadowGlsl.usesImageInput, 'shadowed local has_img must not trigger u_userTex');
+});
+
+test('37. Post-FX grading helpers detect active settings and build safe CSS filters', async () => {
+  const { DEFAULT_POST_FX, isPostFxActive, buildCssFilterForPostFx } = await import(
+    '../ide/src/engine/postFx'
+  );
+  assert.equal(isPostFxActive(DEFAULT_POST_FX), false);
+  assert.equal(buildCssFilterForPostFx(DEFAULT_POST_FX), undefined);
+
+  const graded = {
+    ...DEFAULT_POST_FX,
+    enabled: true,
+    exposure: 1.25,
+    saturation: 1.4,
+    bloom: 0.3,
+  };
+  assert.equal(isPostFxActive(graded), true);
+  const css = buildCssFilterForPostFx(graded);
+  assert.ok(css && css.includes('brightness(') && css.includes('saturate('));
+});
+
+test('38. Keyframe automation tracks evaluate linear/smooth/step easing and mutate cleanly', async () => {
+  const {
+    evaluateKeyframeTrack,
+    upsertKeyframe,
+    toggleKeyframeAt,
+    cycleKeyframeEase,
+  } = await import('../ide/src/engine/keyframes');
+
+  assert.equal(evaluateKeyframeTrack([], 0.5), null);
+  let track = upsertKeyframe(undefined, 0, 0, 'linear');
+  track = upsertKeyframe(track, 1, 10, 'linear');
+  assert.ok(Math.abs((evaluateKeyframeTrack(track, 0.25) ?? 0) - 2.5) < 1e-6);
+
+  // Switch first keyframe to smoothstep (at u=0.25, s = 0.0625 * 2.5 = 0.15625)
+  track = cycleKeyframeEase(track, 0, 0.02)!; // linear -> step
+  assert.equal(track[0].ease, 'step');
+  assert.equal(evaluateKeyframeTrack(track, 0.9), 0);
+
+  track = toggleKeyframeAt(track, 0.5, 5, 'smooth');
+  assert.equal(track.length, 3);
+  // Toggling again near 0.5 removes it
+  track = toggleKeyframeAt(track, 0.505, 5, 'smooth');
+  assert.equal(track.length, 2);
+});
+
+test('39. formatFbmsl formats MSLS/MSLC deterministically, preserves strings/comments, and is idempotent', async () => {
+  const { formatFbmsl } = await import('../languages/core/formatter');
+
+  const messyMsls = `program Test "a,b"
+init{
+identity{
+colorspace:RGB;
+res:64x64;
+}
+}
+process {
+execute {
+// keep comment,with,comma
+R=u;   
+G=clamp(v,0,1);
+B=0.5 ;
+}
+}`;
+  const formattedMsls = formatFbmsl(messyMsls, 'msls', 2);
+  assert.ok(formattedMsls.includes('program Test "a,b"'), 'Comma inside string literal must be preserved');
+  assert.ok(formattedMsls.includes('// keep comment,with,comma'), 'Comment must be preserved verbatim');
+  assert.ok(formattedMsls.includes('  execute {'));
+  assert.ok(formattedMsls.includes('    G=clamp(v, 0, 1);'));
+  assert.ok(formattedMsls.includes('    B=0.5;'));
+  assert.equal(formatFbmsl(formattedMsls, 'msls', 2), formattedMsls, 'MSLS formatting must be idempotent');
+  assert.equal(compileFbmsl(formattedMsls, 'msls').success, true);
+
+  const messyMslc = `@init
+#Compact
+cs=RGB res=64x64
+@process
+R=u
+G=v
+B=0.5
+@render
+out=visual`;
+  const formattedMslc = formatFbmsl(messyMslc, 'mslc');
+  assert.ok(formattedMslc.includes('\n\n@process\n'));
+  assert.ok(formattedMslc.includes('\n\n@render\n'));
+  assert.equal(formatFbmsl(formattedMslc, 'mslc'), formattedMslc, 'MSLC formatting must be idempotent');
+  assert.equal(compileFbmsl(formattedMslc, 'mslc').success, true);
+});
+
+test('40. All 5 new showcase presets compile, round-trip, expose expected uniforms, and render non-blank output', () => {
+  const expected = [
+    { id: 'preset-msls-feedback-ink', flag: 'usesFeedback' as const },
+    { id: 'preset-mslc-audio-reactor', flag: 'usesAudioReactive' as const },
+    { id: 'preset-msls-pointer-ripple', flag: 'usesPointer' as const },
+    { id: 'preset-msls-image-prism', flag: 'usesImageInput' as const },
+    { id: 'preset-msls-fourier-star', flag: null },
+  ];
+
+  for (const spec of expected) {
+    const preset = PRESET_PROGRAMS.find((p) => p.id === spec.id);
+    assert.ok(preset, `Missing showcase preset ${spec.id}`);
+    const compiled = compileFbmsl(preset.code, preset.variant);
+    assert.equal(compiled.success, true, `${spec.id} failed: ${JSON.stringify(compiled.diagnostics)}`);
+
+    const rt =
+      preset.variant === 'msls'
+        ? parseMsls(serializeMsls(compiled.parseResult.program!))
+        : parseMslc(serializeMslc(compiled.parseResult.program!));
+    assert.equal(
+      rt.diagnostics.filter((d) => d.severity === 'error').length,
+      0,
+      `${spec.id} round-trip failed: ${JSON.stringify(rt.diagnostics)}`
+    );
+
+    if (spec.flag) {
+      const glsl = compileFbmslToGlsl(compiled.parseResult.program!);
+      assert.equal(glsl.success, true, `${spec.id} GLSL error: ${glsl.error}`);
+      assert.equal(glsl[spec.flag], true, `${spec.id} expected ${spec.flag} === true`);
+      const out = new Float64Array(3);
+      let energy = 0;
+      for (let gy = 0; gy < 6; gy++) {
+        for (let gx = 0; gx < 6; gx++) {
+          compiled.executor!.evaluateField((gx / 5) * 2 - 1, (gy / 5) * 2 - 1, gx / 5, gy / 5, 0.35, {}, out);
+          energy += Math.abs(out[0]) + Math.abs(out[1]) + Math.abs(out[2]);
+        }
+      }
+      assert.ok(energy > 0.5, `${spec.id} rendered blank frame (energy=${energy})`);
+    } else {
+      const pts = compiled.executor!.renderCurvePoints(128, 0.35, {});
+      let curveEnergy = 0;
+      for (let i = 0; i < pts.length; i++) curveEnergy += Math.abs(pts[i]);
+      assert.ok(curveEnergy > 1, `${spec.id} curve output appears blank (energy=${curveEnergy})`);
+    }
+  }
 });

@@ -101,6 +101,20 @@ export interface FbmslUserDef {
   span: FbmslSpan;
 }
 
+export interface FbmslPaletteStop {
+  pos: number;
+  r: number;
+  g: number;
+  b: number;
+  span?: FbmslSpan;
+}
+
+export interface FbmslPaletteDecl {
+  name: string;
+  stops: FbmslPaletteStop[];
+  span: FbmslSpan;
+}
+
 export interface FbmslInitBlock {
   present: boolean;
   identity: FbmslIdentity;
@@ -109,6 +123,7 @@ export interface FbmslInitBlock {
   channels: FbmslChannelBinding[];
   variables: FbmslUserDef[];
   params: FbmslParamDecl[];
+  palettes?: FbmslPaletteDecl[];
   rawDirectives: Array<{ key: string; value: string; span: FbmslSpan }>;
   span?: FbmslSpan;
 }
@@ -153,6 +168,9 @@ export type FbmslExpr =
       span: FbmslSpan;
     }
   | { type: 'call'; name: string; args: FbmslExpr[]; span: FbmslSpan }
+  | { type: 'array'; elements: FbmslExpr[]; span: FbmslSpan }
+  | { type: 'index'; target: FbmslExpr; index: FbmslExpr; span: FbmslSpan }
+  | { type: 'member'; object: FbmslExpr; property: string; span: FbmslSpan }
   | {
       type: 'compose';
       params: string[];
@@ -185,7 +203,7 @@ export interface FbmslLoopSpec {
 }
 
 export interface FbmslOperation {
-  kind: 'channel' | 'variable' | 'output' | 'if' | 'for';
+  kind: 'channel' | 'variable' | 'output' | 'if' | 'for' | 'break' | 'continue';
   target: string;
   /** Optional explicit coordinate signature e.g. ['x','y','t'] */
   coords: string[];
@@ -263,6 +281,8 @@ export interface OptimizationStats {
 
 export interface CompiledExecutor {
   optimization?: OptimizationStats;
+  /** True for audio, av, or curve programs that also emit a scalar audio output. */
+  hasAudio?: boolean;
   program: {
     type: 'program';
     name: string;

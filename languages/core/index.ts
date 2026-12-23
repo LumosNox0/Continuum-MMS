@@ -8,3 +8,4 @@ export * from './optimizer';
 export * from './executor';
 export * from './glslCompiler';
 export * from './packRegistry';
+export * from './formatter';

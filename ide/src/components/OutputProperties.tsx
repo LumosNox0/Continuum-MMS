@@ -8,6 +8,7 @@ interface OutputPropertiesProps {
   renderConfig: SourceRenderConfig;
   isStatic: boolean;
   backendLabel: string;
+  hasAudio?: boolean;
 }
 
 export const OutputProperties: React.FC<OutputPropertiesProps> = ({
@@ -16,6 +17,7 @@ export const OutputProperties: React.FC<OutputPropertiesProps> = ({
   renderConfig,
   isStatic,
   backendLabel,
+  hasAudio: hasAudioProp = false,
 }) => {
   const modeLabel =
     domain === 'av'
@@ -25,12 +27,14 @@ export const OutputProperties: React.FC<OutputPropertiesProps> = ({
       : domain === 'curve'
       ? isStatic
         ? 'Static Curve'
+        : hasAudioProp
+        ? 'Parametric Curve + Audio'
         : 'Parametric Curve'
       : isStatic
       ? 'Static Visual'
       : 'Visual Field';
 
-  const hasAudio = domain === 'audio' || domain === 'av';
+  const hasAudio = domain === 'audio' || domain === 'av' || (domain === 'curve' && hasAudioProp);
   const hasVisual = domain === 'visual' || domain === 'av' || domain === 'curve';
 
   const lengthLabel =

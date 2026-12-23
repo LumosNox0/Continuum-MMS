@@ -224,6 +224,10 @@ const NON_IMPLICIT_FOLLOWERS = new Set([
   'loop',
   'repeat',
   'end',
+  'break',
+  'continue',
+  'palette',
+  'gradient',
 ]);
 
 function checkNoImplicitMultiplication(c: FbmslTokenCursor, prevTokKind: string, prevLine: number): void {
@@ -265,17 +269,43 @@ function checkNoImplicitMultiplication(c: FbmslTokenCursor, prevTokKind: string,
   }
 }
 
+function parsePostfix(c: FbmslTokenCursor, allowCompose: boolean): FbmslExpr {
+  let expr = parsePrimary(c, allowCompose);
+  while (true) {
+    if (c.match('punctuation', '[')) {
+      c.skipNewlines();
+      const index = parseFbmslExpr(c, allowCompose);
+      c.skipNewlines();
+      c.expect('punctuation', ']', 'FBMSL_UNCLOSED_INDEX', "Expected closing ']' in index expression.");
+      expr = { type: 'index', target: expr, index, span: expr.span };
+      continue;
+    }
+    if (c.match('punctuation', '.')) {
+      const prop = c.expect(
+        'identifier',
+        undefined,
+        'FBMSL_EXPECTED_MEMBER',
+        "Expected property name after '.'."
+      );
+      expr = { type: 'member', object: expr, property: prop.value, span: expr.span };
+      continue;
+    }
+    break;
+  }
+  return expr;
+}
+
 function parsePower(c: FbmslTokenCursor, allowCompose: boolean): FbmslExpr {
-  const base = parsePrimary(c, allowCompose);
+  const base = parsePostfix(c, allowCompose);
   const prevIdx = Math.max(0, c.pos - 1);
   const prevTok = c.tokens[prevIdx];
   const prevLine = prevTok.span.line;
   const prevKind =
     base.type === 'number'
       ? 'number'
-      : base.type === 'ident'
+      : base.type === 'ident' || base.type === 'member'
       ? 'ident'
-      : prevTok.kind === 'punctuation' && prevTok.value === ')'
+      : prevTok.kind === 'punctuation' && (prevTok.value === ')' || prevTok.value === ']')
       ? 'rparen'
       : 'other';
 
@@ -297,6 +327,22 @@ function parsePrimary(c: FbmslTokenCursor, allowCompose: boolean): FbmslExpr {
   if (t.kind === 'number') {
     c.advance();
     return { type: 'number', value: Number(t.value), span: t.span };
+  }
+
+  if (t.kind === 'punctuation' && t.value === '[') {
+    c.advance();
+    const elements: FbmslExpr[] = [];
+    c.skipNewlines();
+    if (!c.match('punctuation', ']')) {
+      do {
+        c.skipNewlines();
+        if (c.peek().kind === 'punctuation' && c.peek().value === ']') break;
+        elements.push(parseFbmslExpr(c, false));
+        c.skipNewlines();
+      } while (c.match('punctuation', ','));
+      c.expect('punctuation', ']', 'FBMSL_UNCLOSED_ARRAY', "Expected closing ']' in array literal.");
+    }
+    return { type: 'array', elements, span: t.span };
   }
 
   if (t.kind === 'punctuation' && t.value === '(') {
@@ -475,6 +521,12 @@ export function formatFbmslExpr(expr: FbmslExpr, compact: boolean, parentPrec = 
     }
     case 'call':
       return `${expr.name}(${expr.args.map((a) => formatFbmslExpr(a, compact, 0)).join(compact ? ',' : ', ')})`;
+    case 'array':
+      return `[${expr.elements.map((a) => formatFbmslExpr(a, compact, 0)).join(compact ? ',' : ', ')}]`;
+    case 'index':
+      return `${formatFbmslExpr(expr.target, compact, 8)}[${formatFbmslExpr(expr.index, compact, 0)}]`;
+    case 'member':
+      return `${formatFbmslExpr(expr.object, compact, 8)}.${expr.property}`;
     case 'compose': {
       const header = expr.params.length > 0 ? `${expr.params.join(compact ? ',' : ', ')}; ` : '';
       const stepStrs = expr.steps.map((s) =>
@@ -510,6 +562,16 @@ export function collectExprRefs(expr: FbmslExpr, refs = new Set<string>(), calls
     case 'call':
       calls.add(expr.name);
       expr.args.forEach((a) => collectExprRefs(a, refs, calls));
+      break;
+    case 'array':
+      expr.elements.forEach((a) => collectExprRefs(a, refs, calls));
+      break;
+    case 'index':
+      collectExprRefs(expr.target, refs, calls);
+      collectExprRefs(expr.index, refs, calls);
+      break;
+    case 'member':
+      collectExprRefs(expr.object, refs, calls);
       break;
     case 'compose':
       expr.steps.forEach((s) => collectExprRefs(s.expr, refs, calls));

@@ -82,6 +82,7 @@ interface SidebarProps {
   onDeleteFile: (id: string) => void;
   onDeleteFolder: (id: string) => void;
   onInsertSnippet: (snippet: string) => void;
+  width?: number;
 }
 
 const DOMAIN_META: { id: FbmslMediaKind; label: string; Icon: React.FC<{ className?: string }> }[] = [
@@ -113,6 +114,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onDeleteFile,
   onDeleteFolder,
   onInsertSnippet,
+  width,
 }) => {
   const [tab, setTab] = useState<SidebarTab>('files');
   const [fnQuery, setFnQuery] = useState('');
@@ -728,8 +730,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <aside
-      className="w-64 shrink-0 border-r flex flex-col min-h-0 select-none relative"
+      className={`${width ? '' : 'w-64 '}shrink-0 border-r flex flex-col min-h-0 select-none relative`}
       style={{
+        width: width ? `${width}px` : undefined,
         backgroundColor: 'var(--bg-header)',
         borderColor: 'var(--border-subtle)',
       }}

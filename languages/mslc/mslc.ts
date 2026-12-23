@@ -15,12 +15,15 @@ import {
   unquoteString,
 } from '../core/expr';
 import { lexFbmsl } from '../core/lexer';
+import { parseHexColor } from '../core/stdlib';
 import {
   FbmslDiagnostic,
   FbmslFunctionDecl,
   FbmslIfBranch,
   FbmslInitBlock,
   FbmslOperation,
+  FbmslPaletteDecl,
+  FbmslPaletteStop,
   FbmslParseResult,
   FbmslPluginDecl,
   FbmslProgram,
@@ -106,7 +109,7 @@ function stripCommentsForDetection(text: string): string {
 function inferParagraphStage(text: string): Stage | null {
   const clean = stripCommentsForDetection(text);
   if (!clean) return null;
-  if (/^(cs|fps|res|off|dur|duration|frames|frame_count|sr|use|map|name)\s*=|^use\s+|^load\s+|^#\w+/m.test(clean)) return 'init';
+  if (/^(cs|fps|res|off|dur|duration|frames|frame_count|sr|use|map|name)\s*=|^use\s+|^load\s+|^palette\s+|^gradient\s+|^#\w+/m.test(clean)) return 'init';
   if (/^(out|mode|fmt|gamma|exposure|clamp)\s*=|^=>\s*/m.test(clean)) return 'render';
   return 'process';
 }
@@ -146,6 +149,7 @@ export function parseMslc(
   const customChannels = new Map<number, string>();
   const variables: FbmslInitBlock['variables'] = [];
   const params: FbmslInitBlock['params'] = [];
+  const palettes: FbmslPaletteDecl[] = [];
   const rawDirectives: FbmslInitBlock['rawDirectives'] = [];
   const preservedUnknown: FbmslProgram['preservedUnknown'] = [];
   const functions: FbmslFunctionDecl[] = [];
@@ -274,16 +278,70 @@ export function parseMslc(
             const uriTok = c.expect('string', undefined, 'MSLC_SAMPLE_URI', 'Expected quoted sample URI.');
             samples.push({ name: nameTok.value, uri: unquoteString(uriTok.value), span: nameTok.span });
           }
+          // Palette declaration: palette sunset = (0.0:"#120c28", 0.5:rgb(0.9,0.3,0.4), 1.0:"#ffe4a1")
+          else if (t.kind === 'identifier' && (t.value === 'palette' || t.value === 'gradient')) {
+            c.advance();
+            const nameTok = c.expect('identifier', undefined, 'MSLC_PALETTE_NAME', 'Expected palette name.');
+            if (!c.match('operator', '=') && !c.match('punctuation', ':')) {
+              throw new FbmslParseError('MSLC_PALETTE_EQ', "Expected '=' or ':' after palette name.", nameTok.span.line, nameTok.span.column);
+            }
+            c.expect('punctuation', '(', 'MSLC_PALETTE_LPAREN', "Expected '(' opening palette stop list.");
+            const parseNum = () => {
+              let s = 1;
+              if (c.match('operator', '-')) s = -1;
+              return s * Number(c.expect('number').value);
+            };
+            const stops: FbmslPaletteStop[] = [];
+            c.skipNewlines();
+            while (!(c.peek().kind === 'punctuation' && c.peek().value === ')')) {
+              const stopSpan = c.peek().span;
+              const pos = Math.max(0, Math.min(1, parseNum()));
+              if (!c.match('punctuation', ':') && !c.match('operator', '=')) {
+                throw new FbmslParseError('MSLC_PALETTE_SEP', "Expected ':' after stop position.", stopSpan.line, stopSpan.column);
+              }
+              const ct = c.peek();
+              let rgb: [number, number, number];
+              if (ct.kind === 'string') {
+                const str = unquoteString(c.advance().value);
+                const parsed = parseHexColor(str);
+                if (!parsed) {
+                  throw new FbmslParseError('MSLC_BAD_HEX_COLOR', `Invalid hex color '${str}'.`, ct.span.line, ct.span.column);
+                }
+                rgb = parsed;
+              } else if (ct.kind === 'identifier' && ct.value === 'rgb') {
+                c.advance();
+                c.expect('punctuation', '(');
+                const r = Math.max(0, Math.min(1, parseNum()));
+                c.expect('punctuation', ',');
+                const g = Math.max(0, Math.min(1, parseNum()));
+                c.expect('punctuation', ',');
+                const b = Math.max(0, Math.min(1, parseNum()));
+                c.expect('punctuation', ')');
+                rgb = [r, g, b];
+              } else {
+                throw new FbmslParseError('MSLC_PALETTE_COLOR', `Expected quoted "#rrggbb" or rgb(r,g,b), found '${ct.value}'.`, ct.span.line, ct.span.column);
+              }
+              stops.push({ pos, r: rgb[0], g: rgb[1], b: rgb[2], span: stopSpan });
+              c.skipNewlines();
+              if (!c.match('punctuation', ',')) break;
+              c.skipNewlines();
+            }
+            c.expect('punctuation', ')', 'MSLC_PALETTE_RPAREN', "Expected ')' closing palette stop list.");
+            palettes.push({ name: nameTok.value, stops, span: t.span });
+          }
           // Plugin import: use math.noise as noise
           else if (t.kind === 'identifier' && t.value === 'use') {
             c.advance();
-            const mod = c.expect('identifier', undefined, 'MSLC_PLUGIN_MOD', 'Expected plugin name after use.');
+            let modName = c.expect('identifier', undefined, 'MSLC_PLUGIN_MOD', 'Expected plugin name after use.').value;
+            while (c.match('punctuation', '.')) {
+              modName += '.' + c.expect('identifier', undefined, 'MSLC_PLUGIN_MOD', "Expected identifier after '.' in plugin name.").value;
+            }
             let alias: string | undefined;
             if (c.peek().kind === 'identifier' && c.peek().value === 'as') {
               c.advance();
               alias = c.expect('identifier').value;
             }
-            plugins.push({ module: mod.value, alias, span: t.span });
+            plugins.push({ module: modName, alias, span: t.span });
           }
           // Compact key=value directives
           else if (t.kind === 'identifier') {
@@ -534,6 +592,23 @@ export function parseMslc(
             return;
           }
 
+          // Loop control: break / continue
+          if (t.kind === 'identifier' && (t.value === 'break' || t.value === 'continue')) {
+            c.advance();
+            targetList.push({
+              kind: t.value,
+              target: t.value,
+              coords: [],
+              expr: { type: 'number', value: 0, span: t.span },
+              dependencies: [],
+              references: [],
+              orderIndex: orderCounter++,
+              executionStrategy: 'pointwise-simd',
+              span: t.span,
+            });
+            return;
+          }
+
           // Compact inline function vs channel op vs variable
           if (t.kind === 'identifier') {
             const nameTok = c.advance();
@@ -722,6 +797,7 @@ export function parseMslc(
       channels,
       variables,
       params,
+      palettes,
       rawDirectives,
       span: makeZeroSpan(),
     },
@@ -784,6 +860,11 @@ export function serializeMslc(program: FbmslProgram): string {
   for (const p of program.init.params) {
     initLines.push(`@${p.name}=${p.defaultValue}[${p.min}..${p.max}:${p.step}]`);
   }
+  const toHexByte = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255))).toString(16).padStart(2, '0');
+  for (const pal of program.init.palettes ?? []) {
+    const stops = pal.stops.map((s) => `${s.pos}:"#${toHexByte(s.r)}${toHexByte(s.g)}${toHexByte(s.b)}"`).join(', ');
+    initLines.push(`palette ${pal.name}=(${stops})`);
+  }
   for (const v of program.init.variables) {
     initLines.push(`${v.name}=${formatFbmslExpr(v.expr, true)}`);
   }
@@ -825,6 +906,8 @@ export function serializeMslc(program: FbmslProgram): string {
       const stepPart = op.loop.step ? ` step ${formatFbmslExpr(op.loop.step, true)}` : '';
       return `for ${op.loop.varName}=${formatFbmslExpr(op.loop.start, true)} to ${formatFbmslExpr(op.loop.end, true)}${stepPart}{${inner}}`;
     }
+    if (op.kind === 'break') return 'break';
+    if (op.kind === 'continue') return 'continue';
     const coordStr = op.coords.length > 0 ? `(${op.coords.join(',')})` : '';
     if (op.kind === 'output') return `=> ${formatFbmslExpr(op.expr, true)}`;
     return `${op.target}${coordStr}=${formatFbmslExpr(op.expr, true)}`;
