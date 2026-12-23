@@ -1348,6 +1348,7 @@ test('27. Modular top-level folders, WiX v4 MSI FeatureTree, and GitHub workflow
   const wf = fs.readFileSync(wfPath, 'utf8');
   assert.ok(wf.includes('windows-latest'), 'Expected windows-latest runner');
   assert.ok(wf.includes('ContinuumMMS.wixproj'), 'Expected WiX v4 project build step');
+  assert.ok(wf.includes('actions/checkout@v7'), 'Expected actions/checkout@v7 for SHA-256 repository support');
   if (!fs.existsSync(path.join(root, 'package-lock.json'))) {
     assert.equal(wf.includes("cache: 'npm'"), false, 'setup-node cache: npm requires package-lock.json');
   }
