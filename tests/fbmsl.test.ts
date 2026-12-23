@@ -659,12 +659,22 @@ test('17. Unified Sample Files library points strictly to real, non-empty projec
     seenUris.add(entry.uri);
     seenUrls.add(entry.url);
 
-    // Confirm real file exists under top-level samples/ with exact matching byte size
+    // Confirm real file exists under top-level samples/ with matching byte size
     const diskPath = path.join(process.cwd(), entry.url.replace(/^\//, ''));
     assert.equal(fs.existsSync(diskPath), true, `Missing sample file on disk: ${diskPath}`);
     const stat = fs.statSync(diskPath);
     assert.ok(stat.size > 0, `Empty sample file: ${diskPath}`);
-    assert.equal(stat.size, entry.sizeBytes, `Byte size mismatch for ${entry.filename}`);
+    const isTextSample = /\.(svg|csv)$/i.test(entry.filename);
+    if (isTextSample && stat.size !== entry.sizeBytes) {
+      const normalized = fs.readFileSync(diskPath, 'utf8').replace(/\r\n/g, '\n');
+      assert.equal(
+        Buffer.byteLength(normalized, 'utf8'),
+        entry.sizeBytes,
+        `Byte size mismatch for ${entry.filename}`
+      );
+    } else {
+      assert.equal(stat.size, entry.sizeBytes, `Byte size mismatch for ${entry.filename}`);
+    }
 
     // Confirm variant-aware FBMSL insertion compiles cleanly in both MSLS and MSLC
     const mslsSnippet = defaultSampleLibrary.formatInsertion(entry, 'msls');

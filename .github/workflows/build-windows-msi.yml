@@ -35,54 +35,77 @@ jobs:
       - name: Resolve package version
         id: version
         shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+          FULL_REF: ${{ github.ref }}
         run: |
-          if ("${{ inputs.version }}" -ne "") {
-            $ver = "${{ inputs.version }}"
-          } elseif ("${{ github.ref }}" -like "refs/tags/v*") {
-            $ver = "${{ github.ref_name }}".TrimStart('v')
+          if ($env:INPUT_VERSION -ne "") {
+            $ver = $env:INPUT_VERSION
+          } elseif ($env:FULL_REF -like "refs/tags/v*") {
+            $ver = $env:REF_NAME.TrimStart('v')
           } else {
-            $pkg = Get-Content package.json | ConvertFrom-Json
+            $pkg = Get-Content package.json -Raw | ConvertFrom-Json
             $ver = $pkg.version
           }
           if ($ver -notmatch '^\d+\.\d+\.\d+$') {
             $ver = "1.0.0"
           }
-          Write-Output "value=$ver" >> $env:GITHUB_OUTPUT
+          "value=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Host "Using MSI version: $ver"
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        shell: pwsh
+        run: |
+          npm install --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Type-check
-        run: npm run lint
+        shell: pwsh
+        run: |
+          npm run lint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run automated tests
-        run: npm test
+        shell: pwsh
+        run: |
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build IDE, compile MSLS/MSLC language packs, and stage MSI payload
-        run: npm run stage:msi
+        shell: pwsh
+        run: |
+          npm run stage:msi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Restore WiX v4 project
+        shell: pwsh
+        run: |
+          dotnet restore installer/ContinuumMMS.wixproj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build WiX v4 MSI installer with Feature Tree UI
         shell: pwsh
+        env:
+          PRODUCT_VERSION: ${{ steps.version.outputs.value }}
         run: |
           $stageDir = (Resolve-Path "dist-msi").Path.TrimEnd('\')
-          $ver = "${{ steps.version.outputs.value }}"
-          dotnet restore installer/ContinuumMMS.wixproj
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          dotnet build installer/ContinuumMMS.wixproj -c Release "-p:Platform=x64" "-p:ProductVersion=$ver" "-p:StageDir=$stageDir"
+          dotnet build installer/ContinuumMMS.wixproj -c Release --no-restore "-p:Platform=x64" "-p:ProductVersion=$env:PRODUCT_VERSION" "-p:StageDir=$stageDir"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Locate built MSI
         id: artifact
         shell: pwsh
+        env:
+          PRODUCT_VERSION: ${{ steps.version.outputs.value }}
         run: |
           $msi = Get-ChildItem -Path "installer/bin" -Recurse -Filter "*.msi" | Select-Object -First 1
           if (-not $msi) {
             throw "No .msi file produced under installer/bin"
           }
-          $dest = "Continuum-MMS-${{ steps.version.outputs.value }}-x64.msi"
+          $dest = "Continuum-MMS-$env:PRODUCT_VERSION-x64.msi"
           Copy-Item $msi.FullName $dest
-          Write-Output "path=$dest" >> $env:GITHUB_OUTPUT
+          "path=$dest" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Host "Built installer: $dest ($([math]::Round($msi.Length / 1MB, 2)) MB)"
 
       - name: Upload Windows MSI artifact
