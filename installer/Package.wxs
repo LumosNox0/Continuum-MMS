@@ -42,23 +42,18 @@
       </Component>
       <Component Id="Cmp_LauncherCmd" Guid="*">
         <File Id="Fil_RunIdeCmd" Source="$(var.StageDir)\run-ide.cmd" KeyPath="yes" />
+        <Shortcut Id="ApplicationStartMenuShortcut"
+                  Directory="ApplicationProgramsFolder"
+                  Name="Continuum-MMS"
+                  Description="Launch Continuum-MMS Mathematical Media System"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Advertise="yes" />
+        <RemoveFolder Id="RemoveApplicationProgramsFolder"
+                      Directory="ApplicationProgramsFolder"
+                      On="uninstall" />
       </Component>
       <Component Id="Cmp_LicenseTxt" Guid="*">
         <File Id="Fil_LicenseTxt" Source="$(var.StageDir)\LICENSE.txt" KeyPath="yes" />
-      </Component>
-      <Component Id="Cmp_StartMenuShortcut" Directory="ApplicationProgramsFolder" Guid="*">
-        <Shortcut Id="ApplicationStartMenuShortcut"
-                  Name="Continuum-MMS"
-                  Description="Launch Continuum-MMS Mathematical Media System"
-                  Target="[INSTALLFOLDER]run-ide.cmd"
-                  WorkingDirectory="INSTALLFOLDER" />
-        <RemoveFolder Id="RemoveApplicationProgramsFolder" On="uninstall" />
-        <RegistryValue Root="HKCU"
-                       Key="Software\Continuum-MMS\Installer"
-                       Name="StartMenuShortcut"
-                       Type="integer"
-                       Value="1"
-                       KeyPath="yes" />
       </Component>
     </ComponentGroup>
 

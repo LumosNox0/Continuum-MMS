@@ -26,7 +26,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
 
       - name: Setup .NET 8 SDK (for WiX v4 SDK)
         uses: actions/setup-dotnet@v4
@@ -54,10 +53,11 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Type-check and run tests
-        run: |
-          npm run lint
-          npm test
+      - name: Type-check
+        run: npm run lint
+
+      - name: Run automated tests
+        run: npm test
 
       - name: Build IDE, compile MSLS/MSLC language packs, and stage MSI payload
         run: npm run stage:msi
@@ -65,9 +65,12 @@ jobs:
       - name: Build WiX v4 MSI installer with Feature Tree UI
         shell: pwsh
         run: |
-          $stageDir = (Resolve-Path "dist-msi").Path
+          $stageDir = (Resolve-Path "dist-msi").Path.TrimEnd('\')
+          $ver = "${{ steps.version.outputs.value }}"
           dotnet restore installer/ContinuumMMS.wixproj
-          dotnet build installer/ContinuumMMS.wixproj -c Release -p:Platform=x64 -p:ProductVersion=${{ steps.version.outputs.value }} -p:StageDir="$stageDir"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build installer/ContinuumMMS.wixproj -c Release "-p:Platform=x64" "-p:ProductVersion=$ver" "-p:StageDir=$stageDir"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Locate built MSI
         id: artifact
