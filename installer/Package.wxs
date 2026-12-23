@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <Package Name="Continuum-MMS"
+           Manufacturer="Continuum-MMS Contributors"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="7A9B2F4D-6E12-4C3B-9F5A-8B4C2D1E0F3A"
+           Scope="perMachine"
+           Compressed="yes">
+
+    <SummaryInformation Description="Continuum-MMS Mathematical Media System Installer"
+                        Manufacturer="Continuum-MMS Contributors" />
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- Built-in WiX v4 Feature Tree setup dialog -->
+    <ui:WixUI Id="WixUI_FeatureTree" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(sys.CURRENTDIR)License.rtf" />
+
+    <!-- Install directory layout -->
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Continuum-MMS">
+        <Directory Id="AppFolder" Name="app" />
+        <Directory Id="LanguagesFolder" Name="languages">
+          <Directory Id="MslsPackFolder" Name="msls" />
+          <Directory Id="MslcPackFolder" Name="mslc" />
+        </Directory>
+        <Directory Id="SamplesFolder" Name="samples" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="Continuum-MMS" />
+    </StandardDirectory>
+
+    <!-- Core launcher & license files installed with the IDE -->
+    <ComponentGroup Id="IDELauncherComponents" Directory="INSTALLFOLDER">
+      <Component Id="Cmp_LauncherScript" Guid="*">
+        <File Id="Fil_LaunchMjs" Source="$(var.StageDir)\launch.mjs" KeyPath="yes" />
+      </Component>
+      <Component Id="Cmp_LauncherCmd" Guid="*">
+        <File Id="Fil_RunIdeCmd" Source="$(var.StageDir)\run-ide.cmd" KeyPath="yes" />
+        <Shortcut Id="ApplicationStartMenuShortcut"
+                  Directory="ApplicationProgramsFolder"
+                  Name="Continuum-MMS"
+                  Description="Launch Continuum-MMS Mathematical Media System"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Advertise="yes" />
+        <RemoveFolder Id="RemoveApplicationProgramsFolder"
+                      Directory="ApplicationProgramsFolder"
+                      On="uninstall" />
+      </Component>
+      <Component Id="Cmp_LicenseTxt" Guid="*">
+        <File Id="Fil_LicenseTxt" Source="$(var.StageDir)\LICENSE.txt" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- Custom Setup Feature Tree -->
+    <Feature Id="RootFeature"
+             Title="Continuum-MMS"
+             Description="Mathematical Media System studio, language packs, and optional reference samples."
+             Level="1"
+             Display="expand"
+             AllowAbsent="no"
+             ConfigurableDirectory="INSTALLFOLDER">
+
+      <Feature Id="IDEFeature"
+               Title="Continuum-MMS IDE"
+               Description="Core studio interface, GPU/CPU rendering engine, Workspace Explorer, and local desktop launcher (required)."
+               Level="1"
+               AllowAbsent="no">
+        <ComponentGroupRef Id="IDEAppComponents" />
+        <ComponentGroupRef Id="IDELauncherComponents" />
+      </Feature>
+
+      <Feature Id="MSLSFeature"
+               Title="MSLS Language Pack"
+               Description="Standard block-structured .msls compiler, runtime pack, and Node.js CLI."
+               Level="1"
+               AllowAbsent="yes">
+        <ComponentGroupRef Id="MSLSComponents" />
+      </Feature>
+
+      <Feature Id="MSLCFeature"
+               Title="MSLC Language Pack"
+               Description="Compact paragraph-ordered .mslc compiler, runtime pack, and Node.js CLI."
+               Level="1"
+               AllowAbsent="yes">
+        <ComponentGroupRef Id="MSLCComponents" />
+      </Feature>
+
+      <Feature Id="SamplesFeature"
+               Title="Sample Media Library"
+               Description="Optional reference curves, images, sounds, and videos installed into the app's samples folder."
+               Level="1"
+               AllowAbsent="yes">
+        <ComponentGroupRef Id="SamplesComponents" />
+      </Feature>
+    </Feature>
+  </Package>
+</Wix>

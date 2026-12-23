@@ -1,0 +1,1304 @@
+import { MATH_CONSTANTS } from './stdlib';
+import { optimizeFbmslProgram } from './optimizer';
+import { FbmslExpr, FbmslFunctionDecl, FbmslOperation, FbmslProgram } from './types';
+
+export interface GlslCompileResult {
+  success: boolean;
+  fragmentShader: string | null;
+  paramNames: string[];
+  usesFeedback?: boolean;
+  usesAudioReactive?: boolean;
+  usesPointer?: boolean;
+  usesImageInput?: boolean;
+  error?: string;
+}
+
+export interface GlslCompileOptions {
+  skipOptimize?: boolean;
+}
+
+const VERTEX_SHADER_SOURCE = `#version 300 es
+precision highp float;
+const vec2 POS[3] = vec2[3](
+  vec2(-1.0, -1.0),
+  vec2( 3.0, -1.0),
+  vec2(-1.0,  3.0)
+);
+void main() {
+  gl_Position = vec4(POS[gl_VertexID], 0.0, 1.0);
+}
+`;
+
+export { VERTEX_SHADER_SOURCE };
+
+function glslFloat(n: number): string {
+  if (!Number.isFinite(n)) return '0.0';
+  if (Number.isInteger(n)) return `${n}.0`;
+  const s = n.toString();
+  if (s.includes('.') || s.includes('e') || s.includes('E')) return s;
+  return `${s}.0`;
+}
+
+function safeIdent(name: string): string {
+  return `v_${name.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+}
+
+interface HelperDef {
+  code: string;
+  deps?: string[];
+}
+
+const GLSL_CONST_DEFS: Record<string, string> = {
+  FB_PI: 'const float FB_PI = 3.14159265358979323846;',
+  FB_TAU: 'const float FB_TAU = 6.28318530717958647692;',
+  FB_E: 'const float FB_E = 2.71828182845904523536;',
+  FB_PHI: 'const float FB_PHI = 1.61803398874989484820;',
+};
+
+const GLSL_HELPER_DEFS: Record<string, HelperDef> = {
+  fb_clamp01: {
+    code: 'float fb_clamp01(float v) { return clamp(v, 0.0, 1.0); }',
+  },
+  fb_div: {
+    code: 'float fb_div(float a, float b) { return abs(b) < 1e-12 ? 0.0 : a / b; }',
+  },
+  fb_mod: {
+    code: `float fb_mod(float a, float b) {
+  float ab = abs(b);
+  if (ab < 1e-12) return 0.0;
+  float r = mod(a, ab);
+  if (r < 0.0) r += ab;
+  return r >= ab ? 0.0 : r;
+}`,
+  },
+  fb_pow: {
+    code: `float fb_pow(float a, float b) {
+  if (a == 0.0) return b == 0.0 ? 1.0 : (b > 0.0 ? 0.0 : 0.0);
+  if (a < 0.0) {
+    float rb = floor(b + 0.5);
+    if (abs(b - rb) < 1e-9) {
+      float p = pow(abs(a), rb);
+      return mod(abs(rb), 2.0) >= 0.5 ? -p : p;
+    }
+    return 0.0;
+  }
+  return pow(a, b);
+}`,
+  },
+  fb_sqrt: {
+    code: 'float fb_sqrt(float a) { return sqrt(max(a, 0.0)); }',
+  },
+  fb_exp: {
+    code: 'float fb_exp(float a) { return exp(clamp(a, -40.0, 40.0)); }',
+  },
+  fb_log: {
+    code: 'float fb_log(float a) { return log(max(a, 1e-9)); }',
+  },
+  fb_asin: {
+    code: 'float fb_asin(float a) { return asin(clamp(a, -1.0, 1.0)); }',
+  },
+  fb_acos: {
+    code: 'float fb_acos(float a) { return acos(clamp(a, -1.0, 1.0)); }',
+  },
+  fb_step: {
+    code: 'float fb_step(float edge, float x) { return x < edge ? 0.0 : 1.0; }',
+  },
+  fb_smoothstep: {
+    code: `float fb_smoothstep(float e0, float e1, float x) {
+  if (e0 == e1) return x < e0 ? 0.0 : 1.0;
+  float t = clamp((x - e0) / (e1 - e0), 0.0, 1.0);
+  return t * t * (3.0 - 2.0 * t);
+}`,
+  },
+  fb_hash1: {
+    code: 'float fb_hash1(float x) { return fract(sin(x * 127.1 + 311.7) * 43758.5453123); }',
+  },
+  fb_hash2: {
+    code: 'float fb_hash2(float x, float y) { return fract(sin(x * 127.1 + y * 311.7) * 43758.5453123); }',
+  },
+  fb_noise: {
+    deps: ['fb_hash2'],
+    code: `float fb_noise(float x, float y) {
+  float ix = floor(x);
+  float iy = floor(y);
+  float fx = x - ix;
+  float fy = y - iy;
+  float ux = fx * fx * (3.0 - 2.0 * fx);
+  float uy = fy * fy * (3.0 - 2.0 * fy);
+  float a = fb_hash2(ix, iy);
+  float b = fb_hash2(ix + 1.0, iy);
+  float c = fb_hash2(ix, iy + 1.0);
+  float d = fb_hash2(ix + 1.0, iy + 1.0);
+  return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+}`,
+  },
+  fb_fbm: {
+    deps: ['fb_noise'],
+    code: `float fb_fbm(float x, float y, float octaves) {
+  int count = int(clamp(floor(octaves + 0.5), 1.0, 8.0));
+  float value = 0.0;
+  float amp = 0.5;
+  float freq = 1.0;
+  float norm = 0.0;
+  for (int i = 0; i < 8; i++) {
+    if (i >= count) break;
+    value += amp * fb_noise(x * freq, y * freq);
+    norm += amp;
+    freq *= 2.02;
+    amp *= 0.5;
+  }
+  return norm > 0.0 ? value / norm : 0.0;
+}`,
+  },
+  fb_tri: {
+    deps: ['FB_TAU'],
+    code: `float fb_tri(float x) {
+  float p = fract(x / FB_TAU);
+  return 1.0 - 4.0 * abs(floor(p - 0.25 + 0.5) - (p - 0.25));
+}`,
+  },
+  fb_saw: {
+    deps: ['FB_TAU'],
+    code: 'float fb_saw(float x) { return 2.0 * fract(x / FB_TAU) - 1.0; }',
+  },
+  fb_square: {
+    code: 'float fb_square(float x) { return sin(x) >= 0.0 ? 1.0 : -1.0; }',
+  },
+  fb_pulse: {
+    deps: ['FB_TAU'],
+    code: `float fb_pulse(float x, float duty) {
+  float p = fract(x / FB_TAU);
+  return p < clamp(duty, 0.01, 0.99) ? 1.0 : -1.0;
+}`,
+  },
+  fb_env: {
+    code: `float fb_env(float t, float a, float d, float s, float r, float dur) {
+  if (dur <= 0.0 || t < 0.0 || t >= dur) return 0.0;
+  float atk = max(0.001, a);
+  float dec = max(0.001, d);
+  float rel = max(0.001, r);
+  float totalEnv = atk + dec + rel;
+  if (totalEnv > dur) {
+    float scale = dur / totalEnv;
+    atk *= scale;
+    dec *= scale;
+    rel *= scale;
+  }
+  float sus = clamp(s, 0.0, 1.0);
+  float relStart = max(atk + dec, dur - rel);
+  if (t < atk) return t / atk;
+  if (t < atk + dec) return 1.0 - (1.0 - sus) * ((t - atk) / dec);
+  if (t < relStart) return sus;
+  return sus * max(0.0, 1.0 - (t - relStart) / max(rel, 1e-6));
+}`,
+  },
+  fb_dot2: {
+    code: 'float fb_dot2(float x1, float y1, float x2, float y2) { return x1 * x2 + y1 * y2; }',
+  },
+  fb_dot3: {
+    code: 'float fb_dot3(float x1, float y1, float z1, float x2, float y2, float z2) { return x1 * x2 + y1 * y2 + z1 * z2; }',
+  },
+  fb_len2: {
+    code: 'float fb_len2(float x, float y) { return length(vec2(x, y)); }',
+  },
+  fb_len3: {
+    code: 'float fb_len3(float x, float y, float z) { return length(vec3(x, y, z)); }',
+  },
+  fb_dist2: {
+    code: 'float fb_dist2(float x1, float y1, float x2, float y2) { return length(vec2(x2 - x1, y2 - y1)); }',
+  },
+  fb_dist3: {
+    code: 'float fb_dist3(float x1, float y1, float z1, float x2, float y2, float z2) { return length(vec3(x2 - x1, y2 - y1, z2 - z1)); }',
+  },
+  fb_norm2x: {
+    code: 'float fb_norm2x(float x, float y) { float l = length(vec2(x, y)); return l > 1e-9 ? x / l : 0.0; }',
+  },
+  fb_norm2y: {
+    code: 'float fb_norm2y(float x, float y) { float l = length(vec2(x, y)); return l > 1e-9 ? y / l : 0.0; }',
+  },
+  fb_norm3x: {
+    code: 'float fb_norm3x(float x, float y, float z) { float l = length(vec3(x, y, z)); return l > 1e-9 ? x / l : 0.0; }',
+  },
+  fb_norm3y: {
+    code: 'float fb_norm3y(float x, float y, float z) { float l = length(vec3(x, y, z)); return l > 1e-9 ? y / l : 0.0; }',
+  },
+  fb_norm3z: {
+    code: 'float fb_norm3z(float x, float y, float z) { float l = length(vec3(x, y, z)); return l > 1e-9 ? z / l : 0.0; }',
+  },
+  fb_cross3x: {
+    code: 'float fb_cross3x(float ax, float ay, float az, float bx, float by, float bz) { return ay * bz - az * by; }',
+  },
+  fb_cross3y: {
+    code: 'float fb_cross3y(float ax, float ay, float az, float bx, float by, float bz) { return az * bx - ax * bz; }',
+  },
+  fb_cross3z: {
+    code: 'float fb_cross3z(float ax, float ay, float az, float bx, float by, float bz) { return ax * by - ay * bx; }',
+  },
+  fb_reflect2x: {
+    code: 'float fb_reflect2x(float ix, float iy, float nx, float ny) { float nl = length(vec2(nx, ny)); float ux = nl > 1e-9 ? nx / nl : 0.0; float uy = nl > 1e-9 ? ny / nl : 0.0; float d = ix * ux + iy * uy; return ix - 2.0 * d * ux; }',
+  },
+  fb_reflect2y: {
+    code: 'float fb_reflect2y(float ix, float iy, float nx, float ny) { float nl = length(vec2(nx, ny)); float ux = nl > 1e-9 ? nx / nl : 0.0; float uy = nl > 1e-9 ? ny / nl : 0.0; float d = ix * ux + iy * uy; return iy - 2.0 * d * uy; }',
+  },
+  fb_hsv_to_rgb: {
+    deps: ['fb_mod'],
+    code: `vec3 fb_hsv_to_rgb(float h, float s, float v) {
+  float hue = fb_mod(h, 1.0);
+  float sat = clamp(s, 0.0, 1.0);
+  float val = clamp(v, 0.0, 1.0);
+  float i = floor(hue * 6.0);
+  float f = hue * 6.0 - i;
+  float p = val * (1.0 - sat);
+  float q = val * (1.0 - f * sat);
+  float t = val * (1.0 - (1.0 - f) * sat);
+  int sector = int(fb_mod(i, 6.0));
+  if (sector == 0) return vec3(val, t, p);
+  if (sector == 1) return vec3(q, val, p);
+  if (sector == 2) return vec3(p, val, t);
+  if (sector == 3) return vec3(p, q, val);
+  if (sector == 4) return vec3(t, p, val);
+  return vec3(val, p, q);
+}`,
+  },
+  fb_hue2rgb: {
+    code: `float fb_hue2rgb(float p, float q, float t) {
+  float tt = t;
+  if (tt < 0.0) tt += 1.0;
+  if (tt > 1.0) tt -= 1.0;
+  if (tt < 1.0 / 6.0) return p + (q - p) * 6.0 * tt;
+  if (tt < 0.5) return q;
+  if (tt < 2.0 / 3.0) return p + (q - p) * (2.0 / 3.0 - tt) * 6.0;
+  return p;
+}`,
+  },
+  fb_hsl_to_rgb: {
+    deps: ['fb_mod', 'fb_hue2rgb'],
+    code: `vec3 fb_hsl_to_rgb(float h, float s, float l) {
+  float hue = fb_mod(h, 1.0);
+  float sat = clamp(s, 0.0, 1.0);
+  float lig = clamp(l, 0.0, 1.0);
+  if (sat == 0.0) return vec3(lig);
+  float q = lig < 0.5 ? lig * (1.0 + sat) : lig + sat - lig * sat;
+  float p = 2.0 * lig - q;
+  return vec3(
+    fb_hue2rgb(p, q, hue + 1.0 / 3.0),
+    fb_hue2rgb(p, q, hue),
+    fb_hue2rgb(p, q, hue - 1.0 / 3.0)
+  );
+}`,
+  },
+  fb_yuv_to_rgb: {
+    code: `vec3 fb_yuv_to_rgb(float y, float u, float v) {
+  return clamp(vec3(
+    y + 1.13983 * v,
+    y - 0.39465 * u - 0.5806 * v,
+    y + 2.03211 * u
+  ), 0.0, 1.0);
+}`,
+  },
+  fb_cmyk_to_rgb: {
+    code: `vec3 fb_cmyk_to_rgb(float c, float m, float y, float k) {
+  float invK = 1.0 - clamp(k, 0.0, 1.0);
+  return clamp(vec3(
+    (1.0 - clamp(c, 0.0, 1.0)) * invK,
+    (1.0 - clamp(m, 0.0, 1.0)) * invK,
+    (1.0 - clamp(y, 0.0, 1.0)) * invK
+  ), 0.0, 1.0);
+}`,
+  },
+  fb_hex_to_rgb: {
+    code: `vec3 fb_hex_to_rgb(float h) {
+  float v = clamp(floor(h), 0.0, 16777215.0);
+  float r = floor(v / 65536.0);
+  float rem = v - r * 65536.0;
+  float g = floor(rem / 256.0);
+  float b = rem - g * 256.0;
+  return clamp(vec3(r, g, b) / 255.0, 0.0, 1.0);
+}`,
+  },
+};
+
+function emitUsedHelpers(bodyCode: string): string {
+  const neededConsts = new Set<string>();
+  const neededHelpers = new Set<string>();
+
+  const requireSymbol = (sym: string) => {
+    if (sym in GLSL_CONST_DEFS) {
+      neededConsts.add(sym);
+      return;
+    }
+    if (neededHelpers.has(sym)) return;
+    const def = GLSL_HELPER_DEFS[sym];
+    if (!def) return;
+    neededHelpers.add(sym);
+    def.deps?.forEach(requireSymbol);
+  };
+
+  // fb_clamp01 is always used by fb_tone / final fragColor
+  requireSymbol('fb_clamp01');
+  for (const sym of Object.keys(GLSL_CONST_DEFS)) {
+    if (bodyCode.includes(sym)) requireSymbol(sym);
+  }
+  for (const sym of Object.keys(GLSL_HELPER_DEFS)) {
+    if (bodyCode.includes(`${sym}(`)) requireSymbol(sym);
+  }
+
+  // Emit constants first, then helpers in dependency-safe order
+  const lines: string[] = [];
+  for (const sym of Object.keys(GLSL_CONST_DEFS)) {
+    if (neededConsts.has(sym)) lines.push(GLSL_CONST_DEFS[sym]);
+  }
+  const emitted = new Set<string>();
+  const emitHelper = (sym: string) => {
+    if (emitted.has(sym) || !neededHelpers.has(sym)) return;
+    const def = GLSL_HELPER_DEFS[sym];
+    if (!def) return;
+    def.deps?.forEach((d) => {
+      if (d in GLSL_HELPER_DEFS) emitHelper(d);
+    });
+    emitted.add(sym);
+    lines.push(def.code);
+  };
+  for (const sym of Object.keys(GLSL_HELPER_DEFS)) {
+    emitHelper(sym);
+  }
+  return lines.join('\n');
+}
+
+function hasLoopControl(list: FbmslOperation[]): boolean {
+  for (const op of list) {
+    if (op.kind === 'break' || op.kind === 'continue') return true;
+    if (op.kind === 'if') {
+      if (op.branches?.some((br) => hasLoopControl(br.body))) return true;
+      if (op.elseBody && hasLoopControl(op.elseBody)) return true;
+    }
+    // Nested loops own their own break/continue
+  }
+  return false;
+}
+
+function getExactEarlyExitGuard(op: FbmslOperation): {
+  condition: FbmslExpr;
+  body: FbmslOperation[];
+} | null {
+  if (op.kind !== 'for' || !op.loop || !op.body || op.body.length !== 1) return null;
+  if (hasLoopControl(op.body)) return null;
+  const inner = op.body[0];
+  if (inner.kind !== 'if' || !inner.branches || inner.branches.length !== 1) return null;
+  if (inner.elseBody && inner.elseBody.length > 0) return null;
+  const cond = inner.branches[0].condition;
+  const loopVar = op.loop.varName;
+  const mentionsLoopVar = (e: FbmslExpr): boolean => {
+    if (e.type === 'ident') return e.name === loopVar;
+    if (e.type === 'unary') return mentionsLoopVar(e.operand);
+    if (e.type === 'binary') return mentionsLoopVar(e.left) || mentionsLoopVar(e.right);
+    if (e.type === 'ternary') {
+      return mentionsLoopVar(e.condition) || mentionsLoopVar(e.consequent) || mentionsLoopVar(e.alternate);
+    }
+    if (e.type === 'call') return e.args.some(mentionsLoopVar);
+    if (e.type === 'array') return e.elements.some(mentionsLoopVar);
+    if (e.type === 'index') return mentionsLoopVar(e.target) || mentionsLoopVar(e.index);
+    if (e.type === 'member') return mentionsLoopVar(e.object);
+    if (e.type === 'compose') return e.steps.some((st) => mentionsLoopVar(st.expr));
+    return false;
+  };
+  if (mentionsLoopVar(cond)) return null;
+  return { condition: cond, body: inner.branches[0].body };
+}
+
+/**
+ * Compiles an FBMSL visual-field program AST directly into an optimized GLSL ES 3.00
+ * fragment shader with dead-helper elimination, strength reduction, and loop early exits.
+ */
+export function compileFbmslToGlsl(
+  rawProgram: FbmslProgram,
+  options: GlslCompileOptions = {}
+): GlslCompileResult {
+  const program = options.skipOptimize ? rawProgram : optimizeFbmslProgram(rawProgram).program;
+
+  if (program.render.mode !== 'visual' && program.render.mode !== 'av') {
+    return {
+      success: false,
+      fragmentShader: null,
+      paramNames: [],
+      error: 'GLSL shader compiler targets visual and audiovisual programs.',
+    };
+  }
+
+  const cs = program.init.identity.colorSpace.toUpperCase();
+  if (!['RGB', 'RGBA', 'HSV', 'HSL', 'YUV', 'CMYK', 'HEX', 'GRAY'].includes(cs)) {
+    return {
+      success: false,
+      fragmentShader: null,
+      paramNames: [],
+      error: `Colour space '${cs}' is not natively supported in GLSL backend.`,
+    };
+  }
+
+  const paramNames = program.init.params.map((p) => p.name);
+  const paramUniformMap = new Map<string, string>();
+  paramNames.forEach((name, idx) => {
+    paramUniformMap.set(name, `u_p${idx}`);
+  });
+
+  const fnMap = new Map<string, FbmslFunctionDecl>();
+  for (const fn of program.process.functions) {
+    fnMap.set(fn.name, fn);
+  }
+
+  const paletteNames = new Map<string, string>();
+  const paletteHelperLines: string[] = [];
+  for (const pal of program.init.palettes ?? []) {
+    const fnName = `fb_pal_${pal.name.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+    paletteNames.set(pal.name, fnName);
+    const stops = [...pal.stops].sort((a, b) => a.pos - b.pos);
+    if (stops.length === 0) {
+      paletteHelperLines.push(`vec3 ${fnName}(float t) { return vec3(0.0); }`);
+    } else if (stops.length === 1) {
+      const s = stops[0];
+      paletteHelperLines.push(
+        `vec3 ${fnName}(float t) { return vec3(${glslFloat(s.r)}, ${glslFloat(s.g)}, ${glslFloat(s.b)}); }`
+      );
+    } else {
+      const lines: string[] = [`vec3 ${fnName}(float t) {`, '  float tt = clamp(t, 0.0, 1.0);'];
+      const first = stops[0];
+      lines.push(
+        `  if (tt <= ${glslFloat(first.pos)}) return vec3(${glslFloat(first.r)}, ${glslFloat(first.g)}, ${glslFloat(first.b)});`
+      );
+      for (let i = 0; i < stops.length - 1; i++) {
+        const a = stops[i];
+        const b = stops[i + 1];
+        const span = Math.max(b.pos - a.pos, 1e-6);
+        lines.push(`  if (tt <= ${glslFloat(b.pos)}) {`);
+        lines.push(`    float f = clamp((tt - ${glslFloat(a.pos)}) / ${glslFloat(span)}, 0.0, 1.0);`);
+        lines.push(
+          `    return mix(vec3(${glslFloat(a.r)}, ${glslFloat(a.g)}, ${glslFloat(a.b)}), vec3(${glslFloat(b.r)}, ${glslFloat(b.g)}, ${glslFloat(b.b)}), f);`
+        );
+        lines.push('  }');
+      }
+      const last = stops[stops.length - 1];
+      lines.push(
+        `  return vec3(${glslFloat(last.r)}, ${glslFloat(last.g)}, ${glslFloat(last.b)});`
+      );
+      lines.push('}');
+      paletteHelperLines.push(lines.join('\n'));
+    }
+  }
+
+  let preStmts: string[] = [];
+  let tempCounter = 0;
+  const declaredLocals = new Set<string>();
+  const varArrayMeta = new Map<string, { glslName: string; length: number }>();
+  const varVecMeta = new Map<string, { glslName: string; dim: number }>();
+  const loopStepStack: Array<{ lv: string; stepVar: string }> = [];
+
+  let usesFeedback = false;
+  let usesAudioReactive = false;
+  let usesPointer = false;
+  let usesImageInput = false;
+  const AUDIO_REACTIVE_UNIFORMS = new Set(['rms', 'bass', 'mid', 'high']);
+  const POINTER_UNIFORMS = new Set(['mx', 'my', 'md']);
+  const VEC_CALL_NAMES = new Set(['vec2', 'vec3', 'rgb', 'rgba', 'hsv', 'hsl', 'yuv', 'cmyk', 'hex', 'gray', 'palette', 'gradient', 'prev_frame', 'prev_frame_uv', 'sample_img']);
+
+  const memberChannelIndex = (prop: string): number => {
+    switch (prop) {
+      case 'x':
+      case 'r': return 0;
+      case 'y':
+      case 'g': return 1;
+      case 'z':
+      case 'b': return 2;
+      case 'w':
+      case 'a': return 3;
+      default: return -1;
+    }
+  };
+
+  const emitExprTo = (
+    expr: FbmslExpr,
+    bindings: Map<string, string>,
+    scopeSet: Set<string>,
+    depth: number
+  ): { code: string; stmts: string[] } => {
+    const prev = preStmts;
+    const local: string[] = [];
+    preStmts = local;
+    const code = emitExpr(expr, bindings, scopeSet, depth);
+    preStmts = prev;
+    return { code, stmts: local };
+  };
+
+  const emitVec4ForExpr = (
+    expr: FbmslExpr,
+    bindings: Map<string, string>,
+    scopeSet: Set<string>,
+    depth: number
+  ): { code: string; dim: number } | null => {
+    if (expr.type === 'ident') {
+      const vm = varVecMeta.get(expr.name);
+      if (vm) return { code: vm.glslName, dim: vm.dim };
+      return null;
+    }
+    if (expr.type !== 'call' || !VEC_CALL_NAMES.has(expr.name)) return null;
+    if (expr.name === 'palette' || expr.name === 'gradient') {
+      const palArg = expr.args[0];
+      const palFn = palArg?.type === 'ident' ? paletteNames.get(palArg.name) : undefined;
+      const tCode = expr.args[1] ? emitExpr(expr.args[1], bindings, scopeSet, depth + 1) : '0.0';
+      if (!palFn) return { code: 'vec4(0.0, 0.0, 0.0, 1.0)', dim: 3 };
+      return { code: `vec4(${palFn}(${tCode}), 1.0)`, dim: 3 };
+    }
+    const a = expr.args.map((arg) => emitExpr(arg, bindings, scopeSet, depth + 1));
+    if (expr.name === 'vec2') {
+      return { code: `vec4(${a[0] ?? '0.0'}, ${a[1] ?? '0.0'}, 0.0, 1.0)`, dim: 2 };
+    }
+    if (expr.name === 'vec3' || expr.name === 'rgb') {
+      return { code: `vec4(${a[0] ?? '0.0'}, ${a[1] ?? '0.0'}, ${a[2] ?? '0.0'}, 1.0)`, dim: 3 };
+    }
+    if (expr.name === 'rgba') {
+      return { code: `vec4(${a[0] ?? '0.0'}, ${a[1] ?? '0.0'}, ${a[2] ?? '0.0'}, ${a[3] ?? '1.0'})`, dim: 4 };
+    }
+    if (expr.name === 'gray') {
+      const g = a[0] ?? '0.0';
+      return { code: `vec4(${g}, ${g}, ${g}, 1.0)`, dim: 3 };
+    }
+    if (expr.name === 'hsv') {
+      return { code: `vec4(fb_hsv_to_rgb(${a[0] ?? '0.0'}, ${a[1] ?? '0.0'}, ${a[2] ?? '0.0'}), 1.0)`, dim: 3 };
+    }
+    if (expr.name === 'hsl') {
+      return { code: `vec4(fb_hsl_to_rgb(${a[0] ?? '0.0'}, ${a[1] ?? '0.0'}, ${a[2] ?? '0.0'}), 1.0)`, dim: 3 };
+    }
+    if (expr.name === 'yuv') {
+      return { code: `vec4(fb_yuv_to_rgb(${a[0] ?? '0.0'}, ${a[1] ?? '0.0'}, ${a[2] ?? '0.0'}), 1.0)`, dim: 3 };
+    }
+    if (expr.name === 'cmyk') {
+      return { code: `vec4(fb_cmyk_to_rgb(${a[0] ?? '0.0'}, ${a[1] ?? '0.0'}, ${a[2] ?? '0.0'}, ${a[3] ?? '0.0'}), 1.0)`, dim: 3 };
+    }
+    if (expr.name === 'hex') {
+      return { code: `vec4(fb_hex_to_rgb(${a[0] ?? '0.0'}), 1.0)`, dim: 3 };
+    }
+    if (expr.name === 'prev_frame') {
+      usesFeedback = true;
+      return { code: `fb_prev_frame(${a[0] ?? '0.0'}, ${a[1] ?? '0.0'})`, dim: 4 };
+    }
+    if (expr.name === 'prev_frame_uv') {
+      usesFeedback = true;
+      return { code: `fb_prev_frame_uv(${a[0] ?? '0.0'}, ${a[1] ?? '0.0'})`, dim: 4 };
+    }
+    if (expr.name === 'sample_img') {
+      usesImageInput = true;
+      return { code: `fb_sample_img(${a[0] ?? '0.0'}, ${a[1] ?? '0.0'})`, dim: 4 };
+    }
+    return null;
+  };
+
+  const emitExpr = (
+    expr: FbmslExpr,
+    bindings: Map<string, string>,
+    scopeSet: Set<string>,
+    depth = 0
+  ): string => {
+    if (depth > 48) return '0.0';
+    switch (expr.type) {
+      case 'number':
+        return glslFloat(expr.value);
+
+      case 'ident': {
+        const local = bindings.get(expr.name);
+        if (local) return local;
+        if (expr.name in MATH_CONSTANTS) {
+          switch (expr.name) {
+            case 'PI': return 'FB_PI';
+            case 'TAU': return 'FB_TAU';
+            case 'E': return 'FB_E';
+            case 'PHI': return 'FB_PHI';
+          }
+          return glslFloat(MATH_CONSTANTS[expr.name]);
+        }
+        const pUni = paramUniformMap.get(expr.name);
+        if (pUni) return pUni;
+        if (
+          expr.name === 'x' || expr.name === 'y' || expr.name === 'u' || expr.name === 'v' ||
+          expr.name === 't' || expr.name === 'time' || expr.name === 'frame' ||
+          expr.name === 'r' || expr.name === 'theta' ||
+          expr.name === 'i' || expr.name === 'sr' || expr.name === 'dur'
+        ) {
+          return safeIdent(expr.name);
+        }
+        if (scopeSet.has(expr.name) || declaredLocals.has(expr.name)) {
+          return safeIdent(expr.name);
+        }
+        if (AUDIO_REACTIVE_UNIFORMS.has(expr.name)) {
+          usesAudioReactive = true;
+          return `u_${expr.name}`;
+        }
+        if (POINTER_UNIFORMS.has(expr.name)) {
+          usesPointer = true;
+          return `u_${expr.name}`;
+        }
+        if (expr.name === 'has_img') {
+          usesImageInput = true;
+          return 'u_hasUserTex';
+        }
+        return '0.0';
+      }
+
+      case 'unary': {
+        const inner = emitExpr(expr.operand, bindings, scopeSet, depth + 1);
+        if (expr.op === '-') return `(-(${inner}))`;
+        return `((${inner}) == 0.0 ? 1.0 : 0.0)`;
+      }
+
+      case 'binary': {
+        if (expr.op === '&&' || expr.op === '||') {
+          const l = emitExpr(expr.left, bindings, scopeSet, depth + 1);
+          const right = emitExprTo(expr.right, bindings, scopeSet, depth + 1);
+          if (right.stmts.length > 0) {
+            const tmp = `tmp_sc${tempCounter++}`;
+            if (expr.op === '&&') {
+              preStmts.push(`  float ${tmp} = 0.0;`);
+              preStmts.push(`  if ((${l}) != 0.0) {`);
+              for (const s of right.stmts) preStmts.push(`  ${s}`);
+              preStmts.push(`    ${tmp} = (${right.code}) != 0.0 ? 1.0 : 0.0;`);
+              preStmts.push('  }');
+            } else {
+              preStmts.push(`  float ${tmp} = 1.0;`);
+              preStmts.push(`  if ((${l}) == 0.0) {`);
+              for (const s of right.stmts) preStmts.push(`  ${s}`);
+              preStmts.push(`    ${tmp} = (${right.code}) != 0.0 ? 1.0 : 0.0;`);
+              preStmts.push('  }');
+            }
+            return tmp;
+          }
+          return expr.op === '&&'
+            ? `(((${l}) != 0.0 && (${right.code}) != 0.0) ? 1.0 : 0.0)`
+            : `(((${l}) != 0.0 || (${right.code}) != 0.0) ? 1.0 : 0.0)`;
+        }
+
+        const l = emitExpr(expr.left, bindings, scopeSet, depth + 1);
+        const r = emitExpr(expr.right, bindings, scopeSet, depth + 1);
+        switch (expr.op) {
+          case '+': return `((${l}) + (${r}))`;
+          case '-': return `((${l}) - (${r}))`;
+          case '*': return `((${l}) * (${r}))`;
+          case '/':
+            // Strength reduction: multiply by reciprocal for non-zero literal divisors
+            if (expr.right.type === 'number' && expr.right.value !== 0 && Number.isFinite(expr.right.value)) {
+              return `((${l}) * ${glslFloat(1 / expr.right.value)})`;
+            }
+            return `fb_div(${l}, ${r})`;
+          case '%': return `fb_mod(${l}, ${r})`;
+          case '^':
+            if (expr.right.type === 'number' && expr.right.value === 0.5) {
+              return `fb_sqrt(${l})`;
+            }
+            return `fb_pow(${l}, ${r})`;
+          case '<': return `((${l}) < (${r}) ? 1.0 : 0.0)`;
+          case '<=': return `((${l}) <= (${r}) ? 1.0 : 0.0)`;
+          case '>': return `((${l}) > (${r}) ? 1.0 : 0.0)`;
+          case '>=': return `((${l}) >= (${r}) ? 1.0 : 0.0)`;
+          case '==': return `((${l}) == (${r}) ? 1.0 : 0.0)`;
+          case '!=': return `((${l}) != (${r}) ? 1.0 : 0.0)`;
+        }
+        return '0.0';
+      }
+
+      case 'ternary': {
+        const c = emitExpr(expr.condition, bindings, scopeSet, depth + 1);
+        const cons = emitExprTo(expr.consequent, bindings, scopeSet, depth + 1);
+        const alt = emitExprTo(expr.alternate, bindings, scopeSet, depth + 1);
+        if (cons.stmts.length > 0 || alt.stmts.length > 0) {
+          const tmp = `tmp_tn${tempCounter++}`;
+          preStmts.push(`  float ${tmp} = 0.0;`);
+          preStmts.push(`  if ((${c}) != 0.0) {`);
+          for (const s of cons.stmts) preStmts.push(`  ${s}`);
+          preStmts.push(`    ${tmp} = ${cons.code};`);
+          preStmts.push('  } else {');
+          for (const s of alt.stmts) preStmts.push(`  ${s}`);
+          preStmts.push(`    ${tmp} = ${alt.code};`);
+          preStmts.push('  }');
+          return tmp;
+        }
+        return `((${c}) != 0.0 ? (${cons.code}) : (${alt.code}))`;
+      }
+
+      case 'array': {
+        const n = expr.elements.length;
+        if (n === 0) return '0.0';
+        const elems = expr.elements.map((el) => emitExpr(el, bindings, scopeSet, depth + 1));
+        const arrName = `tmp_arr${tempCounter++}`;
+        preStmts.push(`  float ${arrName}[${n}] = float[${n}](${elems.join(', ')});`);
+        return `${arrName}[0]`;
+      }
+
+      case 'index': {
+        const idxCode = emitExpr(expr.index, bindings, scopeSet, depth + 1);
+        if (expr.target.type === 'ident') {
+          const meta = varArrayMeta.get(expr.target.name);
+          if (meta && meta.length > 0) {
+            return `${meta.glslName}[int(clamp(floor(${idxCode}), 0.0, ${glslFloat(meta.length - 1)}))]`;
+          }
+          const vm = varVecMeta.get(expr.target.name);
+          if (vm) {
+            return `${vm.glslName}[int(clamp(floor(${idxCode}), 0.0, ${glslFloat(Math.max(0, vm.dim - 1))}))]`;
+          }
+        }
+        if (expr.target.type === 'array' && expr.target.elements.length > 0) {
+          const n = expr.target.elements.length;
+          const elems = expr.target.elements.map((el) => emitExpr(el, bindings, scopeSet, depth + 1));
+          const arrName = `tmp_arr${tempCounter++}`;
+          preStmts.push(`  float ${arrName}[${n}] = float[${n}](${elems.join(', ')});`);
+          return `${arrName}[int(clamp(floor(${idxCode}), 0.0, ${glslFloat(n - 1)}))]`;
+        }
+        return '0.0';
+      }
+
+      case 'member': {
+        if (expr.property === 'len' || expr.property === 'length') {
+          if (expr.object.type === 'ident') {
+            const arrMeta = varArrayMeta.get(expr.object.name);
+            if (arrMeta) return glslFloat(arrMeta.length);
+            const vm = varVecMeta.get(expr.object.name);
+            if (vm) {
+              if (vm.dim === 2) return `length(${vm.glslName}.xy)`;
+              if (vm.dim === 3) return `length(${vm.glslName}.xyz)`;
+              return `length(${vm.glslName})`;
+            }
+          }
+          if (expr.object.type === 'array') return glslFloat(expr.object.elements.length);
+          const vecInfo = emitVec4ForExpr(expr.object, bindings, scopeSet, depth + 1);
+          if (vecInfo) {
+            if (vecInfo.dim === 2) return `length((${vecInfo.code}).xy)`;
+            if (vecInfo.dim === 3) return `length((${vecInfo.code}).xyz)`;
+            return `length(${vecInfo.code})`;
+          }
+          return '0.0';
+        }
+        const ch = memberChannelIndex(expr.property);
+        if (ch < 0) return '0.0';
+        const vecInfo = emitVec4ForExpr(expr.object, bindings, scopeSet, depth + 1);
+        if (vecInfo) {
+          const comps = ['x', 'y', 'z', 'w'];
+          return `(${vecInfo.code}).${comps[ch]}`;
+        }
+        if (ch === 0) return emitExpr(expr.object, bindings, scopeSet, depth + 1);
+        return '0.0';
+      }
+
+      case 'compose': {
+        const varName = `tmp_c${tempCounter++}`;
+        const seed = emitExpr(expr.steps[0].expr, bindings, scopeSet, depth + 1);
+        preStmts.push(`  float ${varName} = ${seed};`);
+        for (let i = 1; i < expr.steps.length; i++) {
+          const step = expr.steps[i];
+          const rhs = emitExpr(step.expr, bindings, scopeSet, depth + 1);
+          switch (step.op) {
+            case '+': preStmts.push(`  ${varName} = ${varName} + (${rhs});`); break;
+            case '-': preStmts.push(`  ${varName} = ${varName} - (${rhs});`); break;
+            case '*': preStmts.push(`  ${varName} = ${varName} * (${rhs});`); break;
+            case '/':
+              if (step.expr.type === 'number' && step.expr.value !== 0 && Number.isFinite(step.expr.value)) {
+                preStmts.push(`  ${varName} = ${varName} * ${glslFloat(1 / step.expr.value)};`);
+              } else {
+                preStmts.push(`  ${varName} = fb_div(${varName}, ${rhs});`);
+              }
+              break;
+            case '%': preStmts.push(`  ${varName} = fb_mod(${varName}, ${rhs});`); break;
+            case '^': preStmts.push(`  ${varName} = fb_pow(${varName}, ${rhs});`); break;
+          }
+        }
+        return varName;
+      }
+
+      case 'call': {
+        const userFn = fnMap.get(expr.name);
+        if (userFn) {
+          const nextBindings = new Map(bindings);
+          for (let i = 0; i < userFn.params.length; i++) {
+            const argCode = expr.args[i]
+              ? emitExpr(expr.args[i], bindings, scopeSet, depth + 1)
+              : '0.0';
+            const argVar = `tmp_a${tempCounter++}`;
+            preStmts.push(`  float ${argVar} = ${argCode};`);
+            nextBindings.set(userFn.params[i], argVar);
+          }
+          return emitExpr(userFn.body, nextBindings, scopeSet, depth + 1);
+        }
+
+        if (expr.name === 'palette' || expr.name === 'gradient') {
+          const palArg = expr.args[0];
+          const palFn = palArg?.type === 'ident' ? paletteNames.get(palArg.name) : undefined;
+          const tCode = expr.args[1] ? emitExpr(expr.args[1], bindings, scopeSet, depth + 1) : '0.0';
+          return palFn ? `${palFn}(${tCode}).r` : '0.0';
+        }
+        if (
+          expr.name === 'palette_r' || expr.name === 'palette_g' || expr.name === 'palette_b' ||
+          expr.name === 'gradient_r' || expr.name === 'gradient_g' || expr.name === 'gradient_b'
+        ) {
+          const palArg = expr.args[0];
+          const palFn = palArg?.type === 'ident' ? paletteNames.get(palArg.name) : undefined;
+          const tCode = expr.args[1] ? emitExpr(expr.args[1], bindings, scopeSet, depth + 1) : '0.0';
+          const swizzle = expr.name.endsWith('_g') ? 'g' : expr.name.endsWith('_b') ? 'b' : 'r';
+          return palFn ? `${palFn}(${tCode}).${swizzle}` : '0.0';
+        }
+
+        const args = expr.args.map((a) => emitExpr(a, bindings, scopeSet, depth + 1));
+        switch (expr.name) {
+          case 'sample': return args[0] ?? '0.0';
+          case 'prev': return args[0] ?? '0.0';
+          case 'prev_frame':
+            usesFeedback = true;
+            return `fb_prev_frame(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}).r`;
+          case 'prev_frame_uv':
+            usesFeedback = true;
+            return `fb_prev_frame_uv(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}).r`;
+          case 'sample_img':
+            usesImageInput = true;
+            return `fb_sample_img(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}).r`;
+          case 'vec2':
+          case 'vec3':
+          case 'rgb':
+          case 'rgba':
+          case 'gray':
+            return args[0] ?? '0.0';
+          case 'sin': return `sin(${args[0]})`;
+          case 'cos': return `cos(${args[0]})`;
+          case 'tan': return `tan(${args[0]})`;
+          case 'asin': return `fb_asin(${args[0]})`;
+          case 'acos': return `fb_acos(${args[0]})`;
+          case 'atan': return `atan(${args[0]})`;
+          case 'atan2': return `atan(${args[0]}, ${args[1]})`;
+          case 'sinh': return `sinh(${args[0]})`;
+          case 'cosh': return `cosh(${args[0]})`;
+          case 'tanh': return `tanh(${args[0]})`;
+          case 'abs': return `abs(${args[0]})`;
+          case 'sign': return `sign(${args[0]})`;
+          case 'floor': return `floor(${args[0]})`;
+          case 'ceil': return `ceil(${args[0]})`;
+          case 'round': return `floor(${args[0]} + 0.5)`;
+          case 'fract': return `fract(${args[0]})`;
+          case 'mod': return `fb_mod(${args[0]}, ${args[1]})`;
+          case 'min': return args.reduce((acc, a) => `min(${acc}, ${a})`);
+          case 'max': return args.reduce((acc, a) => `max(${acc}, ${a})`);
+          case 'clamp': return `clamp(${args[0]}, ${args[1]}, ${args[2]})`;
+          case 'sqrt': return `fb_sqrt(${args[0]})`;
+          case 'pow':
+            if (expr.args[1]?.type === 'number' && expr.args[1].value === 0.5) {
+              return `fb_sqrt(${args[0]})`;
+            }
+            return `fb_pow(${args[0]}, ${args[1]})`;
+          case 'exp': return `fb_exp(${args[0]})`;
+          case 'log': return `fb_log(${args[0]})`;
+          case 'hypot': return `length(vec2(${args[0]}, ${args[1]}))`;
+          case 'dot2': return `fb_dot2(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}, ${args[3] ?? '0.0'})`;
+          case 'dot3': return `fb_dot3(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}, ${args[3] ?? '0.0'}, ${args[4] ?? '0.0'}, ${args[5] ?? '0.0'})`;
+          case 'len2': return `fb_len2(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'})`;
+          case 'len3': return `fb_len3(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'})`;
+          case 'dist2': return `fb_dist2(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}, ${args[3] ?? '0.0'})`;
+          case 'dist3': return `fb_dist3(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}, ${args[3] ?? '0.0'}, ${args[4] ?? '0.0'}, ${args[5] ?? '0.0'})`;
+          case 'norm2x': return `fb_norm2x(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'})`;
+          case 'norm2y': return `fb_norm2y(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'})`;
+          case 'norm3x': return `fb_norm3x(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'})`;
+          case 'norm3y': return `fb_norm3y(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'})`;
+          case 'norm3z': return `fb_norm3z(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'})`;
+          case 'cross3x': return `fb_cross3x(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}, ${args[3] ?? '0.0'}, ${args[4] ?? '0.0'}, ${args[5] ?? '0.0'})`;
+          case 'cross3y': return `fb_cross3y(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}, ${args[3] ?? '0.0'}, ${args[4] ?? '0.0'}, ${args[5] ?? '0.0'})`;
+          case 'cross3z': return `fb_cross3z(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}, ${args[3] ?? '0.0'}, ${args[4] ?? '0.0'}, ${args[5] ?? '0.0'})`;
+          case 'reflect2x': return `fb_reflect2x(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}, ${args[3] ?? '0.0'})`;
+          case 'reflect2y': return `fb_reflect2y(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}, ${args[3] ?? '0.0'})`;
+          case 'mix':
+          case 'lerp':
+            return `mix(${args[0]}, ${args[1]}, ${args[2]})`;
+          case 'step': return `fb_step(${args[0]}, ${args[1]})`;
+          case 'smoothstep': return `fb_smoothstep(${args[0]}, ${args[1]}, ${args[2]})`;
+          case 'tri': return `fb_tri(${args[0]})`;
+          case 'saw': return `fb_saw(${args[0]})`;
+          case 'square': return `fb_square(${args[0]})`;
+          case 'pulse': return `fb_pulse(${args[0]}, ${args[1] ?? '0.5'})`;
+          case 'env':
+            return `fb_env(${args[0]}, ${args[1] ?? '0.02'}, ${args[2] ?? '0.2'}, ${args[3] ?? '0.5'}, ${args[4] ?? '0.4'}, ${args[5] ?? '2.0'})`;
+          case 'hash':
+            return args.length >= 2 ? `fb_hash2(${args[0]}, ${args[1]})` : `fb_hash1(${args[0]})`;
+          case 'noise': return `fb_noise(${args[0]}, ${args[1]})`;
+          case 'fbm': return `fb_fbm(${args[0]}, ${args[1]}, ${args[2] ?? '4.0'})`;
+          default: return '0.0';
+        }
+      }
+    }
+  };
+
+  const bodyLines: string[] = [];
+  const flushPreTo = (pad: string) => {
+    while (preStmts.length > 0) {
+      bodyLines.push(`${pad}${preStmts.shift()!.trimStart()}`);
+    }
+  };
+
+  const emptyBindings = new Map<string, string>();
+
+  const emitBinding = (targetName: string, expr: FbmslExpr, scopeDeclared: Set<string>, indent: string) => {
+    const id = safeIdent(targetName);
+    if (expr.type === 'array') {
+      const n = expr.elements.length;
+      const elems = expr.elements.map((el) => emitExpr(el, emptyBindings, scopeDeclared));
+      flushPreTo(indent);
+      const existing = varArrayMeta.get(targetName);
+      if (existing && existing.length === n) {
+        elems.forEach((el, idx) => {
+          bodyLines.push(`${indent}${existing.glslName}[${idx}] = ${el};`);
+        });
+      } else {
+        const arrName = `fb_arr_${targetName.replace(/[^a-zA-Z0-9_]/g, '_')}_${tempCounter++}`;
+        bodyLines.push(`${indent}float ${arrName}[${n}] = float[${n}](${elems.join(', ')});`);
+        varArrayMeta.set(targetName, { glslName: arrName, length: n });
+      }
+      if (scopeDeclared.has(targetName)) {
+        bodyLines.push(`${indent}${id} = ${varArrayMeta.get(targetName)!.glslName}[0];`);
+      } else {
+        bodyLines.push(`${indent}float ${id} = ${varArrayMeta.get(targetName)!.glslName}[0];`);
+        scopeDeclared.add(targetName);
+      }
+      return;
+    }
+
+    const vecInfo = emitVec4ForExpr(expr, emptyBindings, scopeDeclared, 0);
+    if (vecInfo) {
+      flushPreTo(indent);
+      const existing = varVecMeta.get(targetName);
+      if (existing) {
+        bodyLines.push(`${indent}${existing.glslName} = ${vecInfo.code};`);
+        existing.dim = vecInfo.dim;
+      } else {
+        const vecName = `fb_vec_${targetName.replace(/[^a-zA-Z0-9_]/g, '_')}_${tempCounter++}`;
+        bodyLines.push(`${indent}vec4 ${vecName} = ${vecInfo.code};`);
+        varVecMeta.set(targetName, { glslName: vecName, dim: vecInfo.dim });
+      }
+      const vName = varVecMeta.get(targetName)!.glslName;
+      if (scopeDeclared.has(targetName)) {
+        bodyLines.push(`${indent}${id} = ${vName}.x;`);
+      } else {
+        bodyLines.push(`${indent}float ${id} = ${vName}.x;`);
+        scopeDeclared.add(targetName);
+      }
+      return;
+    }
+
+    const val = emitExpr(expr, emptyBindings, scopeDeclared);
+    flushPreTo(indent);
+    if (scopeDeclared.has(targetName)) {
+      bodyLines.push(`${indent}${id} = ${val};`);
+    } else {
+      bodyLines.push(`${indent}float ${id} = ${val};`);
+      scopeDeclared.add(targetName);
+    }
+  };
+
+  // Initialize channels
+  for (const ch of program.init.channels) {
+    const id = safeIdent(ch.variableName);
+    const initVal = ch.canonicalName === 'A' ? '1.0' : '0.0';
+    bodyLines.push(`  float ${id} = ${initVal};`);
+    declaredLocals.add(ch.variableName);
+  }
+
+  // Init user definitions
+  for (const v of program.init.variables) {
+    emitBinding(v.name, v.expr, declaredLocals, '  ');
+  }
+
+  const ops = [...program.process.operations].sort((a, b) => a.orderIndex - b.orderIndex);
+  const COLOR_OUT_NAMES = new Set(['rgb', 'rgba', 'gray', 'hsv', 'hsl', 'yuv', 'cmyk', 'hex', 'palette', 'gradient']);
+  const isColorOutputExpr = (e: FbmslExpr): boolean =>
+    e.type === 'call' && COLOR_OUT_NAMES.has(e.name);
+
+  const hasAnyColorOutput = (list: typeof ops): boolean => {
+    for (const op of list) {
+      if (op.kind === 'output' && isColorOutputExpr(op.expr)) return true;
+      if (op.kind === 'if') {
+        if (op.branches?.some((br) => hasAnyColorOutput(br.body))) return true;
+        if (op.elseBody && hasAnyColorOutput(op.elseBody)) return true;
+      }
+      if (op.kind === 'for' && op.body && hasAnyColorOutput(op.body)) return true;
+    }
+    return false;
+  };
+  const trackOutColor = hasAnyColorOutput(ops);
+
+  const emitColorCtor = (expr: FbmslExpr, scopeSet: Set<string>): string | null => {
+    if (expr.type !== 'call' || !COLOR_OUT_NAMES.has(expr.name)) return null;
+    if (expr.name === 'palette' || expr.name === 'gradient') {
+      const palArg = expr.args[0];
+      const palFn = palArg?.type === 'ident' ? paletteNames.get(palArg.name) : undefined;
+      const tCode = expr.args[1] ? emitExpr(expr.args[1], emptyBindings, scopeSet) : '0.0';
+      return palFn ? `vec4(${palFn}(${tCode}), 1.0)` : 'vec4(0.0, 0.0, 0.0, 1.0)';
+    }
+    const a = expr.args.map((arg) => emitExpr(arg, emptyBindings, scopeSet));
+    if (expr.name === 'rgb' || expr.name === 'rgba') {
+      return `vec4(${a[0] ?? '0.0'}, ${a[1] ?? '0.0'}, ${a[2] ?? '0.0'}, ${a[3] ?? '1.0'})`;
+    }
+    if (expr.name === 'gray') {
+      const g = a[0] ?? '0.0';
+      return `vec4(${g}, ${g}, ${g}, 1.0)`;
+    }
+    if (expr.name === 'hsv') {
+      return `vec4(fb_hsv_to_rgb(${a[0] ?? '0.0'}, ${a[1] ?? '0.0'}, ${a[2] ?? '0.0'}), 1.0)`;
+    }
+    if (expr.name === 'hsl') {
+      return `vec4(fb_hsl_to_rgb(${a[0] ?? '0.0'}, ${a[1] ?? '0.0'}, ${a[2] ?? '0.0'}), 1.0)`;
+    }
+    if (expr.name === 'cmyk') {
+      return `vec4(fb_cmyk_to_rgb(${a[0] ?? '0.0'}, ${a[1] ?? '0.0'}, ${a[2] ?? '0.0'}, ${a[3] ?? '0.0'}), 1.0)`;
+    }
+    if (expr.name === 'hex') {
+      return `vec4(fb_hex_to_rgb(${a[0] ?? '0.0'}), 1.0)`;
+    }
+    return `vec4(fb_yuv_to_rgb(${a[0] ?? '0.0'}, ${a[1] ?? '0.0'}, ${a[2] ?? '0.0'}), 1.0)`;
+  };
+
+  if (trackOutColor) {
+    bodyLines.push('  vec4 fb_out_color = vec4(0.0);');
+    bodyLines.push('  bool fb_has_out_color = false;');
+  }
+
+  let loopCounter = 0;
+  const emitOpList = (list: typeof ops, scopeDeclared: Set<string>, indent: string) => {
+    for (const op of list) {
+      if (op.kind === 'break') {
+        if (loopStepStack.length > 0) bodyLines.push(`${indent}break;`);
+        continue;
+      }
+      if (op.kind === 'continue') {
+        if (loopStepStack.length > 0) {
+          const top = loopStepStack[loopStepStack.length - 1];
+          bodyLines.push(`${indent}${top.lv} = ${top.lv} + ${top.stepVar};`);
+          bodyLines.push(`${indent}continue;`);
+        }
+        continue;
+      }
+      if (op.kind === 'output') {
+        if (isColorOutputExpr(op.expr)) {
+          const vec = emitColorCtor(op.expr, scopeDeclared);
+          flushPreTo(indent);
+          if (vec) {
+            bodyLines.push(`${indent}fb_out_color = ${vec};`);
+            bodyLines.push(`${indent}fb_has_out_color = true;`);
+          }
+        }
+        continue;
+      }
+      if (op.kind === 'if' && op.branches && op.branches.length > 0) {
+        let curIndent = indent;
+        let openElseBraces = 0;
+        op.branches.forEach((br, idx) => {
+          const cond = emitExpr(br.condition, emptyBindings, scopeDeclared);
+          if (idx === 0) {
+            flushPreTo(curIndent);
+            bodyLines.push(`${curIndent}if ((${cond}) != 0.0) {`);
+          } else if (preStmts.length > 0) {
+            bodyLines.push(`${curIndent}} else {`);
+            curIndent += '  ';
+            openElseBraces++;
+            flushPreTo(curIndent);
+            bodyLines.push(`${curIndent}if ((${cond}) != 0.0) {`);
+          } else {
+            bodyLines.push(`${curIndent}} else if ((${cond}) != 0.0) {`);
+          }
+          emitOpList(br.body, new Set(scopeDeclared), curIndent + '  ');
+        });
+        if (op.elseBody && op.elseBody.length > 0) {
+          bodyLines.push(`${curIndent}} else {`);
+          emitOpList(op.elseBody, new Set(scopeDeclared), curIndent + '  ');
+        }
+        bodyLines.push(`${curIndent}}`);
+        for (let b = 0; b < openElseBraces; b++) {
+          curIndent = curIndent.slice(2);
+          bodyLines.push(`${curIndent}}`);
+        }
+        continue;
+      }
+      if (op.kind === 'for' && op.loop) {
+        const lid = loopCounter++;
+        const startCode = emitExpr(op.loop.start, emptyBindings, scopeDeclared);
+        const endCode = emitExpr(op.loop.end, emptyBindings, scopeDeclared);
+        const stepCode = op.loop.step ? emitExpr(op.loop.step, emptyBindings, scopeDeclared) : '1.0';
+        flushPreTo(indent);
+        const lv = safeIdent(op.loop.varName);
+        const stepVar = `fb_step_${lid}`;
+        bodyLines.push(`${indent}{`);
+        bodyLines.push(`${indent}  float ${lv} = ${startCode};`);
+        bodyLines.push(`${indent}  float fb_end_${lid} = ${endCode};`);
+        bodyLines.push(`${indent}  float ${stepVar} = ${stepCode};`);
+        bodyLines.push(`${indent}  if (abs(${stepVar}) > 1e-9) {`);
+        bodyLines.push(`${indent}    for (int fb_i_${lid} = 0; fb_i_${lid} < 256; fb_i_${lid}++) {`);
+        if (op.loop.isCountLoop) {
+          bodyLines.push(`${indent}      if (${lv} >= fb_end_${lid}) break;`);
+        } else {
+          bodyLines.push(
+            `${indent}      if (${stepVar} > 0.0 ? (${lv} > fb_end_${lid}) : (${lv} < fb_end_${lid})) break;`
+          );
+        }
+        const loopDeclared = new Set(scopeDeclared);
+        loopDeclared.add(op.loop.varName);
+        loopStepStack.push({ lv, stepVar });
+        const earlyExit = getExactEarlyExitGuard(op);
+        if (earlyExit) {
+          const cond = emitExpr(earlyExit.condition, emptyBindings, loopDeclared);
+          flushPreTo(`${indent}      `);
+          bodyLines.push(`${indent}      if ((${cond}) == 0.0) break;`);
+          emitOpList(earlyExit.body, loopDeclared, indent + '      ');
+        } else {
+          emitOpList(op.body ?? [], loopDeclared, indent + '      ');
+        }
+        loopStepStack.pop();
+        bodyLines.push(`${indent}      ${lv} = ${lv} + ${stepVar};`);
+        bodyLines.push(`${indent}    }`);
+        bodyLines.push(`${indent}  }`);
+        bodyLines.push(`${indent}}`);
+        continue;
+      }
+      emitBinding(op.target, op.expr, scopeDeclared, indent);
+    }
+  };
+  emitOpList(ops, declaredLocals, '  ');
+
+  const chIds = program.init.channels.map((ch) => safeIdent(ch.variableName));
+  let fallbackColorExpr = '';
+  if (cs === 'RGBA') {
+    fallbackColorExpr = `vec4(${chIds[0] ?? '0.0'}, ${chIds[1] ?? '0.0'}, ${chIds[2] ?? '0.0'}, ${chIds[3] ?? '1.0'})`;
+  } else if (cs === 'HSV') {
+    fallbackColorExpr = `vec4(fb_hsv_to_rgb(${chIds[0] ?? '0.0'}, ${chIds[1] ?? '0.0'}, ${chIds[2] ?? '0.0'}), 1.0)`;
+  } else if (cs === 'HSL') {
+    fallbackColorExpr = `vec4(fb_hsl_to_rgb(${chIds[0] ?? '0.0'}, ${chIds[1] ?? '0.0'}, ${chIds[2] ?? '0.0'}), 1.0)`;
+  } else if (cs === 'YUV') {
+    fallbackColorExpr = `vec4(fb_yuv_to_rgb(${chIds[0] ?? '0.0'}, ${chIds[1] ?? '0.0'}, ${chIds[2] ?? '0.0'}), 1.0)`;
+  } else if (cs === 'CMYK') {
+    fallbackColorExpr = `vec4(fb_cmyk_to_rgb(${chIds[0] ?? '0.0'}, ${chIds[1] ?? '0.0'}, ${chIds[2] ?? '0.0'}, ${chIds[3] ?? '0.0'}), 1.0)`;
+  } else if (cs === 'HEX') {
+    fallbackColorExpr = `vec4(fb_hex_to_rgb(${chIds[0] ?? '0.0'}), 1.0)`;
+  } else if (cs === 'GRAY') {
+    const l = chIds[0] ?? '0.0';
+    fallbackColorExpr = `vec4(${l}, ${l}, ${l}, 1.0)`;
+  } else {
+    fallbackColorExpr = `vec4(${chIds[0] ?? '0.0'}, ${chIds[1] ?? '0.0'}, ${chIds[2] ?? '0.0'}, 1.0)`;
+  }
+
+  const outColorExpr = trackOutColor
+    ? `(fb_has_out_color ? fb_out_color : ${fallbackColorExpr})`
+    : fallbackColorExpr;
+
+  const bodyBlock = bodyLines.join('\n');
+  const fullRefText = `${bodyBlock}\n${outColorExpr}`;
+  const audioUniformLines: string[] = [];
+  if (usesAudioReactive) {
+    for (const u of ['rms', 'bass', 'mid', 'high']) {
+      if (new RegExp(`\\bu_${u}\\b`).test(fullRefText)) {
+        audioUniformLines.push(`uniform float u_${u};`);
+      }
+    }
+  }
+  const hasAudioUniforms = audioUniformLines.length > 0;
+  const pointerUniformLines: string[] = [];
+  if (usesPointer) {
+    for (const u of ['mx', 'my', 'md']) {
+      if (new RegExp(`\\bu_${u}\\b`).test(fullRefText)) {
+        pointerUniformLines.push(`uniform float u_${u};`);
+      }
+    }
+  }
+  const hasPointerUniforms = pointerUniformLines.length > 0;
+  const feedbackUsed = usesFeedback && /\bfb_prev_frame(?:_uv)?\(/.test(fullRefText);
+  const feedbackHeader = feedbackUsed
+    ? `uniform sampler2D u_prevFrame;
+vec4 fb_prev_frame_uv(float u, float v) {
+  return texture(u_prevFrame, clamp(vec2(u, 1.0 - v), 0.0, 1.0));
+}
+vec4 fb_prev_frame(float x, float y) {
+  float sx = u_res.x >= u_res.y ? u_res.x / max(u_res.y, 1.0) : 1.0;
+  float sy = u_res.y > u_res.x ? u_res.y / max(u_res.x, 1.0) : 1.0;
+  float z = max(u_viewZoom, 1e-4);
+  float uu = 0.5 + 0.5 * ((x - u_viewCenter.x - u_offsets.x) * z / sx);
+  float vv = 0.5 - 0.5 * ((y - u_viewCenter.y - u_offsets.y) * z / sy);
+  return fb_prev_frame_uv(uu, vv);
+}`
+    : '';
+  const imageInputUsed =
+    usesImageInput && (/\bfb_sample_img\(/.test(fullRefText) || /\bu_hasUserTex\b/.test(fullRefText));
+  const imageHeader = imageInputUsed
+    ? `uniform sampler2D u_userTex;
+uniform float u_hasUserTex;
+vec4 fb_sample_img(float u, float v) {
+  return u_hasUserTex > 0.5 ? texture(u_userTex, clamp(vec2(u, v), 0.0, 1.0)) : vec4(0.0, 0.0, 0.0, 1.0);
+}`
+    : '';
+
+  const helpersBlock = [emitUsedHelpers(fullRefText), feedbackHeader, imageHeader, ...paletteHelperLines]
+    .filter(Boolean)
+    .join('\n');
+  const uniformDecls = [
+    ...audioUniformLines,
+    ...pointerUniformLines,
+    ...paramNames.map((_, idx) => `uniform float u_p${idx};`),
+  ].join('\n');
+  const clampFlag = program.render.clampOutput ? '1.0' : '0.0';
+
+  const fragmentShader = `#version 300 es
+precision highp float;
+
+uniform vec2 u_res;
+uniform float u_time;
+uniform float u_fps;
+uniform vec4 u_offsets; // x, y, time, frame
+uniform float u_exposure;
+uniform float u_gamma;
+uniform float u_viewZoom;
+uniform vec2 u_viewCenter;
+${uniformDecls}
+
+out vec4 fragColor;
+${helpersBlock}
+float fb_tone(float v) {
+  float val = v * u_exposure;
+  if (${clampFlag} > 0.5) val = fb_clamp01(val);
+  if (abs(u_gamma - 1.0) > 1e-4) val = pow(max(val, 0.0), 1.0 / max(u_gamma, 0.05));
+  return fb_clamp01(val);
+}
+
+void main() {
+  vec2 fragPx = gl_FragCoord.xy - 0.5;
+  float v_u = u_res.x > 1.0 ? fragPx.x / (u_res.x - 1.0) : 0.0;
+  float v_v = u_res.y > 1.0 ? 1.0 - (fragPx.y / (u_res.y - 1.0)) : 0.0;
+  float fb_scaleX = u_res.x >= u_res.y ? u_res.x / max(u_res.y, 1.0) : 1.0;
+  float fb_scaleY = u_res.y > u_res.x ? u_res.y / max(u_res.x, 1.0) : 1.0;
+  float fb_zoom = max(u_viewZoom, 1e-4);
+  float v_x = ((2.0 * v_u - 1.0) * fb_scaleX) / fb_zoom + u_viewCenter.x + u_offsets.x;
+  float v_y = ((1.0 - 2.0 * v_v) * fb_scaleY) / fb_zoom + u_viewCenter.y + u_offsets.y;
+  float v_t = u_time + u_offsets.z;
+  float v_time = v_t;
+  float v_frame = floor(v_t * u_fps) + u_offsets.w;
+  float v_r = length(vec2(v_x, v_y));
+  float v_theta = atan(v_y, v_x);
+  float v_i = 0.0;
+  float v_sr = ${glslFloat(program.init.identity.sampleRate)};
+  float v_dur = ${glslFloat(program.init.identity.duration)};
+
+${bodyBlock}
+
+  vec4 raw = ${outColorExpr};
+  fragColor = vec4(
+    fb_tone(raw.r),
+    fb_tone(raw.g),
+    fb_tone(raw.b),
+    fb_clamp01(raw.a)
+  );
+}
+`;
+
+  return {
+    success: true,
+    fragmentShader,
+    paramNames,
+    usesFeedback: feedbackUsed,
+    usesAudioReactive: hasAudioUniforms,
+    usesPointer: hasPointerUniforms,
+    usesImageInput: imageInputUsed,
+  };
+}

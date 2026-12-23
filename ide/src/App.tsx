@@ -1,0 +1,1746 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  AlertCircle,
+  AlertTriangle,
+  ArrowLeftRight,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Diamond,
+  RotateCcw,
+  Search,
+  Shuffle,
+  X,
+} from 'lucide-react';
+import {
+  FbmslCompileResult,
+  FbmslDiagnostic,
+  FbmslMediaKind,
+  FbmslVariant,
+  LanguagePackRegistry,
+  PackLoadStatus,
+  buildNativeExportPayload,
+  compileWithPack,
+  convertWithPacks,
+  createDefaultLanguagePackRegistry,
+  detectVariantFromFilename,
+  formatFbmsl,
+  isFbmslProgramStatic,
+} from '@languages';
+import { PRESET_PROGRAMS, WorkspaceProgram } from './data/presets';
+import {
+  PersistedWorkspaceState,
+  WorkspaceFolder,
+  canMoveNode,
+  deleteFolderCascade,
+  displayNameFromFilename,
+  generateUniqueCopyFilename,
+  getAncestorFolderIds,
+  makeFileId,
+  makeFolderId,
+  migrateWorkspaceStorage,
+  normalizeFilenameForVariant,
+  validateNodeName,
+} from './workspace/tree';
+import { AudioMetrics, CurveMetrics, FieldMetrics } from './engine/mediaAnalysis';
+import { exportJobStore } from './engine/exportJobs';
+import { ExportFormatId } from './engine/mediaExport';
+import {
+  KeyframeStore,
+  cycleKeyframeEase,
+  evaluateKeyframeTrack,
+  toggleKeyframeAt,
+} from './engine/keyframes';
+import { buildShareUrl, decodeShareSnapshot } from './engine/shareLink';
+import {
+  DEFAULT_PREFERENCES,
+  PREFERENCES_STORAGE_KEY,
+  WorkspacePreferences,
+  applyWorkspaceTheme,
+  loadRuntimeCapabilities,
+  platform,
+  sanitizePreferences,
+} from './platform';
+import { CodeEditor, CodeEditorHandle } from './components/CodeEditor';
+import { CommandPalette } from './components/CommandPalette';
+import { ContinuumWordmark } from './components/ContinuumLogo';
+import { MediaViewport, MediaViewportHandle } from './components/MediaViewport';
+import { OutputProperties } from './components/OutputProperties';
+import { InspectorDrawer } from './components/InspectorDrawer';
+import { Sidebar } from './components/Sidebar';
+import { DocsView } from './components/DocsView';
+import { SettingsPopover } from './components/SettingsPopover';
+import { ExportOptionItem, FileExportMenu } from './components/FileExportMenu';
+import { ExportProgressTray } from './components/ExportProgressTray';
+
+const FILES_STORAGE_KEY = 'continuum-fbmsl-files-v2';
+const WORKSPACE_STORAGE_KEY = 'continuum-workspace-tree-v2';
+const LAYOUT_STORAGE_KEY = 'continuum-layout-v1';
+const SNAPSHOTS_STORAGE_KEY = 'continuum-param-snapshots-v1';
+const KEYFRAMES_STORAGE_KEY = 'continuum-keyframes-v1';
+
+const DEFAULT_SIDEBAR_WIDTH = 256;
+const DEFAULT_EDITOR_RATIO = 0.54;
+
+type LfoShape = 'off' | 'sine' | 'triangle' | 'saw';
+const LFO_CYCLE: LfoShape[] = ['off', 'sine', 'triangle', 'saw'];
+
+interface LayoutPrefs {
+  sidebarWidth: number;
+  editorRatio: number;
+}
+
+function loadLayoutPrefs(): LayoutPrefs {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(LAYOUT_STORAGE_KEY) : null;
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<LayoutPrefs>;
+      return {
+        sidebarWidth:
+          typeof parsed.sidebarWidth === 'number'
+            ? Math.max(180, Math.min(440, parsed.sidebarWidth))
+            : DEFAULT_SIDEBAR_WIDTH,
+        editorRatio:
+          typeof parsed.editorRatio === 'number'
+            ? Math.max(0.28, Math.min(0.76, parsed.editorRatio))
+            : DEFAULT_EDITOR_RATIO,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { sidebarWidth: DEFAULT_SIDEBAR_WIDTH, editorRatio: DEFAULT_EDITOR_RATIO };
+}
+
+type SnapshotStore = Record<string, Array<Record<string, number> | null>>;
+
+function loadSnapshotStore(): SnapshotStore {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(SNAPSHOTS_STORAGE_KEY) : null;
+    if (raw) return JSON.parse(raw) as SnapshotStore;
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+function loadKeyframeStore(): KeyframeStore {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(KEYFRAMES_STORAGE_KEY) : null;
+    if (raw) return JSON.parse(raw) as KeyframeStore;
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+function evalLfo(shape: LfoShape, phase: number): number {
+  const f = phase - Math.floor(phase);
+  if (shape === 'sine') return 0.5 + 0.5 * Math.sin(f * Math.PI * 2);
+  if (shape === 'triangle') return f < 0.5 ? f * 2 : 2 - f * 2;
+  if (shape === 'saw') return f;
+  return 0.5;
+}
+
+const NEW_FILE_TEMPLATES: Record<FbmslVariant, string> = {
+  msls: `// New FBMSL Standard (.msls) file
+program NewProgram "New Program"
+
+init {
+  identity {
+    colorspace: RGB;
+    fps: 60;
+    resolution: 256x256;
+    duration: 4.0;
+  }
+
+  define {
+    param freq = 6.0 in [1.0, 20.0] step 0.25;
+  }
+}
+
+process {
+  execute {
+    let w = sin(hypot(x, y) * freq - t * 1.8) * 0.5 + 0.5;
+    R(x, y, t) = w * 0.85;
+    G(x, y, t) = 0.2 + 0.65 * w;
+    B(x, y, t) = 0.35 + 0.55 * (1.0 - w);
+  }
+}
+
+render {
+  mode: visual;
+  format: png;
+  clamp: true;
+}`,
+  mslc: `@init
+// New FBMSL Compact (.mslc) file — strict order: @init -> @process -> @render
+#NewProgram "New Program"
+cs=HSV fps=60 res=256x256 dur=4.0
+@freq=6.0[1.0..20.0:0.25]
+
+@process
+w=sin(hypot(x,y)*freq-t*1.8)*0.5+0.5
+H(x,y,t)=fract(0.55+w*0.2+t*0.03)
+S(x,y,t)=0.68
+V(x,y,t)={x,y,t; w; +0.1}
+
+@render
+out=visual fmt=png clamp=on`,
+};
+
+function loadInitialWorkspace(): PersistedWorkspaceState {
+  try {
+    const rawV2 = typeof localStorage !== 'undefined' ? localStorage.getItem(WORKSPACE_STORAGE_KEY) : null;
+    const rawV1 = typeof localStorage !== 'undefined' ? localStorage.getItem(FILES_STORAGE_KEY) : null;
+    return migrateWorkspaceStorage(rawV2, rawV1);
+  } catch {
+    return { version: 2, folders: [], files: [], expandedFolderIds: [] };
+  }
+}
+
+function loadPreferences(): WorkspacePreferences {
+  const saved = platform.preferences.read<Partial<WorkspacePreferences> | null>(
+    PREFERENCES_STORAGE_KEY,
+    null
+  );
+  return sanitizePreferences(saved);
+}
+
+export default function App() {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const viewportRef = useRef<MediaViewportHandle>(null);
+
+  const [prefs, setPrefs] = useState<WorkspacePreferences>(() => loadPreferences());
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [initialWorkspace] = useState<PersistedWorkspaceState>(() => loadInitialWorkspace());
+  const [folders, setFolders] = useState<WorkspaceFolder[]>(initialWorkspace.folders);
+  const [customPrograms, setCustomPrograms] = useState<WorkspaceProgram[]>(initialWorkspace.files);
+  const [expandedFolderIds, setExpandedFolderIds] = useState<string[]>(
+    initialWorkspace.expandedFolderIds
+  );
+  const [packRegistry, setPackRegistry] = useState<LanguagePackRegistry>(() =>
+    createDefaultLanguagePackRegistry()
+  );
+  const [packStatus, setPackStatus] = useState<Record<FbmslVariant, PackLoadStatus>>({
+    msls: 'loading',
+    mslc: 'loading',
+  });
+  const [samplesAvailable, setSamplesAvailable] = useState<boolean>(true);
+  const [packVersion, setPackVersion] = useState<number>(0);
+
+  const [activeId, setActiveId] = useState<string>(PRESET_PROGRAMS[0].id);
+  const [openTabIds, setOpenTabIds] = useState<string[]>([PRESET_PROGRAMS[0].id]);
+  const [isAnimating, setIsAnimating] = useState<boolean>(true);
+  const [paramsOpen, setParamsOpen] = useState<boolean>(false); // Collapsed by default
+  const [paramValues, setParamValues] = useState<Record<string, number>>({});
+  const [convertNotice, setConvertNotice] = useState<FbmslDiagnostic[]>([]);
+  const [fieldMetrics, setFieldMetrics] = useState<FieldMetrics | null>(null);
+  const [audioMetrics, setAudioMetrics] = useState<AudioMetrics | null>(null);
+  const [curveMetrics, setCurveMetrics] = useState<CurveMetrics | null>(null);
+  const [renderBackend, setRenderBackend] = useState<string>('WebGL2 GPU');
+  const [exportOptions, setExportOptions] = useState<ExportOptionItem[]>([]);
+  const [analysisActive, setAnalysisActive] = useState<boolean>(false);
+  const [glslSource, setGlslSource] = useState<string | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
+  const [layout, setLayout] = useState<LayoutPrefs>(() => loadLayoutPrefs());
+  const [snapshotsByProgram, setSnapshotsByProgram] = useState<SnapshotStore>(() =>
+    loadSnapshotStore()
+  );
+  const [keyframesByProgram, setKeyframesByProgram] = useState<KeyframeStore>(() =>
+    loadKeyframeStore()
+  );
+  const [playheadNorm, setPlayheadNorm] = useState<number>(0);
+  const [paramLfos, setParamLfos] = useState<Record<string, LfoShape>>({});
+  const splitContainerRef = useRef<HTMLDivElement>(null);
+  const pendingShareParamsRef = useRef<Record<string, number> | null>(null);
+  const lfoStartRef = useRef<number>(0);
+  const playheadNormRef = useRef<number>(0);
+
+  // Persist layout split sizes
+  useEffect(() => {
+    try {
+      localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(layout));
+    } catch {
+      // ignore
+    }
+  }, [layout]);
+
+  // Persist parameter snapshots
+  useEffect(() => {
+    try {
+      localStorage.setItem(SNAPSHOTS_STORAGE_KEY, JSON.stringify(snapshotsByProgram));
+    } catch {
+      // ignore
+    }
+  }, [snapshotsByProgram]);
+
+  // Persist keyframe automation tracks
+  useEffect(() => {
+    try {
+      localStorage.setItem(KEYFRAMES_STORAGE_KEY, JSON.stringify(keyframesByProgram));
+    } catch {
+      // ignore
+    }
+  }, [keyframesByProgram]);
+
+  // Keep open file tabs synced with active document
+  useEffect(() => {
+    setOpenTabIds((prev) => (prev.includes(activeId) ? prev : [...prev, activeId]));
+  }, [activeId]);
+
+  // Global Ctrl/Cmd+K shortcut for Command Palette
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Boot shared URL snapshot (`#s=...`) once on mount
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const decoded = decodeShareSnapshot(window.location.hash);
+    if (!decoded) return;
+    const trimmed = decoded.code.trimStart();
+    const isMslc = trimmed.startsWith('@init') || /^@\w+\s*\n/.test(trimmed) || decoded.code.includes('\n@process');
+    const variant: FbmslVariant = isMslc ? 'mslc' : 'msls';
+    const baseSlug = decoded.name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'shared';
+    const filename = `${baseSlug}.${variant}`;
+    let domain: FbmslMediaKind = 'visual';
+    const pack = packRegistry.get(variant);
+    if (pack) {
+      const parsed = pack.parse(decoded.code);
+      domain = parsed.program?.render.mode ?? 'visual';
+    }
+    const id = makeFileId();
+    const sharedProgram: WorkspaceProgram = {
+      id,
+      name: `${decoded.name} (Shared)`,
+      filename,
+      variant,
+      domain,
+      parentId: null,
+      code: decoded.code,
+      updatedAt: Date.now(),
+    };
+    pendingShareParamsRef.current = decoded.params;
+    setCustomPrograms((prev) => [...prev, sharedProgram]);
+    setActiveId(id);
+    try {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    } catch {
+      // ignore
+    }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Dynamically probe and load installed language packs and optional samples
+  useEffect(() => {
+    let cancelled = false;
+    void loadRuntimeCapabilities().then((boot) => {
+      if (cancelled) return;
+      setPackRegistry(boot.registry);
+      setPackStatus(boot.packStatus);
+      setSamplesAvailable(boot.capabilities.samplesAvailable);
+      setPackVersion((v) => v + 1);
+      // If active preset belongs to a missing pack, switch to first available preset
+      setActiveId((curId) => {
+        const cur = PRESET_PROGRAMS.find((p) => p.id === curId);
+        if (cur && boot.packStatus[cur.variant] === 'missing') {
+          const fallback = PRESET_PROGRAMS.find((p) => boot.packStatus[p.variant] === 'installed');
+          return fallback ? fallback.id : curId;
+        }
+        return curId;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Apply theme preset, accent color, and typography scales immediately
+  useEffect(() => {
+    applyWorkspaceTheme(prefs);
+    platform.preferences.write(PREFERENCES_STORAGE_KEY, prefs);
+  }, [prefs]);
+
+  const updatePrefs = (patch: Partial<WorkspacePreferences>) => {
+    setPrefs((prev) => ({ ...prev, ...patch }));
+  };
+
+  const resetPrefs = () => {
+    setPrefs({ ...DEFAULT_PREFERENCES });
+  };
+
+  const allPrograms = useMemo(
+    () => [...PRESET_PROGRAMS, ...customPrograms],
+    [customPrograms]
+  );
+
+  const activeProgram = useMemo(
+    () => allPrograms.find((p) => p.id === activeId) ?? PRESET_PROGRAMS[0],
+    [allPrograms, activeId]
+  );
+
+  const [code, setCode] = useState<string>(activeProgram.code);
+  const [debouncedCode, setDebouncedCode] = useState<string>(activeProgram.code);
+  const activeVariantRef = useRef<FbmslVariant>(activeProgram.variant);
+  const editorRef = useRef<CodeEditorHandle>(null);
+
+  // Switch active document immediately without debounce lag
+  useEffect(() => {
+    activeVariantRef.current = activeProgram.variant;
+    setCode(activeProgram.code);
+    setDebouncedCode(activeProgram.code);
+    if (pendingShareParamsRef.current) {
+      setParamValues(pendingShareParamsRef.current);
+      pendingShareParamsRef.current = null;
+    } else {
+      setParamValues({});
+    }
+    setParamLfos({});
+    setConvertNotice([]);
+  }, [activeProgram.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Debounce live compilation during typing so expensive programs never stall keystrokes
+  useEffect(() => {
+    if (code === debouncedCode) return;
+    const timer = setTimeout(() => {
+      setDebouncedCode(code);
+    }, 140);
+    return () => clearTimeout(timer);
+  }, [code, debouncedCode]);
+
+  useEffect(() => {
+    const payload: PersistedWorkspaceState = {
+      version: 2,
+      folders,
+      files: customPrograms,
+      expandedFolderIds,
+    };
+    platform.preferences.write(WORKSPACE_STORAGE_KEY, payload);
+  }, [folders, customPrograms, expandedFolderIds]);
+
+  const activePackStatus = packStatus[activeProgram.variant];
+  const activePack = packRegistry.get(activeProgram.variant);
+
+  const compiled = useMemo<FbmslCompileResult>(() => {
+    if (activePack) {
+      return compileWithPack(debouncedCode, activePack);
+    }
+    if (activePackStatus === 'loading') {
+      return {
+        variant: activeProgram.variant,
+        success: false,
+        parseResult: {
+          variant: activeProgram.variant,
+          program: null,
+          diagnostics: [],
+          rawSource: debouncedCode,
+        },
+        executor: null,
+        optimization: null,
+        diagnostics: [],
+        compileMs: 0,
+      };
+    }
+    const unavailable = packRegistry.createUnavailableParseResult(
+      activeProgram.variant,
+      debouncedCode
+    );
+    return {
+      variant: activeProgram.variant,
+      success: false,
+      parseResult: unavailable,
+      executor: null,
+      optimization: null,
+      diagnostics: unavailable.diagnostics,
+      compileMs: 0,
+    };
+  }, [debouncedCode, activeProgram.variant, activePack, activePackStatus, packRegistry, packVersion]);
+
+  const fbmslProgram = compiled.parseResult.program;
+  const isStaticProgram = useMemo(
+    () => isFbmslProgramStatic(fbmslProgram),
+    [fbmslProgram]
+  );
+  const effectiveMediaKind: FbmslMediaKind =
+    fbmslProgram?.render.mode ?? activeProgram.domain;
+  const viewportDomain: 'field' | 'audio' | 'curve' | 'av' =
+    effectiveMediaKind === 'av'
+      ? 'av'
+      : effectiveMediaKind === 'audio'
+      ? 'audio'
+      : effectiveMediaKind === 'curve'
+      ? 'curve'
+      : 'field';
+
+  const currentParams = useMemo(() => {
+    const out: Record<string, number> = {};
+    if (fbmslProgram) {
+      for (const p of fbmslProgram.init.params) {
+        out[p.name] =
+          paramValues[p.name] !== undefined ? paramValues[p.name] : p.defaultValue;
+      }
+    }
+    return out;
+  }, [fbmslProgram, paramValues]);
+
+  // Smooth LFO modulation driver while playing
+  const hasActiveLfo = useMemo(
+    () => Object.values(paramLfos).some((shape) => shape !== 'off'),
+    [paramLfos]
+  );
+
+  useEffect(() => {
+    if (!hasActiveLfo || !isAnimating || prefs.viewMode !== 'studio' || !fbmslProgram) return;
+    lfoStartRef.current = performance.now();
+    let rafId = 0;
+    const paramsDef = fbmslProgram.init.params;
+    const tick = (now: number) => {
+      const elapsedSec = (now - lfoStartRef.current) * 0.001;
+      setParamValues((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (let idx = 0; idx < paramsDef.length; idx++) {
+          const p = paramsDef[idx];
+          const shape = paramLfos[p.name];
+          if (!shape || shape === 'off') continue;
+          const rateHz = 0.28 + (idx % 3) * 0.14;
+          const norm = evalLfo(shape, elapsedSec * rateHz + idx * 0.17);
+          const raw = p.min + norm * (p.max - p.min);
+          const step = p.step > 0 ? p.step : 0.001;
+          const quantized = Math.round((raw - p.min) / step) * step + p.min;
+          const clamped = Math.max(p.min, Math.min(p.max, quantized));
+          if (Math.abs((prev[p.name] ?? p.defaultValue) - clamped) > 1e-6) {
+            next[p.name] = Number(clamped.toFixed(4));
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [hasActiveLfo, isAnimating, prefs.viewMode, fbmslProgram, paramLfos]);
+
+  const handleCodeChange = (next: string) => {
+    setCode(next);
+    setConvertNotice([]);
+    if (!activeProgram.isPreset) {
+      setCustomPrograms((prev) =>
+        prev.map((p) =>
+          p.id === activeProgram.id ? { ...p, code: next, updatedAt: Date.now() } : p
+        )
+      );
+    }
+  };
+
+  const handleFormatCode = () => {
+    const formatted = formatFbmsl(code, activeProgram.variant, prefs.editorTabSize);
+    if (formatted !== code) {
+      handleCodeChange(formatted);
+    }
+  };
+
+  const handleCloseTab = (id: string) => {
+    setOpenTabIds((prev) => {
+      if (prev.length <= 1) return prev;
+      const idx = prev.indexOf(id);
+      if (idx === -1) return prev;
+      const next = prev.filter((tid) => tid !== id);
+      if (activeId === id) {
+        const fallback = next[Math.min(idx, next.length - 1)] ?? PRESET_PROGRAMS[0].id;
+        setActiveId(fallback);
+      }
+      return next;
+    });
+  };
+
+  const activeKeyframes = keyframesByProgram[activeProgram.id] ?? {};
+  const activeKeyframesRef = useRef(activeKeyframes);
+  activeKeyframesRef.current = activeKeyframes;
+  const paramsOpenRef = useRef(paramsOpen);
+  paramsOpenRef.current = paramsOpen;
+  const fbmslParamsRef = useRef(fbmslProgram?.init.params ?? []);
+  fbmslParamsRef.current = fbmslProgram?.init.params ?? [];
+
+  const handlePlayheadNormChange = useCallback((normT: number) => {
+    playheadNormRef.current = normT;
+    if (paramsOpenRef.current) {
+      setPlayheadNorm((prev) => (Math.abs(prev - normT) > 0.004 ? normT : prev));
+    }
+    const tracks = activeKeyframesRef.current;
+    const paramDefs = fbmslParamsRef.current;
+    if (!paramDefs.length) return;
+    let anyTrack = false;
+    for (const p of paramDefs) {
+      if (tracks[p.name]?.length) {
+        anyTrack = true;
+        break;
+      }
+    }
+    if (!anyTrack) return;
+    setParamValues((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const p of paramDefs) {
+        const track = tracks[p.name];
+        if (!track || track.length === 0) continue;
+        const val = evaluateKeyframeTrack(track, normT);
+        if (val === null) continue;
+        const clamped = Math.max(p.min, Math.min(p.max, val));
+        if (Math.abs((prev[p.name] ?? p.defaultValue) - clamped) > 1e-4) {
+          next[p.name] = Number(clamped.toFixed(4));
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const handleToggleKeyframe = (paramName: string, currentVal: number) => {
+    const normT = playheadNormRef.current;
+    setKeyframesByProgram((prev) => {
+      const progTracks = { ...(prev[activeProgram.id] ?? {}) };
+      const updated = toggleKeyframeAt(progTracks[paramName], normT, currentVal);
+      if (updated.length === 0) delete progTracks[paramName];
+      else progTracks[paramName] = updated;
+      return { ...prev, [activeProgram.id]: progTracks };
+    });
+    setPlayheadNorm(normT);
+  };
+
+  const handleCycleKeyframeEaseAt = (paramName: string, kfT: number, remove: boolean) => {
+    setKeyframesByProgram((prev) => {
+      const progTracks = { ...(prev[activeProgram.id] ?? {}) };
+      const list = progTracks[paramName];
+      if (!list) return prev;
+      if (remove) {
+        const filtered = list.filter((k) => Math.abs(k.t - kfT) > 0.005);
+        if (filtered.length === 0) delete progTracks[paramName];
+        else progTracks[paramName] = filtered;
+      } else {
+        const updated = cycleKeyframeEase(list, kfT, 0.005);
+        if (!updated) return prev;
+        progTracks[paramName] = updated;
+      }
+      return { ...prev, [activeProgram.id]: progTracks };
+    });
+  };
+
+  const ensureExpanded = (folderId: string) => {
+    const toOpen = getAncestorFolderIds(folderId, folders);
+    setExpandedFolderIds((prev) => {
+      const next = new Set(prev);
+      let changed = false;
+      for (const id of toOpen) {
+        if (!next.has(id)) {
+          next.add(id);
+          changed = true;
+        }
+      }
+      return changed ? Array.from(next) : prev;
+    });
+  };
+
+  const handleToggleFolder = (folderId: string) => {
+    setExpandedFolderIds((prev) =>
+      prev.includes(folderId) ? prev.filter((id) => id !== folderId) : [...prev, folderId]
+    );
+  };
+
+  const handleCreateFileInFolder = (
+    rawName: string,
+    parentId: string | null
+  ): { ok: boolean; error?: string } => {
+    const preferredVariant: FbmslVariant =
+      packStatus[activeProgram.variant] === 'installed'
+        ? activeProgram.variant
+        : packStatus.msls === 'installed'
+        ? 'msls'
+        : packStatus.mslc === 'installed'
+        ? 'mslc'
+        : activeProgram.variant;
+    const { filename, variant } = normalizeFilenameForVariant(rawName, preferredVariant);
+    const v = validateNodeName(filename, 'file', parentId, folders, customPrograms);
+    if (!v.valid) return { ok: false, error: v.error };
+    if (packStatus[variant] === 'missing' || packStatus[variant] === 'error') {
+      return {
+        ok: false,
+        error: `${variant.toUpperCase()} language pack is not installed.`,
+      };
+    }
+
+    const id = makeFileId();
+    const next: WorkspaceProgram = {
+      id,
+      name: displayNameFromFilename(filename),
+      filename,
+      variant,
+      domain: 'visual',
+      parentId,
+      code: NEW_FILE_TEMPLATES[variant],
+      updatedAt: Date.now(),
+    };
+    setCustomPrograms((prev) => [...prev, next]);
+    if (parentId) ensureExpanded(parentId);
+    setActiveId(id);
+    updatePrefs({ viewMode: 'studio' });
+    return { ok: true };
+  };
+
+  const handleCreateFolder = (
+    rawName: string,
+    parentId: string | null
+  ): { ok: boolean; error?: string } => {
+    const name = rawName.trim();
+    const v = validateNodeName(name, 'folder', parentId, folders, customPrograms);
+    if (!v.valid) return { ok: false, error: v.error };
+    const folder: WorkspaceFolder = {
+      id: makeFolderId(),
+      name,
+      parentId,
+      createdAt: Date.now(),
+    };
+    setFolders((prev) => [...prev, folder]);
+    setExpandedFolderIds((prev) => (prev.includes(folder.id) ? prev : [...prev, folder.id]));
+    if (parentId) ensureExpanded(parentId);
+    return { ok: true };
+  };
+
+  const handleRenameFolder = (
+    id: string,
+    rawName: string
+  ): { ok: boolean; error?: string } => {
+    const target = folders.find((f) => f.id === id);
+    if (!target) return { ok: false, error: 'Folder not found.' };
+    const name = rawName.trim();
+    const v = validateNodeName(name, 'folder', target.parentId, folders, customPrograms, id);
+    if (!v.valid) return { ok: false, error: v.error };
+    setFolders((prev) => prev.map((f) => (f.id === id ? { ...f, name } : f)));
+    return { ok: true };
+  };
+
+  const handleRenameFile = (
+    id: string,
+    rawName: string
+  ): { ok: boolean; error?: string } => {
+    const target = customPrograms.find((p) => p.id === id);
+    if (!target) return { ok: false, error: 'File not found.' };
+    const { filename, variant } = normalizeFilenameForVariant(rawName, target.variant);
+    const v = validateNodeName(
+      filename,
+      'file',
+      target.parentId ?? null,
+      folders,
+      customPrograms,
+      id
+    );
+    if (!v.valid) return { ok: false, error: v.error };
+    setCustomPrograms((prev) =>
+      prev.map((p) =>
+        p.id === id
+          ? {
+              ...p,
+              filename,
+              variant,
+              name: displayNameFromFilename(filename),
+              updatedAt: Date.now(),
+            }
+          : p
+      )
+    );
+    return { ok: true };
+  };
+
+  const handleMoveNode = (
+    kind: 'file' | 'folder',
+    id: string,
+    targetParentId: string | null
+  ): { ok: boolean; error?: string } => {
+    const check = canMoveNode(kind, id, targetParentId, folders, customPrograms);
+    if (!check.ok) return { ok: false, error: check.reason };
+    if (kind === 'folder') {
+      setFolders((prev) =>
+        prev.map((f) => (f.id === id ? { ...f, parentId: targetParentId } : f))
+      );
+    } else {
+      setCustomPrograms((prev) =>
+        prev.map((p) => (p.id === id ? { ...p, parentId: targetParentId } : p))
+      );
+    }
+    if (targetParentId) ensureExpanded(targetParentId);
+    return { ok: true };
+  };
+
+  const handleDuplicateFile = (id: string, targetParentId?: string | null) => {
+    const source = allPrograms.find((p) => p.id === id);
+    if (!source) return;
+    const parentId =
+      targetParentId !== undefined
+        ? targetParentId
+        : source.isPreset
+        ? null
+        : source.parentId ?? null;
+    const filename = generateUniqueCopyFilename(source.filename, parentId, customPrograms);
+    const next: WorkspaceProgram = {
+      id: makeFileId(),
+      name: displayNameFromFilename(filename),
+      filename,
+      variant: source.variant,
+      domain: source.domain,
+      code: source.code,
+      parentId,
+      isPreset: false,
+      updatedAt: Date.now(),
+    };
+    setCustomPrograms((prev) => [...prev, next]);
+    if (parentId) ensureExpanded(parentId);
+    setActiveId(next.id);
+    updatePrefs({ viewMode: 'studio' });
+  };
+
+  const handleCreateFile = (variant: FbmslVariant) => {
+    if (packStatus[variant] === 'missing' || packStatus[variant] === 'error') return;
+    let idx = customPrograms.filter((p) => p.variant === variant).length + 1;
+    let filename = `program-${idx}.${variant}`;
+    while (!validateNodeName(filename, 'file', null, folders, customPrograms).valid) {
+      idx++;
+      filename = `program-${idx}.${variant}`;
+    }
+    handleCreateFileInFolder(filename, null);
+  };
+
+  const handleDeleteFile = (id: string) => {
+    setCustomPrograms((prev) => prev.filter((p) => p.id !== id));
+    setOpenTabIds((prev) => {
+      const next = prev.filter((tid) => tid !== id);
+      return next.length > 0 ? next : [PRESET_PROGRAMS[0].id];
+    });
+    if (activeId === id) {
+      setActiveId(PRESET_PROGRAMS[0].id);
+    }
+  };
+
+  const handleDeleteFolder = (id: string) => {
+    const res = deleteFolderCascade(id, folders, customPrograms);
+    setFolders(res.folders);
+    setCustomPrograms(res.files);
+    setExpandedFolderIds((prev) => prev.filter((fid) => !res.removedFolderIds.has(fid)));
+    setOpenTabIds((prev) => {
+      const next = prev.filter((tid) => !res.removedFileIds.has(tid));
+      return next.length > 0 ? next : [PRESET_PROGRAMS[0].id];
+    });
+    if (res.removedFileIds.has(activeId)) {
+      setActiveId(PRESET_PROGRAMS[0].id);
+    }
+  };
+
+  const handleOpenDiskClick = () => {
+    fileInputRef.current?.click();
+  };
+
+  const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const rawSource = await file.text();
+    const extVariant = detectVariantFromFilename(file.name);
+    const notices: FbmslDiagnostic[] = [];
+    let variant: FbmslVariant = extVariant ?? 'msls';
+    let mediaKind: FbmslMediaKind = 'visual';
+
+    if (!extVariant) {
+      notices.push({
+        severity: 'error',
+        code: 'FBMSL_INVALID_EXTENSION',
+        message: `Unsupported file extension for '${file.name}'. Expected '.msls' or '.mslc'.`,
+        line: 1,
+        column: 1,
+        variant: 'fbmsl',
+        stage: 'io',
+      });
+    } else {
+      const pack = packRegistry.get(extVariant);
+      if (pack) {
+        const parsed = pack.parse(rawSource);
+        mediaKind = parsed.program?.render.mode ?? 'visual';
+      } else {
+        notices.push(...packRegistry.createUnavailableParseResult(extVariant, rawSource).diagnostics);
+      }
+    }
+
+    const id = makeFileId();
+    const next: WorkspaceProgram = {
+      id,
+      name: displayNameFromFilename(file.name),
+      filename: file.name,
+      variant,
+      domain: mediaKind,
+      parentId: null,
+      code: rawSource,
+      updatedAt: Date.now(),
+    };
+    setCustomPrograms((prev) => [...prev, next]);
+    setActiveId(id);
+    updatePrefs({ viewMode: 'studio' });
+    setConvertNotice(notices);
+  };
+
+  const handleSaveNativeFile = async () => {
+    const payload = buildNativeExportPayload(activeProgram.filename, activeProgram.variant, code);
+    const job = exportJobStore.startJob({
+      filename: payload.filename,
+      format: activeProgram.variant,
+      cancellable: false,
+    });
+    try {
+      job.update({ status: 'saving', progress: 65 });
+      const res = await platform.files.saveFile(payload);
+      job.complete(res.filename, res.byteSize);
+    } catch (err) {
+      job.fail(err);
+    }
+  };
+
+  const handleExportMedia = (format: ExportFormatId) => {
+    void viewportRef.current?.exportFormat(format);
+  };
+
+  const handleExplicitConvert = () => {
+    const target: FbmslVariant = activeProgram.variant === 'msls' ? 'mslc' : 'msls';
+    const fromPack = packRegistry.get(activeProgram.variant);
+    const toPack = packRegistry.get(target);
+    if (!fromPack || !toPack) {
+      const missingId = !toPack ? target : activeProgram.variant;
+      setConvertNotice(packRegistry.createUnavailableParseResult(missingId, code).diagnostics);
+      return;
+    }
+
+    const result = convertWithPacks(code, fromPack, toPack);
+    const warnings = result.diagnostics.filter((d) => d.stage === 'convert');
+    if (!result.success || !result.output) {
+      setConvertNotice(result.diagnostics);
+      return;
+    }
+
+    const base = activeProgram.filename.replace(/\.(msls|mslc)$/i, '');
+    const id = makeFileId();
+    const targetParent = activeProgram.isPreset ? null : activeProgram.parentId ?? null;
+    const filename = `${base}.${target}`;
+    const finalName = validateNodeName(filename, 'file', targetParent, folders, customPrograms).valid
+      ? filename
+      : generateUniqueCopyFilename(filename, targetParent, customPrograms);
+    const next: WorkspaceProgram = {
+      id,
+      name: `${activeProgram.name} (${target.toUpperCase()})`,
+      filename: finalName,
+      variant: target,
+      domain: effectiveMediaKind,
+      parentId: targetParent,
+      code: result.output,
+      updatedAt: Date.now(),
+    };
+    setCustomPrograms((prev) => [...prev, next]);
+    setActiveId(id);
+    setConvertNotice(warnings);
+  };
+
+  const handleInsertSnippet = (snippet: string) => {
+    const sep = code.endsWith('\n') || code.length === 0 ? '' : '\n';
+    handleCodeChange(`${code}${sep}${snippet}`);
+  };
+
+  const handleCopyShareLink = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    const url = buildShareUrl(window.location.href, {
+      name: fbmslProgram?.name ?? activeProgram.name,
+      code,
+      params: currentParams,
+    });
+    const fallbackCopy = () => {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = url;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        // ignore
+      }
+    };
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(url).catch(fallbackCopy);
+    } else {
+      fallbackCopy();
+    }
+  }, [fbmslProgram?.name, activeProgram.name, code, currentParams]);
+
+  const handleRandomizeParams = () => {
+    if (!fbmslProgram) return;
+    const next: Record<string, number> = {};
+    for (const p of fbmslProgram.init.params) {
+      const step = p.step > 0 ? p.step : 0.01;
+      const steps = Math.max(1, Math.floor((p.max - p.min) / step));
+      const picked = p.min + Math.floor(Math.random() * (steps + 1)) * step;
+      next[p.name] = Number(Math.max(p.min, Math.min(p.max, picked)).toFixed(4));
+    }
+    setParamValues(next);
+  };
+
+  const handleSnapshotClick = (slotIdx: number, saveMode: boolean) => {
+    const list = snapshotsByProgram[activeProgram.id] ?? [null, null, null, null];
+    const existing = list[slotIdx] ?? null;
+    if (saveMode || !existing) {
+      const updated = [...list];
+      while (updated.length < 4) updated.push(null);
+      updated[slotIdx] = { ...currentParams };
+      setSnapshotsByProgram((prev) => ({ ...prev, [activeProgram.id]: updated }));
+    } else {
+      setParamValues({ ...existing });
+    }
+  };
+
+  const handleCycleLfo = (paramName: string) => {
+    setParamLfos((prev) => {
+      const cur = prev[paramName] ?? 'off';
+      const nextShape = LFO_CYCLE[(LFO_CYCLE.indexOf(cur) + 1) % LFO_CYCLE.length];
+      return { ...prev, [paramName]: nextShape };
+    });
+  };
+
+  // Drag handlers for resizable split panes
+  const startSidebarDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = layout.sidebarWidth;
+    const onMove = (ev: PointerEvent) => {
+      const nextW = Math.max(180, Math.min(440, startW + (ev.clientX - startX)));
+      setLayout((prev) => ({ ...prev, sidebarWidth: nextW }));
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      document.body.style.cursor = '';
+    };
+    document.body.style.cursor = 'col-resize';
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const startSplitDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const container = splitContainerRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    const onMove = (ev: PointerEvent) => {
+      const ratio = (ev.clientX - rect.left) / Math.max(1, rect.width);
+      setLayout((prev) => ({ ...prev, editorRatio: Math.max(0.28, Math.min(0.76, ratio)) }));
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      document.body.style.cursor = '';
+    };
+    document.body.style.cursor = 'col-resize';
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const sourceRenderConfig = useMemo(() => {
+    const id = fbmslProgram?.init.identity;
+    return {
+      width: id?.width ?? 256,
+      height: id?.height ?? 256,
+      fps: id?.fps ?? 60,
+      duration: id?.duration ?? 2.4,
+      frameCount: id?.frameCount ?? null,
+      lengthMode: id?.lengthMode ?? 'default',
+      sampleRate: id?.sampleRate ?? 44100,
+      frameOffset: id?.frameOffset ?? 0,
+      timeOffset: id?.timeOffset ?? 0,
+      xOffset: id?.xOffset ?? 0,
+      yOffset: id?.yOffset ?? 0,
+    };
+  }, [fbmslProgram]);
+
+  const allDiagnostics = useMemo(
+    () => [...compiled.diagnostics, ...convertNotice],
+    [compiled.diagnostics, convertNotice]
+  );
+
+  const errorCount = allDiagnostics.filter((d) => d.severity === 'error').length;
+  const paramCount = fbmslProgram?.init.params.length ?? 0;
+
+  return (
+    <div
+      className="h-screen w-screen flex flex-col overflow-hidden"
+      style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--text-primary)' }}
+    >
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".msls,.mslc"
+        className="hidden"
+        onChange={handleFileSelected}
+      />
+
+      {/* Streamlined 3-Zone App Header */}
+      <header
+        className="h-12 shrink-0 flex items-center justify-between gap-4 px-4 border-b"
+        style={{
+          backgroundColor: 'var(--bg-header)',
+          borderColor: 'var(--border-subtle)',
+        }}
+      >
+        {/* Zone 1: Brand Wordmark */}
+        <div className="flex items-center shrink-0">
+          <ContinuumWordmark size={32} />
+        </div>
+
+        {/* Zone 2: Active Document Context */}
+        <div
+          className="hidden sm:flex items-center gap-2 text-xs min-w-0 truncate"
+          style={{ color: 'var(--text-secondary)' }}
+        >
+          {prefs.viewMode === 'reference' ? (
+            <span className="font-medium">Language Reference</span>
+          ) : (
+            <>
+              <span className="font-mono-code truncate" style={{ color: 'var(--text-primary)' }}>
+                {activeProgram.filename}
+              </span>
+              <span style={{ color: 'var(--text-muted)' }}>·</span>
+              <span style={{ color: 'var(--text-muted)' }}>
+                {activeProgram.variant === 'msls' ? 'MSLS' : 'MSLC'}
+              </span>
+            </>
+          )}
+        </div>
+
+        {/* Zone 3: Command Palette Launcher + Unified File & Export Menu + Settings Cog */}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setPaletteOpen(true)}
+            aria-label="Open Command Palette"
+            title="Command Palette (Ctrl/Cmd+K)"
+            className="flex items-center justify-center w-8 h-8 rounded-md border transition-colors cursor-pointer shrink-0"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <Search className="w-3.5 h-3.5" />
+          </button>
+          <FileExportMenu
+            activeVariant={activeProgram.variant}
+            canExport={Boolean(compiled.executor)}
+            packStatus={packStatus}
+            exportOptions={exportOptions}
+            onOpenFile={handleOpenDiskClick}
+            onSaveNative={() => void handleSaveNativeFile()}
+            onCreateFile={handleCreateFile}
+            onExportFormat={handleExportMedia}
+            onCopyShareLink={handleCopyShareLink}
+          />
+          <SettingsPopover
+            open={settingsOpen}
+            onToggle={() => setSettingsOpen((o) => !o)}
+            onClose={() => setSettingsOpen(false)}
+            prefs={prefs}
+            onUpdate={updatePrefs}
+            onReset={resetPrefs}
+          />
+        </div>
+      </header>
+
+      {/* Main Content Shell */}
+      <div className="relative flex-1 flex min-h-0 overflow-hidden">
+        {prefs.sidebarOpen && prefs.viewMode !== 'reference' && (
+          <>
+            <Sidebar
+              width={layout.sidebarWidth}
+              programs={allPrograms}
+              folders={folders}
+              expandedFolderIds={expandedFolderIds}
+              activeId={activeProgram.id}
+              activeVariant={activeProgram.variant}
+              packStatus={packStatus}
+              onSelect={(id) => setActiveId(id)}
+              onToggleFolder={handleToggleFolder}
+              onExpandFolder={ensureExpanded}
+              onCollapseAllFolders={() => setExpandedFolderIds([])}
+              onCreateFile={handleCreateFileInFolder}
+              onCreateFolder={handleCreateFolder}
+              onRenameFile={handleRenameFile}
+              onRenameFolder={handleRenameFolder}
+              onMoveNode={handleMoveNode}
+              onDuplicateFile={handleDuplicateFile}
+              onDeleteFile={handleDeleteFile}
+              onDeleteFolder={handleDeleteFolder}
+              onInsertSnippet={handleInsertSnippet}
+            />
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize Explorer sidebar"
+              title="Drag to resize · Double-click to reset"
+              onPointerDown={startSidebarDrag}
+              onDoubleClick={() => setLayout((prev) => ({ ...prev, sidebarWidth: DEFAULT_SIDEBAR_WIDTH }))}
+              className="group relative hidden md:flex items-center w-2.5 -ml-1 -mr-1.5 cursor-col-resize shrink-0 z-20"
+            >
+              <div className="w-[2px] h-full mx-auto transition-colors duration-150 bg-transparent group-hover:bg-[var(--accent-primary)]/50" />
+              <button
+                type="button"
+                aria-label="Hide Explorer sidebar"
+                title="Hide Explorer sidebar"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  updatePrefs({ sidebarOpen: false });
+                }}
+                className="absolute left-1/2 -translate-x-1/2 top-1/2 -translate-y-1/2 flex items-center justify-center w-4 h-12 rounded-r-md rounded-l-sm border shadow-md opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto transition-all duration-150 cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-panel)',
+                  borderColor: 'var(--border-strong)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <ChevronLeft className="w-3 h-3" />
+              </button>
+            </div>
+          </>
+        )}
+
+        {!prefs.sidebarOpen && prefs.viewMode !== 'reference' && (
+          <div className="group absolute left-0 inset-y-0 w-3.5 z-30 flex items-center">
+            <div className="w-[2px] h-full transition-colors duration-150 bg-transparent group-hover:bg-[var(--accent-primary)]/50" />
+            <button
+              type="button"
+              aria-label="Show Explorer sidebar"
+              title="Show Explorer sidebar"
+              onClick={() => updatePrefs({ sidebarOpen: true })}
+              className="absolute left-0 top-1/2 -translate-y-1/2 flex items-center justify-center w-4 h-12 rounded-r-md border border-l-0 shadow-md opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 focus-visible:opacity-100 focus-visible:translate-x-0 transition-all duration-150 cursor-pointer"
+              style={{
+                backgroundColor: 'var(--bg-panel)',
+                borderColor: 'var(--border-strong)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <ChevronRight className="w-3 h-3" />
+            </button>
+          </div>
+        )}
+
+        <main className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
+          {prefs.viewMode === 'reference' ? (
+            <div className="flex-1 min-w-0 min-h-0">
+              <DocsView samplesAvailable={samplesAvailable} />
+            </div>
+          ) : (
+            <div
+              ref={splitContainerRef}
+              className="flex-1 flex flex-col md:flex-row min-w-0 min-h-0 overflow-hidden"
+            >
+              {/* Editor Column (Left) */}
+              <div
+                className="flex flex-col min-w-0 min-h-0 border-r md:flex-none flex-1"
+                style={{
+                  borderColor: 'var(--border-subtle)',
+                  flexBasis: `${(layout.editorRatio * 100).toFixed(2)}%`,
+                }}
+              >
+                {(activePackStatus === 'missing' || activePackStatus === 'error') && (
+                  <div
+                    className="shrink-0 flex items-center gap-2 px-3 py-1.5 border-b text-[11.5px]"
+                    style={{
+                      backgroundColor: 'rgba(245, 158, 11, 0.08)',
+                      borderColor: 'rgba(245, 158, 11, 0.35)',
+                      color: '#f59e0b',
+                    }}
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      <strong>{activeProgram.variant.toUpperCase()} Language Pack</strong> is not
+                      installed. Re-run Setup and enable it to compile{' '}
+                      <span className="font-mono-code">.{activeProgram.variant}</span> files.
+                    </span>
+                  </div>
+                )}
+                {/* Open File Tabs Strip */}
+                {openTabIds.length > 0 && (
+                  <div
+                    role="tablist"
+                    aria-label="Open files"
+                    className="flex items-center h-8 border-b shrink-0 overflow-x-auto"
+                    style={{
+                      backgroundColor: 'var(--bg-header)',
+                      borderColor: 'var(--border-subtle)',
+                    }}
+                  >
+                    {openTabIds.map((tid) => {
+                      const tabProg = allPrograms.find((p) => p.id === tid);
+                      if (!tabProg) return null;
+                      const isActive = tabProg.id === activeProgram.id;
+                      const canClose = openTabIds.length > 1;
+                      return (
+                        <div
+                          key={tabProg.id}
+                          role="tab"
+                          aria-selected={isActive}
+                          onClick={() => setActiveId(tabProg.id)}
+                          title={tabProg.filename}
+                          className="group flex items-center gap-1.5 h-full px-2.5 border-r text-[11px] font-mono-code cursor-pointer shrink-0 max-w-[180px] transition-colors"
+                          style={{
+                            backgroundColor: isActive ? 'var(--bg-editor)' : 'transparent',
+                            borderColor: 'var(--border-subtle)',
+                            color: isActive ? 'var(--text-primary)' : 'var(--text-muted)',
+                            boxShadow: isActive ? 'inset 0 2px 0 var(--accent-primary)' : undefined,
+                          }}
+                        >
+                          <span
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                            style={{
+                              backgroundColor:
+                                tabProg.variant === 'mslc' ? 'var(--syntax-directive)' : 'var(--accent-primary)',
+                              opacity: isActive ? 1 : 0.45,
+                            }}
+                          />
+                          <span className="truncate whitespace-nowrap">{tabProg.filename}</span>
+                          {canClose && (
+                            <button
+                              type="button"
+                              aria-label={`Close ${tabProg.filename}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleCloseTab(tabProg.id);
+                              }}
+                              className="flex items-center justify-center w-4 h-4 rounded opacity-55 group-hover:opacity-100 hover:bg-[var(--accent-soft)] cursor-pointer shrink-0"
+                            >
+                              <X className="w-2.5 h-2.5" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="flex-1 min-h-0">
+                  <CodeEditor
+                    ref={editorRef}
+                    label={`${activeProgram.filename} · ${activeProgram.variant === 'msls' ? 'MSLS Standard' : 'MSLC Compact'}`}
+                    variant={activeProgram.variant}
+                    value={code}
+                    onChange={handleCodeChange}
+                    onFormat={handleFormatCode}
+                    diagnostics={allDiagnostics}
+                    declaredParams={fbmslProgram?.init.params ?? []}
+                    fontSize={prefs.editorFontSize}
+                    tabSize={prefs.editorTabSize}
+                    wordWrap={prefs.editorWordWrap}
+                    showLineNumbers={prefs.editorLineNumbers}
+                    ligatures={prefs.editorLigatures}
+                    rightSlot={
+                      <button
+                        type="button"
+                        onClick={handleExplicitConvert}
+                        disabled={
+                          !compiled.success ||
+                          packStatus[activeProgram.variant === 'msls' ? 'mslc' : 'msls'] !==
+                            'installed'
+                        }
+                        title={
+                          packStatus[activeProgram.variant === 'msls' ? 'mslc' : 'msls'] !==
+                          'installed'
+                            ? `${activeProgram.variant === 'msls' ? 'MSLC' : 'MSLS'} language pack is not installed`
+                            : `Convert to a new .${activeProgram.variant === 'msls' ? 'mslc' : 'msls'} copy`
+                        }
+                        className="flex items-center gap-1 h-6 px-2 rounded border text-[11px] font-medium disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-strong)',
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        <ArrowLeftRight className="w-3 h-3" />
+                        To .{activeProgram.variant === 'msls' ? 'mslc' : 'msls'}
+                      </button>
+                    }
+                  />
+                </div>
+
+                {/* Diagnostics Bar */}
+                <div
+                  className="shrink-0 border-t px-3 py-2 text-xs min-h-[36px] max-h-32 overflow-auto"
+                  style={{
+                    backgroundColor: 'var(--bg-header)',
+                    borderColor: 'var(--border-subtle)',
+                  }}
+                >
+                  {allDiagnostics.length === 0 ? (
+                    <div className="flex items-center justify-between gap-2" style={{ color: 'var(--text-secondary)' }}>
+                      <span className="flex items-center gap-1.5">
+                        <Check className="w-3.5 h-3.5 text-[#10b981]" />
+                        {fbmslProgram?.name} · {fbmslProgram?.init.identity.colorSpace} (
+                        {fbmslProgram?.init.channels.map((c) => c.variableName).join(', ')})
+                      </span>
+                      <span className="font-mono-code text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                        {compiled.compileMs.toFixed(1)} ms
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      {errorCount === 0 && (
+                        <div className="flex items-center gap-1.5 mb-1" style={{ color: 'var(--text-secondary)' }}>
+                          <Check className="w-3.5 h-3.5 text-[#10b981]" />
+                          Valid {activeProgram.variant.toUpperCase()} with notices:
+                        </div>
+                      )}
+                      {allDiagnostics.map((d, i) => (
+                        <button
+                          key={i}
+                          type="button"
+                          onClick={() => editorRef.current?.jumpTo(d.line, d.column)}
+                          title={`Jump to line ${d.line}, column ${d.column}`}
+                          className={`w-full text-left flex items-start gap-1.5 font-mono-code text-[11px] rounded px-1 -mx-1 py-0.5 cursor-pointer transition-colors hover:bg-[var(--accent-soft)] focus:outline-none focus-visible:ring-1 ${
+                            d.severity === 'error' ? 'text-[#f43f5e]' : 'text-[#d97706]'
+                          }`}
+                        >
+                          {d.severity === 'error' ? (
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                          ) : (
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                          )}
+                          <span>
+                            [{d.code} {d.line}:{d.column}] {d.message}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Draggable Split Divider */}
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize Editor and Output panes"
+                title="Drag to resize · Double-click to reset"
+                onPointerDown={startSplitDrag}
+                onDoubleClick={() => setLayout((prev) => ({ ...prev, editorRatio: DEFAULT_EDITOR_RATIO }))}
+                className="hidden md:block w-1 -mx-0.5 cursor-col-resize shrink-0 z-10 transition-colors hover:bg-[var(--accent-primary)]/40"
+              />
+
+              {/* Output + Properties + Collapsible Parameters & Inspector (Right) */}
+              <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+                <div className="flex-1 min-h-[220px]">
+                  <MediaViewport
+                    ref={viewportRef}
+                    executor={compiled.executor}
+                    fbmslProgram={fbmslProgram}
+                    domain={viewportDomain}
+                    programName={fbmslProgram?.name ?? activeProgram.name}
+                    renderConfig={sourceRenderConfig}
+                    params={currentParams}
+                    isAnimating={isAnimating}
+                    suspended={prefs.viewMode !== 'studio'}
+                    inspectAnalysisActive={analysisActive}
+                    themeKey={`${prefs.theme}:${prefs.accent}`}
+                    onToggleAnimate={() => setIsAnimating((a) => !a)}
+                    onFieldMetrics={setFieldMetrics}
+                    onAudioMetrics={setAudioMetrics}
+                    onCurveMetrics={setCurveMetrics}
+                    onBackendChange={setRenderBackend}
+                    onExportOptionsChange={setExportOptions}
+                    onGlslSourceChange={setGlslSource}
+                    onTimeChange={handlePlayheadNormChange}
+                  />
+                </div>
+
+                <div className="shrink-0 max-h-[52%] overflow-y-auto">
+                  <OutputProperties
+                    domain={effectiveMediaKind}
+                    program={fbmslProgram}
+                    renderConfig={sourceRenderConfig}
+                    isStatic={isStaticProgram}
+                    backendLabel={renderBackend}
+                    hasAudio={Boolean(compiled.executor?.hasAudio)}
+                  />
+
+                  {/* Collapsible Parameters Drawer (Collapsed by default) */}
+                  {fbmslProgram && paramCount > 0 && (
+                    <div
+                      className="shrink-0 border-t"
+                      style={{
+                        backgroundColor: 'var(--bg-header)',
+                        borderColor: 'var(--border-subtle)',
+                      }}
+                    >
+                      <div className="flex items-center justify-between px-3 h-9">
+                        <button
+                          type="button"
+                          onClick={() => setParamsOpen((o) => !o)}
+                          aria-expanded={paramsOpen}
+                          className="flex items-center gap-1.5 text-[11px] font-medium cursor-pointer"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          {paramsOpen ? (
+                            <ChevronDown className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
+                          )}
+                          <span>Parameters</span>
+                        </button>
+                        {paramsOpen ? (
+                          <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-0.5" title="Click slot to recall/save · Shift+Click to overwrite">
+                              {[0, 1, 2, 3].map((slotIdx) => {
+                                const saved = Boolean(snapshotsByProgram[activeProgram.id]?.[slotIdx]);
+                                return (
+                                  <button
+                                    key={slotIdx}
+                                    type="button"
+                                    onClick={(e) => handleSnapshotClick(slotIdx, e.shiftKey)}
+                                    title={
+                                      saved
+                                        ? `Slot ${slotIdx + 1}: Click to recall · Shift+Click to overwrite`
+                                        : `Slot ${slotIdx + 1}: Click to save current parameters`
+                                    }
+                                    className="w-5 h-5 rounded border font-mono-code text-[10px] cursor-pointer transition-colors"
+                                    style={{
+                                      backgroundColor: saved ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                                      borderColor: saved ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                                      color: saved ? 'var(--accent-primary)' : 'var(--text-muted)',
+                                    }}
+                                  >
+                                    {slotIdx + 1}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={handleRandomizeParams}
+                              title="Randomize all parameters within range"
+                              className="flex items-center gap-1 text-[11px] cursor-pointer"
+                              style={{ color: 'var(--text-muted)' }}
+                            >
+                              <Shuffle className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setParamValues({});
+                                setParamLfos({});
+                                setKeyframesByProgram((prev) => {
+                                  if (!prev[activeProgram.id]) return prev;
+                                  const next = { ...prev };
+                                  delete next[activeProgram.id];
+                                  return next;
+                                });
+                              }}
+                              title="Reset parameters, LFOs, and keyframes"
+                              className="flex items-center gap-1 text-[11px] cursor-pointer"
+                              style={{ color: 'var(--text-muted)' }}
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              Reset
+                            </button>
+                          </div>
+                        ) : (
+                          <span
+                            className="font-mono-code text-[10px] tabular-nums"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            {paramCount} adjustable
+                          </span>
+                        )}
+                      </div>
+
+                      {paramsOpen && (
+                        <div className="px-3 pb-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2 gap-x-4 gap-y-2">
+                          {fbmslProgram.init.params.map((p) => {
+                            const val = currentParams[p.name] ?? p.defaultValue;
+                            const lfoShape = paramLfos[p.name] ?? 'off';
+                            const lfoActive = lfoShape !== 'off';
+                            const track = activeKeyframes[p.name] ?? [];
+                            const hasKfHere = track.some((k) => Math.abs(k.t - playheadNorm) <= 0.02);
+                            const hasAnyKf = track.length > 0;
+                            return (
+                              <div key={p.name} className="space-y-1">
+                                <div className="flex items-center justify-between gap-1 text-[11px] font-mono-code">
+                                  <span className="truncate" style={{ color: 'var(--text-primary)' }}>
+                                    {p.name}
+                                  </span>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleToggleKeyframe(p.name, val)}
+                                      title={
+                                        hasKfHere
+                                          ? `Remove keyframe at ${(playheadNorm * 100).toFixed(0)}%`
+                                          : `Add keyframe at ${(playheadNorm * 100).toFixed(0)}% (${track.length} total)`
+                                      }
+                                      aria-label={`Toggle keyframe for ${p.name}`}
+                                      className="flex items-center justify-center w-4 h-4 rounded border cursor-pointer transition-colors"
+                                      style={{
+                                        backgroundColor: hasKfHere ? 'var(--accent-soft)' : 'transparent',
+                                        borderColor: hasAnyKf ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                                        color: hasAnyKf ? 'var(--accent-primary)' : 'var(--text-muted)',
+                                      }}
+                                    >
+                                      <Diamond
+                                        className="w-2.5 h-2.5"
+                                        fill={hasKfHere ? 'currentColor' : 'none'}
+                                      />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCycleLfo(p.name)}
+                                      title={`LFO: ${lfoShape} (click to cycle off/sine/triangle/saw)`}
+                                      className="flex items-center gap-0.5 px-1 h-4 rounded border text-[9px] uppercase cursor-pointer transition-colors"
+                                      style={{
+                                        backgroundColor: lfoActive ? 'var(--accent-soft)' : 'transparent',
+                                        borderColor: lfoActive ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                                        color: lfoActive ? 'var(--accent-primary)' : 'var(--text-muted)',
+                                      }}
+                                    >
+                                      <Activity className="w-2.5 h-2.5" />
+                                      {lfoActive ? lfoShape.slice(0, 3) : 'lfo'}
+                                    </button>
+                                    <span className="tabular-nums" style={{ color: 'var(--accent-primary)' }}>
+                                      {Number(val.toFixed(3))}
+                                    </span>
+                                  </div>
+                                </div>
+                                <input
+                                  type="range"
+                                  aria-label={`Parameter ${p.name}`}
+                                  min={p.min}
+                                  max={p.max}
+                                  step={p.step}
+                                  value={val}
+                                  onChange={(e) => {
+                                    // Moving slider manually stops its LFO
+                                    if (lfoActive) {
+                                      setParamLfos((prev) => ({ ...prev, [p.name]: 'off' }));
+                                    }
+                                    setParamValues((prev) => ({
+                                      ...prev,
+                                      [p.name]: Number(e.target.value),
+                                    }));
+                                  }}
+                                  className="continuum-slider w-full"
+                                />
+                                {hasAnyKf && (
+                                  <div
+                                    className="relative h-2.5 rounded-sm border overflow-hidden"
+                                    style={{
+                                      backgroundColor: 'var(--bg-canvas)',
+                                      borderColor: 'var(--border-subtle)',
+                                    }}
+                                    title="Keyframe lane: click diamond to cycle ease (smooth/linear/step) · Shift+Click to delete"
+                                  >
+                                    <div
+                                      className="absolute inset-y-0 w-px pointer-events-none"
+                                      style={{
+                                        left: `${(playheadNorm * 100).toFixed(2)}%`,
+                                        backgroundColor: 'var(--text-muted)',
+                                        opacity: 0.7,
+                                      }}
+                                    />
+                                    {track.map((kf) => (
+                                      <button
+                                        key={`${kf.t}`}
+                                        type="button"
+                                        onClick={(e) => handleCycleKeyframeEaseAt(p.name, kf.t, e.shiftKey)}
+                                        title={`t=${(kf.t * 100).toFixed(0)}% · val=${kf.value.toFixed(2)} · ease=${kf.ease} (click: ease, Shift+click: delete)`}
+                                        className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-2 h-2 rotate-45 border cursor-pointer"
+                                        style={{
+                                          left: `${(kf.t * 100).toFixed(2)}%`,
+                                          backgroundColor:
+                                            kf.ease === 'step'
+                                              ? 'var(--syntax-directive)'
+                                              : kf.ease === 'linear'
+                                              ? 'var(--text-primary)'
+                                              : 'var(--accent-primary)',
+                                          borderColor: 'var(--bg-canvas)',
+                                        }}
+                                      />
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Collapsible Inspector Drawer (Collapsed by default) */}
+                  <InspectorDrawer
+                    domain={effectiveMediaKind}
+                    program={fbmslProgram}
+                    optimization={compiled.optimization}
+                    fieldMetrics={fieldMetrics}
+                    audioMetrics={audioMetrics}
+                    curveMetrics={curveMetrics}
+                    glslSource={glslSource}
+                    onDownloadGlsl={() => handleExportMedia('glsl')}
+                    defaultOpen={false}
+                    themeKey={`${prefs.theme}:${prefs.accent}`}
+                    onAnalysisActiveChange={setAnalysisActive}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* Fuzzy Command Palette (Ctrl/Cmd+K) */}
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        prefs={prefs}
+        programs={allPrograms}
+        activeProgramId={activeProgram.id}
+        exportOptions={exportOptions}
+        canExport={Boolean(compiled.executor)}
+        isAnimating={isAnimating}
+        onUpdatePrefs={updatePrefs}
+        onSelectProgram={(id) => setActiveId(id)}
+        onTogglePlay={() => viewportRef.current?.togglePlay()}
+        onResetTime={() => viewportRef.current?.resetTime()}
+        onToggleBake={() => viewportRef.current?.toggleBake()}
+        onToggleCompareSnapshot={() => viewportRef.current?.toggleCompareSnapshot()}
+        onToggleSpectrum={() => viewportRef.current?.toggleSpectrum()}
+        onCopyShareLink={handleCopyShareLink}
+        onOpenFind={() => editorRef.current?.openFind()}
+        onExportFormat={handleExportMedia}
+      />
+
+      {/* Bottom-right non-blocking Export & Save Progress Tray */}
+      <ExportProgressTray />
+    </div>
+  );
+}

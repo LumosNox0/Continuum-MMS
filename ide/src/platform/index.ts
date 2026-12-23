@@ -1,0 +1,8 @@
+import { webHostRuntime } from './webAdapter';
+import { PlatformRuntime } from './types';
+
+export const platform: PlatformRuntime = webHostRuntime;
+
+export * from './types';
+export * from './preferences';
+export * from './runtimePacks';
