@@ -1,0 +1,345 @@
+export type FbmslVariant = 'msls' | 'mslc';
+export type FbmslMediaKind = 'visual' | 'audio' | 'curve' | 'av';
+export type FbmslDiagnosticSeverity = 'error' | 'warning' | 'info';
+
+export type FbmslDependencyTag =
+  | 'channel-wide'
+  | 'pixel-level'
+  | 'spatial'
+  | 'temporal'
+  | 'multi-channel';
+
+export interface FbmslSpan {
+  line: number;
+  column: number;
+  offset: number;
+  length: number;
+}
+
+export interface FbmslDiagnostic {
+  severity: FbmslDiagnosticSeverity;
+  code: string;
+  message: string;
+  line: number;
+  column: number;
+  variant: FbmslVariant | 'fbmsl';
+  stage: 'lexer' | 'parser' | 'structure' | 'semantic' | 'convert' | 'io';
+}
+
+export interface FbmslComment {
+  kind: 'line' | 'block';
+  text: string;
+  raw: string;
+  span: FbmslSpan;
+  section?: 'top' | 'init' | 'process' | 'render';
+}
+
+export interface FbmslColorSpaceSpec {
+  id: string;
+  label: string;
+  defaultChannels: string[];
+  hasAlpha: boolean;
+  /** Convert normalized components [c0, c1, c2, c3?] to sRGB [r, g, b, a] in [0, 1] */
+  toRgba: (c: number[]) => [number, number, number, number];
+}
+
+export interface FbmslIdentity {
+  colorSpace: string;
+  colorSpaceExplicit: boolean;
+  fps: number;
+  width: number;
+  height: number;
+  frameOffset: number;
+  timeOffset: number;
+  xOffset: number;
+  yOffset: number;
+  duration: number;
+  durationExplicit: boolean;
+  frameCount: number | null;
+  frameCountExplicit: boolean;
+  lengthMode: 'duration' | 'frames' | 'default';
+  sampleRate: number;
+  extra: Record<string, string | number>;
+}
+
+export interface FbmslSampleDecl {
+  name: string;
+  uri: string;
+  span: FbmslSpan;
+}
+
+export interface FbmslPluginDecl {
+  module: string;
+  alias?: string;
+  symbols?: string[];
+  span: FbmslSpan;
+}
+
+export interface FbmslChannelBinding {
+  /** Zero-based index inside the colour space (e.g. 0=R, 1=G, 2=B) */
+  slot: number;
+  /** Colour-space canonical component name (e.g. 'R', 'H', 'Y') */
+  canonicalName: string;
+  /** Active programmer-facing identifier (custom or default) */
+  variableName: string;
+  isCustomName: boolean;
+  span?: FbmslSpan;
+}
+
+export interface FbmslParamDecl {
+  name: string;
+  defaultValue: number;
+  min: number;
+  max: number;
+  step: number;
+  span: FbmslSpan;
+}
+
+export interface FbmslUserDef {
+  name: string;
+  expr: FbmslExpr;
+  span: FbmslSpan;
+}
+
+export interface FbmslPaletteStop {
+  pos: number;
+  r: number;
+  g: number;
+  b: number;
+  span?: FbmslSpan;
+}
+
+export interface FbmslPaletteDecl {
+  name: string;
+  stops: FbmslPaletteStop[];
+  span: FbmslSpan;
+}
+
+export interface FbmslInitBlock {
+  present: boolean;
+  identity: FbmslIdentity;
+  plugins: FbmslPluginDecl[];
+  samples: FbmslSampleDecl[];
+  channels: FbmslChannelBinding[];
+  variables: FbmslUserDef[];
+  params: FbmslParamDecl[];
+  palettes?: FbmslPaletteDecl[];
+  rawDirectives: Array<{ key: string; value: string; span: FbmslSpan }>;
+  span?: FbmslSpan;
+}
+
+export interface FbmslComposeStep {
+  /** Leading operator for step >= 1; null for initial seed expression (step 0) */
+  op: null | '+' | '-' | '*' | '/' | '%' | '^';
+  expr: FbmslExpr;
+  span: FbmslSpan;
+}
+
+export type FbmslExpr =
+  | { type: 'number'; value: number; span: FbmslSpan }
+  | { type: 'ident'; name: string; span: FbmslSpan }
+  | { type: 'unary'; op: '-' | '!'; operand: FbmslExpr; span: FbmslSpan }
+  | {
+      type: 'binary';
+      op:
+        | '+'
+        | '-'
+        | '*'
+        | '/'
+        | '%'
+        | '^'
+        | '<'
+        | '<='
+        | '>'
+        | '>='
+        | '=='
+        | '!='
+        | '&&'
+        | '||';
+      left: FbmslExpr;
+      right: FbmslExpr;
+      span: FbmslSpan;
+    }
+  | {
+      type: 'ternary';
+      condition: FbmslExpr;
+      consequent: FbmslExpr;
+      alternate: FbmslExpr;
+      span: FbmslSpan;
+    }
+  | { type: 'call'; name: string; args: FbmslExpr[]; span: FbmslSpan }
+  | { type: 'array'; elements: FbmslExpr[]; span: FbmslSpan }
+  | { type: 'index'; target: FbmslExpr; index: FbmslExpr; span: FbmslSpan }
+  | { type: 'member'; object: FbmslExpr; property: string; span: FbmslSpan }
+  | {
+      type: 'compose';
+      params: string[];
+      steps: FbmslComposeStep[];
+      span: FbmslSpan;
+    };
+
+export interface FbmslFunctionDecl {
+  name: string;
+  params: string[];
+  body: FbmslExpr;
+  /** 'block' = declared in fn/functions sub-block (hoisted); 'inline' = declared in exec stream */
+  scope: 'block' | 'inline';
+  orderIndex: number;
+  span: FbmslSpan;
+}
+
+export interface FbmslIfBranch {
+  condition: FbmslExpr;
+  body: FbmslOperation[];
+  span: FbmslSpan;
+}
+
+export interface FbmslLoopSpec {
+  varName: string;
+  start: FbmslExpr;
+  end: FbmslExpr;
+  step: FbmslExpr | null;
+  isCountLoop: boolean;
+}
+
+export interface FbmslOperation {
+  kind: 'channel' | 'variable' | 'output' | 'if' | 'for' | 'break' | 'continue';
+  target: string;
+  /** Optional explicit coordinate signature e.g. ['x','y','t'] */
+  coords: string[];
+  expr: FbmslExpr;
+  dependencies: FbmslDependencyTag[];
+  /** Referenced identifiers for static analysis / optimization planning */
+  references: string[];
+  orderIndex: number;
+  executionStrategy: 'pointwise-simd' | 'stencil-spatial' | 'history-temporal' | 'multi-pass';
+  span: FbmslSpan;
+  /** Present when kind === 'if' */
+  branches?: FbmslIfBranch[];
+  elseBody?: FbmslOperation[];
+  /** Present when kind === 'for' */
+  loop?: FbmslLoopSpec;
+  body?: FbmslOperation[];
+}
+
+export interface FbmslProcessBlock {
+  present: boolean;
+  functions: FbmslFunctionDecl[];
+  operations: FbmslOperation[];
+  span?: FbmslSpan;
+}
+
+export interface FbmslRenderBlock {
+  present: boolean;
+  mode: FbmslMediaKind;
+  format: 'canvas' | 'png' | 'wav' | 'svg';
+  gamma: number;
+  exposure: number;
+  clampOutput: boolean;
+  outputTargets: string[];
+  options: Record<string, string | number | boolean>;
+  span?: FbmslSpan;
+}
+
+export interface FbmslProgram {
+  schema: 'fbmsl/1';
+  variant: FbmslVariant;
+  name: string;
+  title?: string;
+  init: FbmslInitBlock;
+  process: FbmslProcessBlock;
+  render: FbmslRenderBlock;
+  comments: FbmslComment[];
+  /** Unsupported constructs preserved rather than silently discarded */
+  preservedUnknown: Array<{ section: string; raw: string; span: FbmslSpan }>;
+}
+
+export interface FbmslParseResult {
+  variant: FbmslVariant;
+  program: FbmslProgram | null;
+  diagnostics: FbmslDiagnostic[];
+  /** Original raw source preserved faithfully */
+  rawSource: string;
+}
+
+export type MediaDomain = 'field' | 'audio' | 'curve' | 'av';
+
+export interface OptimizationStats {
+  beforeNodes: number;
+  afterNodes: number;
+  beforeOps: number;
+  afterOps: number;
+  foldedConstants: number;
+  algebraicSimplifications: number;
+  eliminatedDeadCode: number;
+  inlinedCalls: number;
+  hoistedInvariants: number;
+  cseCount: number;
+  staticBindings: number;
+  frameUniformBindings: number;
+}
+
+export interface CompiledExecutor {
+  optimization?: OptimizationStats;
+  /** True for audio, av, or curve programs that also emit a scalar audio output. */
+  hasAudio?: boolean;
+  program: {
+    type: 'program';
+    name: string;
+    domain: MediaDomain;
+    title?: string;
+    duration?: number;
+    params: Array<{
+      type: 'param';
+      name: string;
+      defaultValue: number;
+      min: number;
+      max: number;
+      step: number;
+    }>;
+    bindings: unknown[];
+    output: unknown;
+    sourceDialect: FbmslVariant;
+  };
+  evaluateField: (
+    x: number,
+    y: number,
+    u: number,
+    v: number,
+    t: number,
+    params: Record<string, number>,
+    outRgb: Float64Array
+  ) => void;
+  evaluateAudio: (
+    t: number,
+    i: number,
+    sr: number,
+    dur: number,
+    params: Record<string, number>
+  ) => number;
+  evaluateCurve: (
+    u: number,
+    s: number,
+    t: number,
+    params: Record<string, number>,
+    outXY: Float64Array
+  ) => void;
+  prepareParams: (params: Record<string, number>) => void;
+  renderFieldBuffer: (
+    width: number,
+    height: number,
+    t: number,
+    params: Record<string, number>,
+    pixels: Uint8ClampedArray
+  ) => void;
+  renderAudioBuffer: (
+    sampleCount: number,
+    sampleRate: number,
+    params: Record<string, number>
+  ) => Float32Array;
+  renderCurvePoints: (
+    sampleCount: number,
+    t: number,
+    params: Record<string, number>
+  ) => Float32Array;
+}

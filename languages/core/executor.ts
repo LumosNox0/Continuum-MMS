@@ -1,0 +1,1390 @@
+import { MATH_CONSTANTS, SCALAR_FUNCTIONS, safeMod, safePow, samplePaletteStops } from './stdlib';
+import { ColorSpaceRegistry, defaultColorSpaceRegistry } from './colorSpaces';
+import { optimizeFbmslProgram } from './optimizer';
+import { CompiledExecutor, FbmslExpr, FbmslFunctionDecl, FbmslOperation, FbmslProgram } from './types';
+
+type RegEnv = Float64Array;
+type ExprThunk = (env: RegEnv) => number;
+type OpRunner = (env: RegEnv, capture: ExecCapture) => void;
+
+type ExecCapture = {
+  hasOutput: boolean;
+  lastVal: number;
+  lastOutVal: number | null;
+  hasVisualRgba: boolean;
+  visR: number;
+  visG: number;
+  visB: number;
+  visA: number;
+  hasCurveXY: boolean;
+  curX: number;
+  curY: number;
+  /** 0 = normal, 1 = break, 2 = continue */
+  loopControl: 0 | 1 | 2;
+};
+
+function clamp01(v: number): number {
+  if (!(v > 0)) return 0;
+  if (v >= 1) return 1;
+  return v;
+}
+
+function fastClamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function makeCapture(): ExecCapture {
+  return {
+    hasOutput: false,
+    lastVal: 0,
+    lastOutVal: null,
+    hasVisualRgba: false,
+    visR: 0,
+    visG: 0,
+    visB: 0,
+    visA: 1,
+    hasCurveXY: false,
+    curX: 0,
+    curY: 0,
+    loopControl: 0,
+  };
+}
+
+function resetCapture(c: ExecCapture): void {
+  c.hasOutput = false;
+  c.lastVal = 0;
+  c.lastOutVal = null;
+  c.hasVisualRgba = false;
+  c.hasCurveXY = false;
+  c.loopControl = 0;
+}
+
+export interface FbmslEvalOptions {
+  registry?: ColorSpaceRegistry;
+  /** Internal flag used by parity tests to compare unoptimized vs optimized execution. */
+  disableOptimization?: boolean;
+}
+
+const COLOR_OUT_NAMES = new Set(['rgb', 'rgba', 'gray', 'hsl', 'hsv', 'yuv', 'cmyk', 'hex']);
+const CURVE_OUT_NAMES = new Set(['vec2', 'polar']);
+
+const BUILTIN_SLOTS = [
+  'x',
+  'y',
+  'u',
+  'v',
+  'r',
+  'theta',
+  's',
+  't',
+  'time',
+  'frame',
+  'i',
+  'sr',
+  'dur',
+  'rms',
+  'bass',
+  'mid',
+  'high',
+  'mx',
+  'my',
+  'md',
+  'has_img',
+] as const;
+
+/**
+ * Checks whether a loop body is a single un-branched guard `if (cond) { ... }`
+ * whose condition only reads non-loop-index variables. Once `cond` evaluates to 0,
+ * subsequent iterations can never flip it back to non-zero, so early `break` is exact.
+ */
+function getExactEarlyExitGuard(op: FbmslOperation): {
+  condition: FbmslExpr;
+  body: FbmslOperation[];
+} | null {
+  if (op.kind !== 'for' || !op.loop || !op.body || op.body.length !== 1) return null;
+  const inner = op.body[0];
+  if (inner.kind !== 'if' || !inner.branches || inner.branches.length !== 1) return null;
+  if (inner.elseBody && inner.elseBody.length > 0) return null;
+  const cond = inner.branches[0].condition;
+  const loopVar = op.loop.varName;
+  const mentionsLoopVar = (e: FbmslExpr): boolean => {
+    if (e.type === 'ident') return e.name === loopVar;
+    if (e.type === 'unary') return mentionsLoopVar(e.operand);
+    if (e.type === 'binary') return mentionsLoopVar(e.left) || mentionsLoopVar(e.right);
+    if (e.type === 'ternary') {
+      return mentionsLoopVar(e.condition) || mentionsLoopVar(e.consequent) || mentionsLoopVar(e.alternate);
+    }
+    if (e.type === 'call') return e.args.some(mentionsLoopVar);
+    if (e.type === 'array') return e.elements.some(mentionsLoopVar);
+    if (e.type === 'index') return mentionsLoopVar(e.target) || mentionsLoopVar(e.index);
+    if (e.type === 'member') return mentionsLoopVar(e.object);
+    if (e.type === 'compose') return e.steps.some((st) => mentionsLoopVar(st.expr));
+    return false;
+  };
+  if (mentionsLoopVar(cond)) return null;
+  // Do not turn early-exit guard optimization on if body contains break/continue
+  const hasLoopCtrl = (list: FbmslOperation[]): boolean =>
+    list.some(
+      (x) =>
+        x.kind === 'break' ||
+        x.kind === 'continue' ||
+        (x.kind === 'if' &&
+          ((x.branches?.some((b) => hasLoopCtrl(b.body)) ?? false) ||
+            (x.elseBody ? hasLoopCtrl(x.elseBody) : false)))
+    );
+  if (hasLoopCtrl(inner.branches[0].body)) return null;
+  return { condition: cond, body: inner.branches[0].body };
+}
+
+/**
+ * Compiles an FBMSL semantic program into a fast, flat register-slot executor.
+ * Uses integer-indexed Float64Array slots (zero string hashing, zero object deletes,
+ * zero per-call heap allocations in hot loops) and pre-runs the exact IR optimizer.
+ */
+export function createFbmslExecutor(
+  rawProgram: FbmslProgram,
+  options: FbmslEvalOptions = {}
+): CompiledExecutor {
+  const optResult = options.disableOptimization ? null : optimizeFbmslProgram(rawProgram);
+  const program = optResult ? optResult.program : rawProgram;
+  const staticVarNames = optResult ? optResult.staticVarNames : new Set<string>();
+  const frameUniformVarNames = optResult ? optResult.frameUniformVarNames : new Set<string>();
+
+  const registry = options.registry ?? defaultColorSpaceRegistry;
+  const csSpec = registry.get(program.init.identity.colorSpace) ?? registry.get('RGB')!;
+  const id = program.init.identity;
+  const renderExposure = program.render.exposure;
+  const renderClamp = program.render.clampOutput;
+  const renderGamma = program.render.gamma;
+  const invGamma = renderGamma !== 1.0 ? 1 / renderGamma : 1.0;
+  const needsGamma = invGamma !== 1.0;
+
+  const fnMap = new Map<string, FbmslFunctionDecl>();
+  for (const fn of program.process.functions) {
+    fnMap.set(fn.name, fn);
+  }
+
+  // Assign every variable name a compact integer register slot ID
+  const slotMap = new Map<string, number>();
+  const getSlot = (name: string): number => {
+    const existing = slotMap.get(name);
+    if (existing !== undefined) return existing;
+    const next = slotMap.size;
+    slotMap.set(name, next);
+    return next;
+  };
+
+  // Reserve builtin slots first (fixed indices for fast direct writes)
+  for (const b of BUILTIN_SLOTS) getSlot(b);
+  const sX = slotMap.get('x')!;
+  const sY = slotMap.get('y')!;
+  const sU = slotMap.get('u')!;
+  const sV = slotMap.get('v')!;
+  const sR = slotMap.get('r')!;
+  const sTheta = slotMap.get('theta')!;
+  const sS = slotMap.get('s')!;
+  const sT = slotMap.get('t')!;
+  const sTime = slotMap.get('time')!;
+  const sFrame = slotMap.get('frame')!;
+  const sI = slotMap.get('i')!;
+  const sSr = slotMap.get('sr')!;
+  const sDur = slotMap.get('dur')!;
+
+  const paramSlots = program.init.params.map((p) => ({
+    name: p.name,
+    defaultValue: p.defaultValue,
+    slot: getSlot(p.name),
+  }));
+  const channelSlots = program.init.channels.map((c) => ({
+    slot: getSlot(c.variableName),
+    initValue: c.canonicalName === 'A' ? 1 : 0,
+  }));
+  const sampleSlots = program.init.samples.map((s) => getSlot(s.name));
+  const initVarDefs = program.init.variables.map((v) => ({
+    slot: getSlot(v.name),
+    expr: v.expr,
+  }));
+
+  let usesR = false;
+  let usesTheta = false;
+  const trackBuiltinUse = (name: string) => {
+    if (name === 'r') usesR = true;
+    else if (name === 'theta') usesTheta = true;
+  };
+
+  // Pre-walk all expressions & operations to allocate slots deterministically
+  const scanExpr = (expr: FbmslExpr): void => {
+    if (expr.type === 'ident') {
+      if (!(expr.name in MATH_CONSTANTS)) {
+        trackBuiltinUse(expr.name);
+        getSlot(expr.name);
+      }
+      return;
+    }
+    if (expr.type === 'unary') return scanExpr(expr.operand);
+    if (expr.type === 'binary') {
+      scanExpr(expr.left);
+      scanExpr(expr.right);
+      return;
+    }
+    if (expr.type === 'ternary') {
+      scanExpr(expr.condition);
+      scanExpr(expr.consequent);
+      scanExpr(expr.alternate);
+      return;
+    }
+    if (expr.type === 'call') {
+      const fn = fnMap.get(expr.name);
+      if (fn) {
+        fn.params.forEach((p) => getSlot(p));
+        scanExpr(fn.body);
+      }
+      expr.args.forEach(scanExpr);
+      return;
+    }
+    if (expr.type === 'array') {
+      expr.elements.forEach(scanExpr);
+      return;
+    }
+    if (expr.type === 'index') {
+      scanExpr(expr.target);
+      scanExpr(expr.index);
+      return;
+    }
+    if (expr.type === 'member') {
+      scanExpr(expr.object);
+      return;
+    }
+    if (expr.type === 'compose') {
+      expr.steps.forEach((s) => scanExpr(s.expr));
+    }
+  };
+
+  // Track array literals & vector expressions bound to variable names
+  const paletteMap = new Map((program.init.palettes ?? []).map((p) => [p.name, p.stops]));
+  const varArrayMeta = new Map<string, { len: number; baseSlot: number }>();
+  const varVecMeta = new Map<string, { slots: number[] }>();
+
+  const scanOps = (ops: FbmslOperation[]): void => {
+    for (const op of ops) {
+      if (op.kind === 'break' || op.kind === 'continue') continue;
+      if (op.kind === 'if' && op.branches) {
+        for (const br of op.branches) {
+          scanExpr(br.condition);
+          scanOps(br.body);
+        }
+        if (op.elseBody) scanOps(op.elseBody);
+      } else if (op.kind === 'for' && op.loop) {
+        getSlot(op.loop.varName);
+        scanExpr(op.loop.start);
+        scanExpr(op.loop.end);
+        if (op.loop.step) scanExpr(op.loop.step);
+        if (op.body) scanOps(op.body);
+      } else {
+        if (op.kind === 'variable' || op.kind === 'channel') {
+          getSlot(op.target);
+          if (op.expr.type === 'array' && !varArrayMeta.has(op.target)) {
+            const baseSlot = slotMap.size;
+            for (let k = 0; k < op.expr.elements.length; k++) {
+              getSlot(`__arr_${op.target}_${k}`);
+            }
+            varArrayMeta.set(op.target, { len: op.expr.elements.length, baseSlot });
+          } else if (
+            op.expr.type === 'call' &&
+            (op.expr.name === 'vec2' ||
+              op.expr.name === 'vec3' ||
+              op.expr.name === 'rgb' ||
+              op.expr.name === 'rgba' ||
+              op.expr.name === 'cmyk' ||
+              op.expr.name === 'hex' ||
+              op.expr.name === 'hsv' ||
+              op.expr.name === 'hsl' ||
+              op.expr.name === 'yuv' ||
+              op.expr.name === 'palette' ||
+              op.expr.name === 'gradient' ||
+              op.expr.name === 'prev_frame' ||
+              op.expr.name === 'prev_frame_uv' ||
+              op.expr.name === 'sample_img') &&
+            !varVecMeta.has(op.target)
+          ) {
+            const count =
+              op.expr.name === 'vec2'
+                ? 2
+                : op.expr.name === 'rgba' ||
+                  op.expr.name === 'prev_frame' ||
+                  op.expr.name === 'prev_frame_uv' ||
+                  op.expr.name === 'sample_img'
+                ? 4
+                : 3;
+            const slots: number[] = [];
+            for (let k = 0; k < count; k++) slots.push(getSlot(`__vec_${op.target}_${k}`));
+            varVecMeta.set(op.target, { slots });
+          }
+        }
+        scanExpr(op.expr);
+      }
+    }
+  };
+
+  initVarDefs.forEach((v) => scanExpr(v.expr));
+  const allOps = [...program.process.operations].sort((a, b) => a.orderIndex - b.orderIndex);
+  scanOps(allOps);
+  const sAudio = getSlot('audio');
+  const sSound = getSlot('sound');
+
+  const applyRenderTone = (v: number): number => {
+    let val = v * renderExposure;
+    if (renderClamp) val = clamp01(val);
+    if (needsGamma) {
+      val = Math.pow(val > 0 ? val : 0, invGamma);
+    }
+    return clamp01(val);
+  };
+
+  // Pre-compile expressions into register-indexed closures
+  const compileExpr = (expr: FbmslExpr, depth = 0): ExprThunk => {
+    if (depth > 64) return () => 0;
+    switch (expr.type) {
+      case 'number': {
+        const val = expr.value;
+        return () => val;
+      }
+      case 'ident': {
+        if (expr.name in MATH_CONSTANTS) {
+          const c = MATH_CONSTANTS[expr.name];
+          return () => c;
+        }
+        const slot = getSlot(expr.name);
+        return (env) => env[slot];
+      }
+      case 'unary': {
+        const inner = compileExpr(expr.operand, depth + 1);
+        if (expr.op === '-') return (env) => -inner(env);
+        return (env) => (inner(env) === 0 ? 1 : 0);
+      }
+      case 'binary': {
+        // Fast-path leaf operands (eliminates 2 indirect closure calls per arithmetic op)
+        const le = expr.left;
+        const re = expr.right;
+        const lIsReg = le.type === 'ident' && !(le.name in MATH_CONSTANTS);
+        const rIsReg = re.type === 'ident' && !(re.name in MATH_CONSTANTS);
+        const lIsNum = le.type === 'number' || (le.type === 'ident' && le.name in MATH_CONSTANTS);
+        const rIsNum = re.type === 'number' || (re.type === 'ident' && re.name in MATH_CONSTANTS);
+        const lLit = le.type === 'number' ? le.value : le.type === 'ident' ? MATH_CONSTANTS[le.name] : 0;
+        const rLit = re.type === 'number' ? re.value : re.type === 'ident' ? MATH_CONSTANTS[re.name] : 0;
+        const ls = lIsReg ? getSlot(le.name) : 0;
+        const rs = rIsReg ? getSlot(re.name) : 0;
+
+        if (lIsReg && rIsReg) {
+          switch (expr.op) {
+            case '+': return (env) => env[ls] + env[rs];
+            case '-': return (env) => env[ls] - env[rs];
+            case '*': return (env) => env[ls] * env[rs];
+            case '/': return (env) => { const rv = env[rs]; return rv === 0 ? 0 : env[ls] / rv; };
+            case '<': return (env) => (env[ls] < env[rs] ? 1 : 0);
+            case '<=': return (env) => (env[ls] <= env[rs] ? 1 : 0);
+            case '>': return (env) => (env[ls] > env[rs] ? 1 : 0);
+            case '>=': return (env) => (env[ls] >= env[rs] ? 1 : 0);
+            case '==': return (env) => (env[ls] === env[rs] ? 1 : 0);
+            case '!=': return (env) => (env[ls] !== env[rs] ? 1 : 0);
+          }
+        } else if (lIsReg && rIsNum) {
+          switch (expr.op) {
+            case '+': return (env) => env[ls] + rLit;
+            case '-': return (env) => env[ls] - rLit;
+            case '*': return (env) => env[ls] * rLit;
+            case '/': return rLit === 0 ? () => 0 : (env) => env[ls] / rLit;
+            case '<': return (env) => (env[ls] < rLit ? 1 : 0);
+            case '<=': return (env) => (env[ls] <= rLit ? 1 : 0);
+            case '>': return (env) => (env[ls] > rLit ? 1 : 0);
+            case '>=': return (env) => (env[ls] >= rLit ? 1 : 0);
+            case '==': return (env) => (env[ls] === rLit ? 1 : 0);
+            case '!=': return (env) => (env[ls] !== rLit ? 1 : 0);
+          }
+        } else if (lIsNum && rIsReg) {
+          switch (expr.op) {
+            case '+': return (env) => lLit + env[rs];
+            case '-': return (env) => lLit - env[rs];
+            case '*': return (env) => lLit * env[rs];
+            case '/': return (env) => { const rv = env[rs]; return rv === 0 ? 0 : lLit / rv; };
+            case '<': return (env) => (lLit < env[rs] ? 1 : 0);
+            case '<=': return (env) => (lLit <= env[rs] ? 1 : 0);
+            case '>': return (env) => (lLit > env[rs] ? 1 : 0);
+            case '>=': return (env) => (lLit >= env[rs] ? 1 : 0);
+            case '==': return (env) => (lLit === env[rs] ? 1 : 0);
+            case '!=': return (env) => (lLit !== env[rs] ? 1 : 0);
+          }
+        }
+
+        const l = compileExpr(le, depth + 1);
+        const r = compileExpr(re, depth + 1);
+        switch (expr.op) {
+          case '+': return (env) => l(env) + r(env);
+          case '-': return (env) => l(env) - r(env);
+          case '*': return (env) => l(env) * r(env);
+          case '/': return (env) => { const rv = r(env); return rv === 0 ? 0 : l(env) / rv; };
+          case '%': return (env) => safeMod(l(env), r(env));
+          case '^': return (env) => safePow(l(env), r(env));
+          case '<': return (env) => (l(env) < r(env) ? 1 : 0);
+          case '<=': return (env) => (l(env) <= r(env) ? 1 : 0);
+          case '>': return (env) => (l(env) > r(env) ? 1 : 0);
+          case '>=': return (env) => (l(env) >= r(env) ? 1 : 0);
+          case '==': return (env) => (l(env) === r(env) ? 1 : 0);
+          case '!=': return (env) => (l(env) !== r(env) ? 1 : 0);
+          case '&&': return (env) => (l(env) !== 0 ? (r(env) !== 0 ? 1 : 0) : 0);
+          case '||': return (env) => (l(env) !== 0 ? 1 : (r(env) !== 0 ? 1 : 0));
+          default: return () => 0;
+        }
+      }
+      case 'ternary': {
+        const c = compileExpr(expr.condition, depth + 1);
+        const a = compileExpr(expr.consequent, depth + 1);
+        const b = compileExpr(expr.alternate, depth + 1);
+        return (env) => (c(env) !== 0 ? a(env) : b(env));
+      }
+      case 'array': {
+        const f0 = expr.elements[0] ? compileExpr(expr.elements[0], depth + 1) : () => 0;
+        return f0;
+      }
+      case 'index': {
+        const idxFn = compileExpr(expr.index, depth + 1);
+        if (expr.target.type === 'array') {
+          const elemFns = expr.target.elements.map((e) => compileExpr(e, depth + 1));
+          const len = elemFns.length;
+          if (len === 0) return () => 0;
+          return (env) => {
+            const rawIdx = Math.floor(idxFn(env));
+            const i = rawIdx < 0 ? 0 : rawIdx >= len ? len - 1 : rawIdx;
+            return elemFns[i](env);
+          };
+        }
+        if (expr.target.type === 'ident') {
+          const meta = varArrayMeta.get(expr.target.name);
+          if (meta && meta.len > 0) {
+            const base = meta.baseSlot;
+            const last = meta.len - 1;
+            return (env) => {
+              const rawIdx = Math.floor(idxFn(env));
+              const i = rawIdx < 0 ? 0 : rawIdx > last ? last : rawIdx;
+              return env[base + i];
+            };
+          }
+        }
+        return () => 0;
+      }
+      case 'member': {
+        const prop = expr.property;
+        if (prop === 'len' || prop === 'length') {
+          if (expr.object.type === 'array') {
+            const len = expr.object.elements.length;
+            return () => len;
+          }
+          if (expr.object.type === 'ident') {
+            const meta = varArrayMeta.get(expr.object.name);
+            if (meta) {
+              const len = meta.len;
+              return () => len;
+            }
+            const vMeta = varVecMeta.get(expr.object.name);
+            if (vMeta) {
+              const slots = vMeta.slots;
+              if (slots.length === 2) {
+                const s0 = slots[0];
+                const s1 = slots[1];
+                return (env) => Math.hypot(env[s0], env[s1]);
+              }
+              if (slots.length === 3) {
+                const s0 = slots[0];
+                const s1 = slots[1];
+                const s2 = slots[2];
+                return (env) => Math.hypot(env[s0], env[s1], env[s2]);
+              }
+              if (slots.length >= 4) {
+                const s0 = slots[0];
+                const s1 = slots[1];
+                const s2 = slots[2];
+                const s3 = slots[3];
+                return (env) => Math.sqrt(env[s0] * env[s0] + env[s1] * env[s1] + env[s2] * env[s2] + env[s3] * env[s3]);
+              }
+            }
+          }
+          if (expr.object.type === 'call') {
+            const nm = expr.object.name;
+            if (nm === 'vec2' || nm === 'vec3' || nm === 'rgb' || nm === 'rgba') {
+              const argFns = expr.object.args.map((a) => compileExpr(a, depth + 1));
+              return (env) => {
+                let sum = 0;
+                for (let k = 0; k < argFns.length; k++) {
+                  const v = argFns[k](env);
+                  sum += v * v;
+                }
+                return Math.sqrt(sum);
+              };
+            }
+          }
+          return () => 0;
+        }
+        const compIdx =
+          prop === 'x' || prop === 'r' ? 0 : prop === 'y' || prop === 'g' ? 1 : prop === 'z' || prop === 'b' ? 2 : 3;
+        if (expr.object.type === 'call') {
+          const nm = expr.object.name;
+          if (nm === 'palette' || nm === 'gradient') {
+            const palArg = expr.object.args[0];
+            const tFn = expr.object.args[1] ? compileExpr(expr.object.args[1], depth + 1) : () => 0;
+            const stops = palArg?.type === 'ident' ? paletteMap.get(palArg.name) : undefined;
+            if (stops && compIdx < 3) {
+              const ci = compIdx as 0 | 1 | 2;
+              return (env) => samplePaletteStops(stops, tFn(env))[ci];
+            }
+            return () => 0;
+          }
+          if (nm === 'vec2' || nm === 'vec3' || nm === 'rgb' || nm === 'rgba') {
+            const a = expr.object.args[compIdx];
+            return a ? compileExpr(a, depth + 1) : () => (compIdx === 3 ? 1 : 0);
+          }
+          if (nm === 'cmyk' || nm === 'hex' || nm === 'hsv' || nm === 'hsl' || nm === 'yuv') {
+            const spec = registry.get(nm.toUpperCase());
+            if (spec && compIdx < 4) {
+              const argFns = expr.object.args.map((a) => compileExpr(a, depth + 1));
+              const comps = new Array<number>(argFns.length);
+              return (env) => {
+                for (let k = 0; k < argFns.length; k++) comps[k] = argFns[k](env);
+                return spec.toRgba(comps)[compIdx];
+              };
+            }
+          }
+        }
+        if (expr.object.type === 'ident') {
+          const vMeta = varVecMeta.get(expr.object.name);
+          if (vMeta && compIdx < vMeta.slots.length) {
+            const s = vMeta.slots[compIdx];
+            return (env) => env[s];
+          }
+        }
+        return compileExpr(expr.object, depth + 1);
+      }
+      case 'compose': {
+        const seed = compileExpr(expr.steps[0].expr, depth + 1);
+        const steps = expr.steps.slice(1).map((s) => ({
+          op: s.op,
+          fn: compileExpr(s.expr, depth + 1),
+        }));
+        return (env) => {
+          let acc = seed(env);
+          for (let i = 0; i < steps.length; i++) {
+            const rhs = steps[i].fn(env);
+            switch (steps[i].op) {
+              case '+': acc += rhs; break;
+              case '-': acc -= rhs; break;
+              case '*': acc *= rhs; break;
+              case '/': acc = rhs === 0 ? 0 : acc / rhs; break;
+              case '%': acc = rhs === 0 ? 0 : ((acc % rhs) + rhs) % rhs; break;
+              case '^': acc = Math.pow(acc > 0 ? acc : 0, rhs); break;
+            }
+          }
+          return Number.isFinite(acc) ? acc : 0;
+        };
+      }
+      case 'call': {
+        if ((expr.name === 'sample' || expr.name === 'prev') && expr.args.length >= 1) {
+          return compileExpr(expr.args[0], depth + 1);
+        }
+        if (expr.name === 'prev_frame' || expr.name === 'prev_frame_uv' || expr.name === 'sample_img') {
+          return () => 0;
+        }
+
+        if (
+          (expr.name === 'palette_r' ||
+            expr.name === 'palette_g' ||
+            expr.name === 'palette_b' ||
+            expr.name === 'gradient_r' ||
+            expr.name === 'gradient_g' ||
+            expr.name === 'gradient_b') &&
+          expr.args.length >= 2
+        ) {
+          const palArg = expr.args[0];
+          const tFn = compileExpr(expr.args[1], depth + 1);
+          const stops = palArg.type === 'ident' ? paletteMap.get(palArg.name) : undefined;
+          const ch = expr.name.endsWith('_r') ? 0 : expr.name.endsWith('_g') ? 1 : 2;
+          if (stops) return (env) => samplePaletteStops(stops, tFn(env))[ch];
+          return () => 0;
+        }
+
+        const userFn = fnMap.get(expr.name);
+        if (userFn) {
+          const n = userFn.params.length;
+          const pSlots = new Int32Array(n);
+          for (let i = 0; i < n; i++) pSlots[i] = getSlot(userFn.params[i]);
+          const compiledArgs = userFn.params.map((_, i) =>
+            expr.args[i] ? compileExpr(expr.args[i], depth + 1) : () => 0
+          );
+          const bodyThunk = compileExpr(userFn.body, depth + 1);
+          // Fast zero-alloc scratch for non-reentrant calls; stack-safe fallback for nested f(f(x))
+          const saved = new Float64Array(n);
+          const evaled = new Float64Array(n);
+          let inUse = false;
+          return (env) => {
+            if (!inUse) {
+              inUse = true;
+              try {
+                for (let i = 0; i < n; i++) evaled[i] = compiledArgs[i](env);
+                for (let i = 0; i < n; i++) {
+                  const s = pSlots[i];
+                  saved[i] = env[s];
+                  env[s] = evaled[i];
+                }
+                const res = bodyThunk(env);
+                for (let i = 0; i < n; i++) env[pSlots[i]] = saved[i];
+                return Number.isFinite(res) ? res : 0;
+              } finally {
+                inUse = false;
+              }
+            }
+            const localEval = new Float64Array(n);
+            const localSave = new Float64Array(n);
+            for (let i = 0; i < n; i++) localEval[i] = compiledArgs[i](env);
+            for (let i = 0; i < n; i++) {
+              const s = pSlots[i];
+              localSave[i] = env[s];
+              env[s] = localEval[i];
+            }
+            const res = bodyThunk(env);
+            for (let i = 0; i < n; i++) env[pSlots[i]] = localSave[i];
+            return Number.isFinite(res) ? res : 0;
+          };
+        }
+
+        // Inline fast-paths for the hottest stdlib math primitives
+        const argc = expr.args.length;
+        if (argc === 1) {
+          const a0 = compileExpr(expr.args[0], depth + 1);
+          switch (expr.name) {
+            case 'sin': return (env) => Math.sin(a0(env));
+            case 'cos': return (env) => Math.cos(a0(env));
+            case 'abs': return (env) => Math.abs(a0(env));
+            case 'floor': return (env) => Math.floor(a0(env));
+            case 'ceil': return (env) => Math.ceil(a0(env));
+            case 'round': return (env) => Math.round(a0(env));
+            case 'fract': return (env) => { const v = a0(env); return v - Math.floor(v); };
+            case 'sqrt': return (env) => { const v = a0(env); return v > 0 ? Math.sqrt(v) : 0; };
+            case 'exp': return (env) => Math.exp(fastClamp(a0(env), -40, 40));
+            case 'log': return (env) => { const v = a0(env); return Math.log(v > 1e-9 ? v : 1e-9); };
+            case 'tanh': return (env) => Math.tanh(a0(env));
+            case 'sign': return (env) => Math.sign(a0(env));
+          }
+        } else if (argc === 2) {
+          const a0 = compileExpr(expr.args[0], depth + 1);
+          const a1 = compileExpr(expr.args[1], depth + 1);
+          switch (expr.name) {
+            case 'hypot': return (env) => Math.hypot(a0(env), a1(env));
+            case 'atan2': return (env) => Math.atan2(a0(env), a1(env));
+            case 'min': return (env) => { const x = a0(env); const y = a1(env); return x < y ? x : y; };
+            case 'max': return (env) => { const x = a0(env); const y = a1(env); return x > y ? x : y; };
+            case 'step': return (env) => (a1(env) < a0(env) ? 0 : 1);
+            case 'pow': return (env) => safePow(a0(env), a1(env));
+            case 'mod': return (env) => safeMod(a0(env), a1(env));
+          }
+        } else if (argc === 3) {
+          const a0 = compileExpr(expr.args[0], depth + 1);
+          const a1 = compileExpr(expr.args[1], depth + 1);
+          const a2 = compileExpr(expr.args[2], depth + 1);
+          switch (expr.name) {
+            case 'clamp': return (env) => fastClamp(a0(env), a1(env), a2(env));
+            case 'mix':
+            case 'lerp':
+              return (env) => {
+                const x = a0(env);
+                const y = a1(env);
+                return x + (y - x) * a2(env);
+              };
+            case 'smoothstep': return (env) => {
+              const e0 = a0(env);
+              const e1 = a1(env);
+              const x = a2(env);
+              if (e0 === e1) return x < e0 ? 0 : 1;
+              const u = fastClamp((x - e0) / (e1 - e0), 0, 1);
+              return u * u * (3 - 2 * u);
+            };
+          }
+        }
+
+        const std = SCALAR_FUNCTIONS[expr.name];
+        if (!std) return () => 0;
+        const fn = std.fn;
+        if (argc === 0) {
+          return () => {
+            const res = fn();
+            return Number.isFinite(res) ? res : 0;
+          };
+        }
+        if (argc === 1) {
+          const a0 = compileExpr(expr.args[0], depth + 1);
+          return (env) => {
+            const res = fn(a0(env));
+            return Number.isFinite(res) ? res : 0;
+          };
+        }
+        if (argc === 2) {
+          const a0 = compileExpr(expr.args[0], depth + 1);
+          const a1 = compileExpr(expr.args[1], depth + 1);
+          return (env) => {
+            const res = fn(a0(env), a1(env));
+            return Number.isFinite(res) ? res : 0;
+          };
+        }
+        if (argc === 3) {
+          const a0 = compileExpr(expr.args[0], depth + 1);
+          const a1 = compileExpr(expr.args[1], depth + 1);
+          const a2 = compileExpr(expr.args[2], depth + 1);
+          return (env) => {
+            const res = fn(a0(env), a1(env), a2(env));
+            return Number.isFinite(res) ? res : 0;
+          };
+        }
+        const argThunks = expr.args.map((a) => compileExpr(a, depth + 1));
+        const scratch = new Array<number>(argc);
+        return (env) => {
+          for (let i = 0; i < argc; i++) scratch[i] = argThunks[i](env);
+          const res = fn(...scratch);
+          return Number.isFinite(res) ? res : 0;
+        };
+      }
+    }
+  };
+
+  // Pre-compile init variables
+  const initVarThunks = initVarDefs.map((v) => ({
+    slot: v.slot,
+    thunk: compileExpr(v.expr),
+  }));
+
+  // Separate top-level static / frame-uniform operations so tight loops skip them entirely
+  const staticOps: FbmslOperation[] = [];
+  const frameUniformOps: FbmslOperation[] = [];
+  const hotOps: FbmslOperation[] = [];
+  for (const op of allOps) {
+    if (
+      op.kind === 'variable' &&
+      staticVarNames.has(op.target) &&
+      !varArrayMeta.has(op.target) &&
+      !varVecMeta.has(op.target)
+    ) {
+      staticOps.push(op);
+    } else if (
+      op.kind === 'variable' &&
+      frameUniformVarNames.has(op.target) &&
+      !varArrayMeta.has(op.target) &&
+      !varVecMeta.has(op.target)
+    ) {
+      frameUniformOps.push(op);
+    } else {
+      hotOps.push(op);
+    }
+  }
+
+  const trackLastVal = program.render.mode === 'audio';
+
+  // Pre-compile process operations into direct register-slot runners
+  const compileOpList = (list: FbmslOperation[]): OpRunner => {
+    const runners: OpRunner[] = list.map((op) => {
+      if (op.kind === 'break') {
+        return (_env, capture) => {
+          capture.loopControl = 1;
+        };
+      }
+      if (op.kind === 'continue') {
+        return (_env, capture) => {
+          capture.loopControl = 2;
+        };
+      }
+      if (op.kind === 'if' && op.branches) {
+        if (op.branches.length === 1 && (!op.elseBody || op.elseBody.length === 0)) {
+          const cond = compileExpr(op.branches[0].condition);
+          const bodyRun = compileOpList(op.branches[0].body);
+          return (env, capture) => {
+            if (cond(env) !== 0) bodyRun(env, capture);
+          };
+        }
+        const branches = op.branches.map((br) => ({
+          cond: compileExpr(br.condition),
+          run: compileOpList(br.body),
+        }));
+        const elseRun = op.elseBody ? compileOpList(op.elseBody) : null;
+        return (env, capture) => {
+          for (let b = 0; b < branches.length; b++) {
+            if (branches[b].cond(env) !== 0) {
+              branches[b].run(env, capture);
+              return;
+            }
+          }
+          if (elseRun) elseRun(env, capture);
+        };
+      }
+
+      if (op.kind === 'for' && op.loop) {
+        const startFn = compileExpr(op.loop.start);
+        const endFn = compileExpr(op.loop.end);
+        const stepFn = op.loop.step ? compileExpr(op.loop.step) : () => 1;
+        const lvSlot = getSlot(op.loop.varName);
+        const isCountLoop = Boolean(op.loop.isCountLoop);
+        const earlyExit = getExactEarlyExitGuard(op);
+        if (earlyExit) {
+          const guardCond = compileExpr(earlyExit.condition);
+          const guardBody = compileOpList(earlyExit.body);
+          return (env, capture) => {
+            const start = startFn(env);
+            const end = endFn(env);
+            const step = stepFn(env);
+            if (
+              Math.abs(step) < 1e-9 ||
+              !Number.isFinite(start) ||
+              !Number.isFinite(end) ||
+              !Number.isFinite(step)
+            ) {
+              return;
+            }
+            let val = start;
+            for (let iter = 0; iter < 256; iter++) {
+              if (isCountLoop) {
+                if (val >= end) break;
+              } else if (step > 0 ? val > end : val < end) {
+                break;
+              }
+              if (guardCond(env) === 0) break;
+              env[lvSlot] = val;
+              guardBody(env, capture);
+              val += step;
+            }
+          };
+        }
+
+        const bodyRun = compileOpList(op.body ?? []);
+        return (env, capture) => {
+          const start = startFn(env);
+          const end = endFn(env);
+          const step = stepFn(env);
+          if (
+            Math.abs(step) < 1e-9 ||
+            !Number.isFinite(start) ||
+            !Number.isFinite(end) ||
+            !Number.isFinite(step)
+          ) {
+            return;
+          }
+          let val = start;
+          for (let iter = 0; iter < 256; iter++) {
+            if (isCountLoop) {
+              if (val >= end) break;
+            } else if (step > 0 ? val > end : val < end) {
+              break;
+            }
+            env[lvSlot] = val;
+            bodyRun(env, capture);
+            if (capture.loopControl === 1) {
+              capture.loopControl = 0;
+              break;
+            }
+            if (capture.loopControl === 2) {
+              capture.loopControl = 0;
+            }
+            val += step;
+          }
+        };
+      }
+
+      if (op.kind === 'output') {
+        if (
+          op.expr.type === 'call' &&
+          (op.expr.name === 'palette' || op.expr.name === 'gradient') &&
+          op.expr.args.length >= 2
+        ) {
+          const palArg = op.expr.args[0];
+          const tFn = compileExpr(op.expr.args[1]);
+          const stops = palArg.type === 'ident' ? paletteMap.get(palArg.name) : undefined;
+          return (env, capture) => {
+            const rgb = stops ? samplePaletteStops(stops, tFn(env)) : ([0, 0, 0] as [number, number, number]);
+            capture.hasOutput = true;
+            capture.hasVisualRgba = true;
+            capture.visR = applyRenderTone(rgb[0]);
+            capture.visG = applyRenderTone(rgb[1]);
+            capture.visB = applyRenderTone(rgb[2]);
+            capture.visA = 1;
+          };
+        }
+        if (op.expr.type === 'call' && COLOR_OUT_NAMES.has(op.expr.name)) {
+          const name = op.expr.name;
+          if (name === 'rgb' || name === 'rgba') {
+            const c0 = op.expr.args[0] ? compileExpr(op.expr.args[0]) : () => 0;
+            const c1 = op.expr.args[1] ? compileExpr(op.expr.args[1]) : () => 0;
+            const c2 = op.expr.args[2] ? compileExpr(op.expr.args[2]) : () => 0;
+            const c3 = op.expr.args[3] ? compileExpr(op.expr.args[3]) : null;
+            return (env, capture) => {
+              capture.hasOutput = true;
+              capture.hasVisualRgba = true;
+              capture.visR = applyRenderTone(c0(env));
+              capture.visG = applyRenderTone(c1(env));
+              capture.visB = applyRenderTone(c2(env));
+              capture.visA = c3 ? clamp01(c3(env)) : 1;
+            };
+          }
+          if (name === 'gray') {
+            const gFn = op.expr.args[0] ? compileExpr(op.expr.args[0]) : () => 0;
+            return (env, capture) => {
+              const g = applyRenderTone(gFn(env));
+              capture.hasOutput = true;
+              capture.hasVisualRgba = true;
+              capture.visR = g;
+              capture.visG = g;
+              capture.visB = g;
+              capture.visA = 1;
+            };
+          }
+          const spec = registry.get(name.toUpperCase()) ?? csSpec;
+          const argFns = op.expr.args.map((a) => compileExpr(a));
+          const comps = new Array<number>(argFns.length);
+          return (env, capture) => {
+            for (let i = 0; i < argFns.length; i++) comps[i] = argFns[i](env);
+            const rgba = spec.toRgba(comps);
+            capture.hasOutput = true;
+            capture.hasVisualRgba = true;
+            capture.visR = applyRenderTone(rgba[0]);
+            capture.visG = applyRenderTone(rgba[1]);
+            capture.visB = applyRenderTone(rgba[2]);
+            capture.visA = rgba[3];
+          };
+        }
+
+        if (op.expr.type === 'call' && CURVE_OUT_NAMES.has(op.expr.name)) {
+          const name = op.expr.name;
+          const a0 = op.expr.args[0] ? compileExpr(op.expr.args[0]) : () => 0;
+          const a1 = op.expr.args[1] ? compileExpr(op.expr.args[1]) : () => 0;
+          if (name === 'vec2') {
+            return (env, capture) => {
+              capture.hasOutput = true;
+              capture.hasCurveXY = true;
+              capture.curX = a0(env) + id.xOffset;
+              capture.curY = a1(env) + id.yOffset;
+            };
+          }
+          return (env, capture) => {
+            const rad = a0(env);
+            const ang = a1(env);
+            capture.hasOutput = true;
+            capture.hasCurveXY = true;
+            capture.curX = rad * Math.cos(ang) + id.xOffset;
+            capture.curY = rad * Math.sin(ang) + id.yOffset;
+          };
+        }
+
+        const valFn = compileExpr(op.expr);
+        return (env, capture) => {
+          const val = valFn(env);
+          capture.hasOutput = true;
+          capture.lastVal = val;
+          capture.lastOutVal = val;
+        };
+      }
+
+      const targetSlot = getSlot(op.target);
+      if (op.expr.type === 'array' && varArrayMeta.has(op.target)) {
+        const meta = varArrayMeta.get(op.target)!;
+        const elemFns = op.expr.elements.map((e) => compileExpr(e));
+        const base = meta.baseSlot;
+        return (env) => {
+          for (let k = 0; k < elemFns.length; k++) {
+            env[base + k] = elemFns[k](env);
+          }
+          env[targetSlot] = elemFns.length > 0 ? env[base] : 0;
+        };
+      }
+      if (op.expr.type === 'call' && varVecMeta.has(op.target)) {
+        const vMeta = varVecMeta.get(op.target)!;
+        if (op.expr.name === 'palette' || op.expr.name === 'gradient') {
+          const palArg = op.expr.args[0];
+          const tFn = op.expr.args[1] ? compileExpr(op.expr.args[1]) : () => 0;
+          const stops = palArg?.type === 'ident' ? paletteMap.get(palArg.name) : undefined;
+          const s0 = vMeta.slots[0];
+          const s1 = vMeta.slots[1];
+          const s2 = vMeta.slots[2];
+          return (env) => {
+            const rgb = stops ? samplePaletteStops(stops, tFn(env)) : ([0, 0, 0] as [number, number, number]);
+            env[s0] = rgb[0];
+            env[s1] = rgb[1];
+            env[s2] = rgb[2];
+            env[targetSlot] = rgb[0];
+          };
+        }
+        if (
+          op.expr.name === 'cmyk' ||
+          op.expr.name === 'hex' ||
+          op.expr.name === 'hsv' ||
+          op.expr.name === 'hsl' ||
+          op.expr.name === 'yuv'
+        ) {
+          const spec = registry.get(op.expr.name.toUpperCase());
+          if (spec) {
+            const argFns = op.expr.args.map((a) => compileExpr(a));
+            const comps = new Array<number>(argFns.length);
+            const slots = vMeta.slots;
+            return (env) => {
+              for (let k = 0; k < argFns.length; k++) comps[k] = argFns[k](env);
+              const rgba = spec.toRgba(comps);
+              for (let k = 0; k < slots.length; k++) env[slots[k]] = rgba[k] ?? 0;
+              env[targetSlot] = slots.length > 0 ? env[slots[0]] : 0;
+            };
+          }
+        }
+        const argFns = vMeta.slots.map((_, k) => (op.expr.type === 'call' && op.expr.args[k] ? compileExpr(op.expr.args[k]) : () => 0));
+        const slots = vMeta.slots;
+        return (env) => {
+          for (let k = 0; k < slots.length; k++) {
+            env[slots[k]] = argFns[k](env);
+          }
+          env[targetSlot] = slots.length > 0 ? env[slots[0]] : 0;
+        };
+      }
+      if (!trackLastVal) {
+        if (op.expr.type === 'number') {
+          const lit = op.expr.value;
+          return (env) => { env[targetSlot] = lit; };
+        }
+        if (op.expr.type === 'ident' && !(op.expr.name in MATH_CONSTANTS)) {
+          const srcSlot = getSlot(op.expr.name);
+          return (env) => { env[targetSlot] = env[srcSlot]; };
+        }
+        const valFn = compileExpr(op.expr);
+        return (env) => { env[targetSlot] = valFn(env); };
+      }
+      const valFn = compileExpr(op.expr);
+      return (env, capture) => {
+        const val = valFn(env);
+        env[targetSlot] = val;
+        capture.lastVal = val;
+      };
+    });
+
+    if (runners.length === 0) return () => {};
+    if (runners.length === 1) return runners[0];
+    return (env, capture) => {
+      for (let i = 0; i < runners.length; i++) {
+        runners[i](env, capture);
+        if (capture.loopControl !== 0) return;
+      }
+    };
+  };
+
+  const runStaticOps = compileOpList(staticOps);
+  const runFrameUniformOps = compileOpList(frameUniformOps);
+  const runHotOps = compileOpList(hotOps);
+  const runAllOpsOrdered = compileOpList(allOps);
+
+  const channelSlotIds = new Int32Array(channelSlots.length);
+  for (let i = 0; i < channelSlots.length; i++) channelSlotIds[i] = channelSlots[i].slot;
+  const channelScratch = new Array<number>(channelSlots.length);
+  const isAvMode = program.render.mode === 'av';
+
+  const slotCount = slotMap.size;
+  const scratchCapture = makeCapture();
+  const baseRegs = new Float64Array(slotCount);
+  const workRegs = new Float64Array(slotCount);
+  const tempRgba = new Float64Array(4);
+
+  const fillBaseRegs = (params: Record<string, number>, out: RegEnv): void => {
+    out.fill(0);
+    for (let i = 0; i < paramSlots.length; i++) {
+      const ps = paramSlots[i];
+      const pv = params[ps.name];
+      out[ps.slot] = pv !== undefined ? pv : ps.defaultValue;
+    }
+    for (let i = 0; i < channelSlots.length; i++) {
+      out[channelSlots[i].slot] = channelSlots[i].initValue;
+    }
+    for (let i = 0; i < initVarThunks.length; i++) {
+      out[initVarThunks[i].slot] = initVarThunks[i].thunk(out);
+    }
+    for (let i = 0; i < sampleSlots.length; i++) {
+      out[sampleSlots[i]] = 0;
+    }
+    if (staticOps.length > 0) {
+      resetCapture(scratchCapture);
+      runStaticOps(out, scratchCapture);
+    }
+  };
+
+  const evalVisualPoint = (
+    x: number,
+    y: number,
+    u: number,
+    v: number,
+    effT: number,
+    effFrame: number,
+    workEnv: RegEnv,
+    outRgba: Float64Array
+  ) => {
+    const effX = x + id.xOffset;
+    const effY = y + id.yOffset;
+    workEnv[sX] = effX;
+    workEnv[sY] = effY;
+    workEnv[sU] = u;
+    workEnv[sV] = v;
+    workEnv[sT] = effT;
+    workEnv[sTime] = effT;
+    workEnv[sFrame] = effFrame;
+    if (usesR) workEnv[sR] = Math.hypot(effX, effY);
+    if (usesTheta) workEnv[sTheta] = Math.atan2(effY, effX);
+
+    resetCapture(scratchCapture);
+    runHotOps(workEnv, scratchCapture);
+
+    if (scratchCapture.hasVisualRgba) {
+      outRgba[0] = scratchCapture.visR;
+      outRgba[1] = scratchCapture.visG;
+      outRgba[2] = scratchCapture.visB;
+      outRgba[3] = scratchCapture.visA;
+      return;
+    }
+
+    for (let i = 0; i < channelSlotIds.length; i++) {
+      channelScratch[i] = workEnv[channelSlotIds[i]];
+    }
+    const rgba = csSpec.toRgba(channelScratch);
+    outRgba[0] = applyRenderTone(rgba[0]);
+    outRgba[1] = applyRenderTone(rgba[1]);
+    outRgba[2] = applyRenderTone(rgba[2]);
+    outRgba[3] = rgba[3];
+  };
+
+  const hasScalarOutputOp = (list: FbmslOperation[]): boolean => {
+    for (const op of list) {
+      if (op.kind === 'output') {
+        if (
+          !(
+            op.expr.type === 'call' &&
+            (COLOR_OUT_NAMES.has(op.expr.name) ||
+              CURVE_OUT_NAMES.has(op.expr.name) ||
+              op.expr.name === 'palette' ||
+              op.expr.name === 'gradient')
+          )
+        ) {
+          return true;
+        }
+      } else if (op.kind === 'if') {
+        if (op.branches?.some((b) => hasScalarOutputOp(b.body))) return true;
+        if (op.elseBody && hasScalarOutputOp(op.elseBody)) return true;
+      } else if (op.kind === 'for' && op.body && hasScalarOutputOp(op.body)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const isCurveAudioMode = program.render.mode === 'curve' && hasScalarOutputOp(allOps);
+
+  const evalAudioSample = (
+    effT: number,
+    effFrame: number,
+    sampleIdx: number,
+    sr: number,
+    dur: number,
+    workEnv: RegEnv
+  ): number => {
+    workEnv[sT] = effT;
+    workEnv[sTime] = effT;
+    workEnv[sI] = sampleIdx;
+    workEnv[sSr] = sr;
+    workEnv[sDur] = dur;
+    workEnv[sFrame] = effFrame;
+
+    resetCapture(scratchCapture);
+    if (frameUniformOps.length > 0) runFrameUniformOps(workEnv, scratchCapture);
+    runHotOps(workEnv, scratchCapture);
+
+    const finalVal =
+      isAvMode || isCurveAudioMode
+        ? scratchCapture.lastOutVal !== null
+          ? scratchCapture.lastOutVal
+          : workEnv[sAudio] || workEnv[sSound] || 0
+        : scratchCapture.lastVal;
+    if (renderClamp) {
+      return Number.isFinite(finalVal) ? fastClamp(finalVal, -1, 1) : 0;
+    }
+    return Number.isFinite(finalVal) ? finalVal : 0;
+  };
+
+  const evalCurvePoint = (
+    u: number,
+    s: number,
+    effT: number,
+    effFrame: number,
+    workEnv: RegEnv,
+    outXY: Float64Array
+  ) => {
+    workEnv[sU] = u;
+    workEnv[sS] = s;
+    workEnv[sT] = effT;
+    workEnv[sTime] = effT;
+    workEnv[sFrame] = effFrame;
+
+    resetCapture(scratchCapture);
+    runHotOps(workEnv, scratchCapture);
+
+    if (scratchCapture.hasCurveXY) {
+      outXY[0] = scratchCapture.curX;
+      outXY[1] = scratchCapture.curY;
+      return;
+    }
+
+    outXY[0] = workEnv[channelSlotIds[0]] + id.xOffset;
+    outXY[1] = (channelSlotIds.length > 1 ? workEnv[channelSlotIds[1]] : 0) + id.yOffset;
+  };
+
+  const compatProgram = {
+    type: 'program' as const,
+    name: program.name,
+    domain:
+      program.render.mode === 'av'
+        ? ('av' as const)
+        : program.render.mode === 'audio'
+        ? ('audio' as const)
+        : program.render.mode === 'curve'
+        ? ('curve' as const)
+        : ('field' as const),
+    title: program.title,
+    duration: id.duration,
+    params: program.init.params.map((p) => ({ type: 'param' as const, ...p })),
+    bindings: [],
+    output: { type: 'number' as const, value: 0, span: { line: 1, column: 1, offset: 0, length: 0 } },
+    sourceDialect: program.variant,
+  };
+
+  return {
+    optimization: optResult?.stats,
+    hasAudio: program.render.mode === 'audio' || isAvMode || isCurveAudioMode,
+    program: compatProgram,
+    prepareParams: () => {},
+    evaluateField(x, y, u, v, t, params, outRgb) {
+      fillBaseRegs(params, workRegs);
+      const effT = t + id.timeOffset;
+      const effFrame = Math.floor(effT * id.fps) + id.frameOffset;
+      const effX = x + id.xOffset;
+      const effY = y + id.yOffset;
+      workRegs[sX] = effX;
+      workRegs[sY] = effY;
+      workRegs[sU] = u;
+      workRegs[sV] = v;
+      workRegs[sT] = effT;
+      workRegs[sTime] = effT;
+      workRegs[sFrame] = effFrame;
+      workRegs[sR] = Math.hypot(effX, effY);
+      workRegs[sTheta] = Math.atan2(effY, effX);
+      resetCapture(scratchCapture);
+      if (frameUniformOps.length > 0) runFrameUniformOps(workRegs, scratchCapture);
+      resetCapture(scratchCapture);
+      runHotOps(workRegs, scratchCapture);
+      if (scratchCapture.hasVisualRgba) {
+        outRgb[0] = scratchCapture.visR;
+        outRgb[1] = scratchCapture.visG;
+        outRgb[2] = scratchCapture.visB;
+        return;
+      }
+      for (let i = 0; i < channelSlotIds.length; i++) {
+        channelScratch[i] = workRegs[channelSlotIds[i]];
+      }
+      const rgba = csSpec.toRgba(channelScratch);
+      outRgb[0] = applyRenderTone(rgba[0]);
+      outRgb[1] = applyRenderTone(rgba[1]);
+      outRgb[2] = applyRenderTone(rgba[2]);
+    },
+    evaluateAudio(t, i, sr, dur, params) {
+      fillBaseRegs(params, workRegs);
+      const effT = t + id.timeOffset;
+      const effFrame = Math.floor(effT * id.fps) + id.frameOffset;
+      return evalAudioSample(effT, effFrame, i, sr, dur, workRegs);
+    },
+    evaluateCurve(u, s, t, params, outXY) {
+      fillBaseRegs(params, workRegs);
+      const effT = t + id.timeOffset;
+      const effFrame = Math.floor(effT * id.fps) + id.frameOffset;
+      workRegs[sT] = effT;
+      workRegs[sTime] = effT;
+      workRegs[sFrame] = effFrame;
+      if (frameUniformOps.length > 0) {
+        resetCapture(scratchCapture);
+        runFrameUniformOps(workRegs, scratchCapture);
+      }
+      evalCurvePoint(u, s, effT, effFrame, workRegs, outXY);
+    },
+    renderFieldBuffer(width, height, t, params, pixels) {
+      fillBaseRegs(params, baseRegs);
+      const effT = t + id.timeOffset;
+      const effFrame = Math.floor(effT * id.fps) + id.frameOffset;
+      baseRegs[sT] = effT;
+      baseRegs[sTime] = effT;
+      baseRegs[sFrame] = effFrame;
+      // Run frame-uniform ops ONCE per frame instead of once per pixel!
+      if (frameUniformOps.length > 0) {
+        resetCapture(scratchCapture);
+        runFrameUniformOps(baseRegs, scratchCapture);
+      }
+      const invW = width > 1 ? 1 / (width - 1) : 1;
+      const invH = height > 1 ? 1 / (height - 1) : 1;
+      const scaleX = width >= height ? width / Math.max(1, height) : 1;
+      const scaleY = height > width ? height / Math.max(1, width) : 1;
+      let offset = 0;
+      for (let py = 0; py < height; py++) {
+        const v = py * invH;
+        const y = (1 - 2 * v) * scaleY;
+        for (let px = 0; px < width; px++) {
+          const u = px * invW;
+          const x = (2 * u - 1) * scaleX;
+          workRegs.set(baseRegs);
+          evalVisualPoint(x, y, u, v, effT, effFrame, workRegs, tempRgba);
+          pixels[offset++] = (clamp01(tempRgba[0]) * 255) | 0;
+          pixels[offset++] = (clamp01(tempRgba[1]) * 255) | 0;
+          pixels[offset++] = (clamp01(tempRgba[2]) * 255) | 0;
+          pixels[offset++] = (clamp01(tempRgba[3]) * 255) | 0;
+        }
+      }
+    },
+    renderAudioBuffer(sampleCount, sampleRate, params) {
+      fillBaseRegs(params, baseRegs);
+      const buf = new Float32Array(sampleCount);
+      const dur = id.duration || sampleCount / sampleRate;
+      const invSr = 1 / sampleRate;
+      baseRegs[sSr] = sampleRate;
+      baseRegs[sDur] = dur;
+      for (let i = 0; i < sampleCount; i++) {
+        const effT = i * invSr + id.timeOffset;
+        const effFrame = Math.floor(effT * id.fps) + id.frameOffset;
+        workRegs.set(baseRegs);
+        buf[i] = evalAudioSample(effT, effFrame, i, sampleRate, dur, workRegs);
+      }
+      return buf;
+    },
+    renderCurvePoints(sampleCount, t, params) {
+      fillBaseRegs(params, baseRegs);
+      const effT = t + id.timeOffset;
+      const effFrame = Math.floor(effT * id.fps) + id.frameOffset;
+      baseRegs[sT] = effT;
+      baseRegs[sTime] = effT;
+      baseRegs[sFrame] = effFrame;
+      if (frameUniformOps.length > 0) {
+        resetCapture(scratchCapture);
+        runFrameUniformOps(baseRegs, scratchCapture);
+      }
+      const points = new Float32Array(sampleCount * 2);
+      const denom = Math.max(1, sampleCount - 1);
+      const outXY = new Float64Array(2);
+      for (let i = 0; i < sampleCount; i++) {
+        const u = i / denom;
+        workRegs.set(baseRegs);
+        evalCurvePoint(u, u * Math.PI * 2, effT, effFrame, workRegs, outXY);
+        points[i * 2] = outXY[0];
+        points[i * 2 + 1] = outXY[1];
+      }
+      return points;
+    },
+  };
+
+  // Preserve reference check for TS strict unused check
+  void runAllOpsOrdered;
+}

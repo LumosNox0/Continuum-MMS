@@ -1,0 +1,4 @@
+{
+  "name": "Continuum-MMS",
+  "description": "Mathematical Media System IDE featuring MSLS (Standard) and MSLC (Compact) languages, bidirectional transpilation, IR compilation, and live visual, audio, and parametric synthesis."
+}

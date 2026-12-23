@@ -1,0 +1,41 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Build artifacts
+dist/
+dist-ssr/
+dist-packs/
+dist-msi/
+installer/GeneratedComponents.wxs
+installer/bin/
+installer/obj/
+*.msi
+*.local
+
+# Rust companion renderer
+rust-renderer/target/
+
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Editor & OS metadata
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Temporary / test outputs
+coverage/
+*.tmp
