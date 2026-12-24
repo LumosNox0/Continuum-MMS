@@ -33,6 +33,7 @@ interface FileExportMenuProps {
   onOpenFolder?: () => void;
   onOpenFile: () => void;
   onSaveNative: () => void;
+  onSaveAll?: () => void;
   onCreateFile: (variant: FbmslVariant) => void;
   onExportFormat: (format: ExportFormatId) => void;
   onCopyShareLink?: () => void;
@@ -54,6 +55,7 @@ export const FileExportMenu: React.FC<FileExportMenuProps> = ({
   onOpenFolder,
   onOpenFile,
   onSaveNative,
+  onSaveAll,
   onCreateFile,
   onExportFormat,
   onCopyShareLink,
@@ -133,7 +135,7 @@ export const FileExportMenu: React.FC<FileExportMenuProps> = ({
                 <span className="truncate">{openedFolderName ? `Folder: ${openedFolderName}` : 'Open Folder…'}</span>
               </span>
               <span className="text-[9.5px] shrink-0" style={{ color: 'var(--text-muted)' }}>
-                {openedFolderName ? 'Linked' : 'Required'}
+                {openedFolderName ? 'Linked' : 'Link'}
               </span>
             </button>
           )}
@@ -150,30 +152,57 @@ export const FileExportMenu: React.FC<FileExportMenuProps> = ({
           </button>
           <button
             type="button"
-            disabled={!canSave}
-            title={canSave ? `Save to ${openedFolderName ?? 'folder'}` : 'Open a folder in Explorer first to save files'}
-            onClick={() => {
-              if (canSave) runAndClose(onSaveNative);
-            }}
-            className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors ${
-              canSave ? 'cursor-pointer' : 'opacity-45 cursor-not-allowed'
-            }`}
+            title={
+              openedFolderName
+                ? `Save directly to ${openedFolderName} (Ctrl/Cmd+S)`
+                : 'Save file (Ctrl/Cmd+S) — downloads when no folder is linked'
+            }
+            onClick={() => runAndClose(onSaveNative)}
+            className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors cursor-pointer"
             style={{ color: 'var(--text-primary)' }}
-            onMouseEnter={(e) => {
-              if (canSave) e.currentTarget.style.backgroundColor = 'var(--bg-elevated)';
-            }}
+            onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-elevated)')}
             onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
           >
             <span className="flex items-center gap-2.5 min-w-0">
               <Save className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
               <span className="truncate">
-                {canSave ? 'Save Source' : 'Save Source (open folder)'}
+                {openedFolderName ? 'Save Source to Folder' : 'Save Source File…'}
               </span>
             </span>
             <span className="font-mono-code text-[10px] shrink-0" style={{ color: 'var(--text-muted)' }}>
               .{activeVariant}
             </span>
           </button>
+          {onSaveAll && (
+            <button
+              type="button"
+              disabled={!canSave}
+              title={
+                canSave
+                  ? `Write all workspace folders and files to ${openedFolderName ?? 'folder'} (Ctrl/Cmd+Shift+S)`
+                  : 'Open a folder first to save your entire folder tree'
+              }
+              onClick={() => {
+                if (canSave) runAndClose(onSaveAll);
+              }}
+              className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors ${
+                canSave ? 'cursor-pointer' : 'opacity-45 cursor-not-allowed'
+              }`}
+              style={{ color: 'var(--text-primary)' }}
+              onMouseEnter={(e) => {
+                if (canSave) e.currentTarget.style.backgroundColor = 'var(--bg-elevated)';
+              }}
+              onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <FolderOpen className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
+                <span className="truncate">Save All Folders & Files</span>
+              </span>
+              <span className="font-mono-code text-[9.5px] shrink-0" style={{ color: 'var(--text-muted)' }}>
+                ⌘⇧S
+              </span>
+            </button>
+          )}
           {onCopyShareLink && (
             <button
               type="button"

@@ -355,3 +355,43 @@ export function countFilesInFolder(
   }
   return { folderCount: ids.size - 1, fileCount };
 }
+
+/** Resolves the POSIX-style relative path of a workspace folder (e.g. "fractals/kifs"). */
+export function getFolderRelativePath(
+  folderId: string | null | undefined,
+  folders: WorkspaceFolder[]
+): string {
+  if (!folderId) return '';
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  const parts: string[] = [];
+  const seen = new Set<string>();
+  let cur: string | null = folderId;
+  while (cur && !seen.has(cur)) {
+    seen.add(cur);
+    const f = byId.get(cur);
+    if (!f) break;
+    parts.push(f.name);
+    cur = f.parentId ?? null;
+  }
+  return parts.reverse().join('/');
+}
+
+/** Resolves the POSIX-style relative path for saving a file inside the linked folder. */
+export function getFileRelativePath(
+  file: Pick<WorkspaceProgram, 'filename' | 'parentId' | 'isPreset' | 'diskPath'>,
+  folders: WorkspaceFolder[]
+): string {
+  if (!file.isPreset && file.parentId) {
+    const dir = getFolderRelativePath(file.parentId, folders);
+    return dir ? `${dir}/${file.filename}` : file.filename;
+  }
+  if (file.diskPath) {
+    const segments = file.diskPath.split('/').filter(Boolean);
+    if (segments.length > 0) {
+      segments[segments.length - 1] = file.filename;
+      return segments.join('/');
+    }
+  }
+  return file.filename;
+}
+

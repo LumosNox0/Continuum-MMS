@@ -15,6 +15,7 @@ import {
   ListCollapse,
   Pencil,
   RefreshCw,
+  Save,
   Search,
   Spline,
   Trash2,
@@ -85,12 +86,28 @@ interface SidebarProps {
   onDeleteFolder: (id: string) => void;
   onInsertSnippet: (snippet: string) => void;
   openedFolder?: { name: string; entries: FolderEntry[] } | null;
+  pendingFolderName?: string | null;
+  dirtyFileIds?: ReadonlySet<string>;
   folderError?: string | null;
   onOpenFolder?: () => void;
+  onReconnectFolder?: () => void;
+  onForgetPendingFolder?: () => void;
   onRefreshFolder?: () => void;
+  onSaveAll?: () => void;
   onCloseFolder?: () => void;
   onDismissFolderError?: () => void;
   onOpenDiskFile?: (relativePath: string, name: string) => void;
+  onCreateDiskFile?: (parentPath: string, name: string) => Promise<{ ok: boolean; error?: string }>;
+  onCreateDiskFolder?: (parentPath: string, name: string) => Promise<{ ok: boolean; error?: string }>;
+  onRenameDiskEntry?: (
+    relativePath: string,
+    newName: string,
+    kind: 'file' | 'directory'
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onDeleteDiskEntry?: (
+    relativePath: string,
+    kind: 'file' | 'directory'
+  ) => Promise<{ ok: boolean; error?: string }>;
   width?: number;
 }
 
@@ -124,12 +141,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onDeleteFolder,
   onInsertSnippet,
   openedFolder = null,
+  pendingFolderName = null,
+  dirtyFileIds,
   folderError = null,
   onOpenFolder,
+  onReconnectFolder,
+  onForgetPendingFolder,
   onRefreshFolder,
+  onSaveAll,
   onCloseFolder,
   onDismissFolderError,
   onOpenDiskFile,
+  onCreateDiskFile,
+  onCreateDiskFolder,
+  onRenameDiskEntry,
+  onDeleteDiskEntry,
   width,
 }) => {
   const [tab, setTab] = useState<SidebarTab>('files');
@@ -159,8 +185,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [dropTarget, setDropTarget] = useState<string | null | undefined>(undefined);
   const [moveHint, setMoveHint] = useState<string | null>(null);
   const [expandedDiskDirs, setExpandedDiskDirs] = useState<Record<string, boolean>>({});
+  const [diskDraft, setDiskDraft] = useState<
+    | { mode: 'create-file' | 'create-folder'; parentPath: string; value: string }
+    | { mode: 'rename-file' | 'rename-folder'; relativePath: string; value: string }
+    | null
+  >(null);
+  const [diskDraftError, setDiskDraftError] = useState<string | null>(null);
+  const [confirmDeleteDiskPath, setConfirmDeleteDiskPath] = useState<string | null>(null);
 
   const inlineInputRef = useRef<HTMLInputElement>(null);
+  const diskInputRef = useRef<HTMLInputElement>(null);
   const filterInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -181,6 +215,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
       });
     }
   }, [inlineDraft?.mode, inlineDraft && 'id' in inlineDraft ? inlineDraft.id : inlineDraft?.parentId]);
+
+  useEffect(() => {
+    if (!diskDraft) return;
+    requestAnimationFrame(() => {
+      const el = diskInputRef.current;
+      if (!el) return;
+      el.focus();
+      const dotIdx = el.value.lastIndexOf('.');
+      if (
+        (diskDraft.mode === 'rename-file' || diskDraft.mode === 'create-file') &&
+        dotIdx > 0
+      ) {
+        el.setSelectionRange(0, dotIdx);
+      } else {
+        el.select();
+      }
+    });
+  }, [diskDraft?.mode, diskDraft && 'relativePath' in diskDraft ? diskDraft.relativePath : diskDraft?.parentPath]);
 
   useEffect(() => {
     if (filterOpen) {
@@ -686,6 +738,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 />
               )}
               <span className="truncate flex-1">{file.filename}</span>
+              {dirtyFileIds?.has(file.id) && (
+                <span
+                  title="Unsaved changes"
+                  className="w-1.5 h-1.5 rounded-full shrink-0 group-hover:hidden"
+                  style={{ backgroundColor: '#f59e0b' }}
+                />
+              )}
               <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
                 <button
                   type="button"
@@ -745,70 +804,335 @@ export const Sidebar: React.FC<SidebarProps> = ({
     setExpandedDiskDirs((prev) => ({ ...prev, [relPath]: !prev[relPath] }));
   };
 
-  const renderDiskEntries = (entries: FolderEntry[], depth: number): React.ReactNode => {
-    return entries.map((entry) => {
-      const padLeft = 6 + depth * 12;
-      if (entry.kind === 'directory') {
-        const isOpen = Boolean(expandedDiskDirs[entry.relativePath]);
-        return (
-          <div key={entry.relativePath}>
-            <div
-              onClick={(e) => {
-                e.stopPropagation();
-                toggleDiskDir(entry.relativePath);
-              }}
-              className="flex items-center gap-1 pr-1.5 h-[24px] rounded text-[11px] cursor-pointer hover:bg-white/5 transition-colors"
-              style={{ paddingLeft: `${padLeft}px`, color: 'var(--text-secondary)' }}
-            >
-              {isOpen ? (
-                <ChevronDown className="w-3 h-3 shrink-0 opacity-75" />
-              ) : (
-                <ChevronRight className="w-3 h-3 shrink-0 opacity-75" />
-              )}
-              {isOpen ? (
-                <FolderOpen className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent-primary)' }} />
-              ) : (
-                <Folder className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent-primary)' }} />
-              )}
-              <span className="truncate">{entry.name}</span>
-            </div>
-            {isOpen && entry.children && entry.children.length > 0 && (
-              <div>{renderDiskEntries(entry.children, depth + 1)}</div>
-            )}
-          </div>
-        );
-      }
+  const startDiskCreate = (mode: 'create-file' | 'create-folder', parentPath: string) => {
+    setDiskDraftError(null);
+    setConfirmDeleteDiskPath(null);
+    if (parentPath) setExpandedDiskDirs((prev) => ({ ...prev, [parentPath]: true }));
+    setDiskDraft({
+      mode,
+      parentPath,
+      value: mode === 'create-file' ? `untitled.${defaultNewFileExt()}` : '',
+    });
+  };
 
-      const isFbmsl = isFbmslFilename(entry.name);
-      return (
-        <div
-          key={entry.relativePath}
-          onClick={(e) => {
-            e.stopPropagation();
-            if (isFbmsl && onOpenDiskFile) {
-              onOpenDiskFile(entry.relativePath, entry.name);
+  const commitDiskDraft = async () => {
+    if (!diskDraft) return;
+    const raw = diskDraft.value.trim();
+    if (!raw) {
+      setDiskDraftError('Name cannot be empty.');
+      return;
+    }
+    if (diskDraft.mode === 'create-file' && onCreateDiskFile) {
+      const res = await onCreateDiskFile(diskDraft.parentPath, raw);
+      if (!res.ok) {
+        setDiskDraftError(res.error ?? 'Could not create file.');
+        return;
+      }
+    } else if (diskDraft.mode === 'create-folder' && onCreateDiskFolder) {
+      const res = await onCreateDiskFolder(diskDraft.parentPath, raw);
+      if (!res.ok) {
+        setDiskDraftError(res.error ?? 'Could not create folder.');
+        return;
+      }
+    } else if (diskDraft.mode === 'rename-file' && onRenameDiskEntry) {
+      const res = await onRenameDiskEntry(diskDraft.relativePath, raw, 'file');
+      if (!res.ok) {
+        setDiskDraftError(res.error ?? 'Could not rename file.');
+        return;
+      }
+    } else if (diskDraft.mode === 'rename-folder' && onRenameDiskEntry) {
+      const res = await onRenameDiskEntry(diskDraft.relativePath, raw, 'directory');
+      if (!res.ok) {
+        setDiskDraftError(res.error ?? 'Could not rename folder.');
+        return;
+      }
+    }
+    setDiskDraft(null);
+    setDiskDraftError(null);
+  };
+
+  const renderDiskInlineInput = (depth: number, placeholder: string) => (
+    <div
+      className="pr-1.5 py-0.5"
+      style={{ paddingLeft: `${depth * 12 + 8}px` }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div className="flex items-center gap-1.5">
+        {diskDraft?.mode === 'create-folder' || diskDraft?.mode === 'rename-folder' ? (
+          <Folder className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent-primary)' }} />
+        ) : (
+          <FileCode2 className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent-primary)' }} />
+        )}
+        <input
+          ref={diskInputRef}
+          type="text"
+          value={diskDraft?.value ?? ''}
+          placeholder={placeholder}
+          onChange={(e) => {
+            setDiskDraftError(null);
+            setDiskDraft((prev) => (prev ? { ...prev, value: e.target.value } : null));
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              void commitDiskDraft();
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              setDiskDraft(null);
+              setDiskDraftError(null);
             }
           }}
-          title={isFbmsl ? `Open ${entry.relativePath}` : entry.relativePath}
-          className={`flex items-center gap-1.5 pr-1.5 h-[23px] rounded text-[11px] transition-colors ${
-            isFbmsl ? 'cursor-pointer hover:bg-white/5' : 'opacity-55 cursor-default'
-          }`}
-          style={{ paddingLeft: `${padLeft + 14}px`, color: 'var(--text-primary)' }}
-        >
-          <FileCode2
-            className="w-3 h-3 shrink-0"
-            style={{
-              color: entry.name.toLowerCase().endsWith('.msls')
-                ? 'var(--syntax-keyword)'
-                : entry.name.toLowerCase().endsWith('.mslc')
-                ? 'var(--syntax-directive)'
-                : 'var(--text-muted)',
-            }}
-          />
-          <span className="font-mono-code text-[10.5px] truncate">{entry.name}</span>
-        </div>
-      );
-    });
+          onBlur={() => {
+            if (diskDraft && diskDraft.value.trim().length > 0) {
+              void commitDiskDraft();
+            } else {
+              setDiskDraft(null);
+              setDiskDraftError(null);
+            }
+          }}
+          className="flex-1 min-w-0 h-5 px-1.5 rounded border text-[11px] font-mono-code focus:outline-none"
+          style={{
+            backgroundColor: 'var(--bg-canvas)',
+            borderColor: diskDraftError ? '#f43f5e' : 'var(--accent-primary)',
+            color: 'var(--text-primary)',
+          }}
+        />
+      </div>
+      {diskDraftError && (
+        <div className="text-[10px] pl-5 pt-0.5 text-[#f43f5e] leading-tight">{diskDraftError}</div>
+      )}
+    </div>
+  );
+
+  const renderDiskEntries = (entries: FolderEntry[], depth: number, parentPath = ''): React.ReactNode => {
+    const creatingHere =
+      diskDraft &&
+      (diskDraft.mode === 'create-file' || diskDraft.mode === 'create-folder') &&
+      diskDraft.parentPath === parentPath;
+    return (
+      <>
+        {creatingHere &&
+          renderDiskInlineInput(
+            depth,
+            diskDraft.mode === 'create-folder' ? 'Folder name' : `name.${defaultNewFileExt()}`
+          )}
+        {entries.map((entry) => {
+          const padLeft = 6 + depth * 12;
+          if (entry.kind === 'directory') {
+            const isOpen = Boolean(expandedDiskDirs[entry.relativePath]);
+            const isRenaming =
+              diskDraft?.mode === 'rename-folder' && diskDraft.relativePath === entry.relativePath;
+            const isConfirmingDel = confirmDeleteDiskPath === entry.relativePath;
+            if (isRenaming) {
+              return (
+                <React.Fragment key={entry.relativePath}>
+                  {renderDiskInlineInput(depth, 'Folder name')}
+                </React.Fragment>
+              );
+            }
+            return (
+              <div key={entry.relativePath}>
+                <div
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleDiskDir(entry.relativePath);
+                  }}
+                  className="group flex items-center gap-1 pr-1 h-[24px] rounded text-[11px] cursor-pointer hover:bg-white/5 transition-colors"
+                  style={{ paddingLeft: `${padLeft}px`, color: 'var(--text-secondary)' }}
+                >
+                  {isOpen ? (
+                    <ChevronDown className="w-3 h-3 shrink-0 opacity-75" />
+                  ) : (
+                    <ChevronRight className="w-3 h-3 shrink-0 opacity-75" />
+                  )}
+                  {isOpen ? (
+                    <FolderOpen className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent-primary)' }} />
+                  ) : (
+                    <Folder className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent-primary)' }} />
+                  )}
+                  <span className="truncate flex-1">{entry.name}</span>
+                  <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+                    {onCreateDiskFile && (
+                      <button
+                        type="button"
+                        title="New file in folder"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          startDiskCreate('create-file', entry.relativePath);
+                        }}
+                        className="p-0.5 rounded hover:bg-white/10 cursor-pointer"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        <FilePlus className="w-3 h-3" />
+                      </button>
+                    )}
+                    {onCreateDiskFolder && (
+                      <button
+                        type="button"
+                        title="New subfolder"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          startDiskCreate('create-folder', entry.relativePath);
+                        }}
+                        className="p-0.5 rounded hover:bg-white/10 cursor-pointer"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        <FolderPlus className="w-3 h-3" />
+                      </button>
+                    )}
+                    {onRenameDiskEntry && (
+                      <button
+                        type="button"
+                        title="Rename folder"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDiskDraftError(null);
+                          setDiskDraft({
+                            mode: 'rename-folder',
+                            relativePath: entry.relativePath,
+                            value: entry.name,
+                          });
+                        }}
+                        className="p-0.5 rounded hover:bg-white/10 cursor-pointer"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        <Pencil className="w-2.5 h-2.5" />
+                      </button>
+                    )}
+                    {onDeleteDiskEntry && (
+                      <button
+                        type="button"
+                        title="Delete folder from disk"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setConfirmDeleteDiskPath(entry.relativePath);
+                        }}
+                        className="p-0.5 rounded hover:text-[#f43f5e] cursor-pointer"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {isConfirmingDel && onDeleteDiskEntry && (
+                  <div
+                    className="mx-1.5 my-1 px-2 py-1.5 rounded border text-[10px] space-y-1.5"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: '#f43f5e',
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    <div>
+                      Delete <strong>{entry.name}</strong> and its contents from disk?
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void onDeleteDiskEntry(entry.relativePath, 'directory');
+                          setConfirmDeleteDiskPath(null);
+                        }}
+                        className="px-2 py-0.5 rounded text-[10px] font-medium bg-[#f43f5e] text-white cursor-pointer"
+                      >
+                        Delete
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteDiskPath(null)}
+                        className="px-2 py-0.5 rounded text-[10px] border cursor-pointer"
+                        style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {isOpen && (
+                  <div>{renderDiskEntries(entry.children ?? [], depth + 1, entry.relativePath)}</div>
+                )}
+              </div>
+            );
+          }
+
+          const isRenaming =
+            diskDraft?.mode === 'rename-file' && diskDraft.relativePath === entry.relativePath;
+          if (isRenaming) {
+            return (
+              <React.Fragment key={entry.relativePath}>
+                {renderDiskInlineInput(depth, entry.name)}
+              </React.Fragment>
+            );
+          }
+
+          const isFbmsl = isFbmslFilename(entry.name);
+          return (
+            <div
+              key={entry.relativePath}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (isFbmsl && onOpenDiskFile) {
+                  onOpenDiskFile(entry.relativePath, entry.name);
+                }
+              }}
+              title={isFbmsl ? `Open ${entry.relativePath}` : entry.relativePath}
+              className={`group flex items-center gap-1.5 pr-1 h-[23px] rounded text-[11px] transition-colors ${
+                isFbmsl ? 'cursor-pointer hover:bg-white/5' : 'opacity-60 cursor-default'
+              }`}
+              style={{ paddingLeft: `${padLeft + 14}px`, color: 'var(--text-primary)' }}
+            >
+              <FileCode2
+                className="w-3 h-3 shrink-0"
+                style={{
+                  color: entry.name.toLowerCase().endsWith('.msls')
+                    ? 'var(--syntax-keyword)'
+                    : entry.name.toLowerCase().endsWith('.mslc')
+                    ? 'var(--syntax-directive)'
+                    : 'var(--text-muted)',
+                }}
+              />
+              <span className="font-mono-code text-[10.5px] truncate flex-1">{entry.name}</span>
+              <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+                {onRenameDiskEntry && (
+                  <button
+                    type="button"
+                    title="Rename file"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setDiskDraftError(null);
+                      setDiskDraft({
+                        mode: 'rename-file',
+                        relativePath: entry.relativePath,
+                        value: entry.name,
+                      });
+                    }}
+                    className="p-0.5 rounded hover:bg-white/10 cursor-pointer"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    <Pencil className="w-2.5 h-2.5" />
+                  </button>
+                )}
+                {onDeleteDiskEntry && (
+                  <button
+                    type="button"
+                    title="Delete file from disk"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void onDeleteDiskEntry(entry.relativePath, 'file');
+                    }}
+                    className="p-0.5 rounded hover:text-[#f43f5e] cursor-pointer"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </>
+    );
   };
 
   const visiblePresetsCount = wsFilter.active
@@ -949,6 +1273,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </div>
                   </div>
                   <div className="flex items-center gap-0.5 shrink-0">
+                    {onSaveAll && (
+                      <button
+                        type="button"
+                        onClick={onSaveAll}
+                        title="Save all workspace folders and files to disk (Ctrl/Cmd+Shift+S)"
+                        aria-label="Save all to folder"
+                        className="p-1 rounded hover:bg-white/10 cursor-pointer"
+                        style={{ color: 'var(--accent-primary)' }}
+                      >
+                        <Save className="w-3 h-3" />
+                      </button>
+                    )}
                     {onRefreshFolder && (
                       <button
                         type="button"
@@ -975,6 +1311,48 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     )}
                   </div>
                 </div>
+              ) : pendingFolderName && onReconnectFolder ? (
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={onReconnectFolder}
+                      className="flex-1 flex items-center justify-center gap-1.5 h-7 px-2 rounded border text-[11px] font-medium cursor-pointer transition-colors min-w-0"
+                      style={{
+                        backgroundColor: 'var(--accent-primary)',
+                        borderColor: 'var(--accent-primary)',
+                        color: '#ffffff',
+                      }}
+                    >
+                      <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Reconnect {pendingFolderName}</span>
+                    </button>
+                    {onForgetPendingFolder && (
+                      <button
+                        type="button"
+                        onClick={onForgetPendingFolder}
+                        title="Forget saved folder"
+                        aria-label="Forget saved folder"
+                        className="p-1.5 rounded border hover:bg-white/10 cursor-pointer shrink-0"
+                        style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[10px] leading-snug" style={{ color: 'var(--text-muted)' }}>
+                    Grant permission to resume saving directly to <strong>{pendingFolderName}</strong>, or{' '}
+                    <button
+                      type="button"
+                      onClick={onOpenFolder}
+                      className="underline cursor-pointer"
+                      style={{ color: 'var(--accent-primary)' }}
+                    >
+                      pick another folder
+                    </button>
+                    .
+                  </p>
+                </div>
               ) : (
                 <div className="space-y-1.5">
                   <button
@@ -991,7 +1369,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     Open Folder
                   </button>
                   <p className="text-[10px] leading-snug" style={{ color: 'var(--text-muted)' }}>
-                    Open a folder to view its contents and enable saving files.
+                    Link a folder to save files and subfolders directly to disk.
                   </p>
                 </div>
               )}
@@ -1098,17 +1476,49 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   style={{ color: 'var(--text-muted)' }}
                 >
                   <span className="truncate">{openedFolder.name}</span>
-                  <span className="font-mono-code text-[9.5px] opacity-80">
-                    {openedFolder.entries.length}
-                  </span>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    {onCreateDiskFile && (
+                      <button
+                        type="button"
+                        title="New file in linked folder"
+                        aria-label="New file in linked folder"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          startDiskCreate('create-file', '');
+                        }}
+                        className="p-0.5 rounded hover:bg-white/10 cursor-pointer"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        <FilePlus className="w-3 h-3" />
+                      </button>
+                    )}
+                    {onCreateDiskFolder && (
+                      <button
+                        type="button"
+                        title="New folder in linked folder"
+                        aria-label="New folder in linked folder"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          startDiskCreate('create-folder', '');
+                        }}
+                        className="p-0.5 rounded hover:bg-white/10 cursor-pointer"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        <FolderPlus className="w-3 h-3" />
+                      </button>
+                    )}
+                    <span className="font-mono-code text-[9.5px] opacity-80 pl-1">
+                      {openedFolder.entries.length}
+                    </span>
+                  </div>
                 </div>
-                {openedFolder.entries.length > 0 ? (
+                {openedFolder.entries.length > 0 || (diskDraft && (diskDraft.mode === 'create-file' || diskDraft.mode === 'create-folder') && diskDraft.parentPath === '') ? (
                   <div className="mt-0.5 space-y-0.5">
-                    {renderDiskEntries(openedFolder.entries, 0)}
+                    {renderDiskEntries(openedFolder.entries, 0, '')}
                   </div>
                 ) : (
                   <div className="px-2 py-1.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                    Empty folder — saved files will appear here.
+                    Empty folder — create or save files here.
                   </div>
                 )}
               </div>

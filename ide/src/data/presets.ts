@@ -10,6 +10,8 @@ export interface WorkspaceProgram {
   isPreset?: boolean;
   /** Optional parent folder ID inside the user workspace tree (null/undefined = root). */
   parentId?: string | null;
+  /** Relative path inside the linked local folder when opened from or saved to disk. */
+  diskPath?: string;
   updatedAt: number;
 }
 

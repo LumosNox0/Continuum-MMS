@@ -29,14 +29,26 @@ import {
   getEmmetTokenBeforeCaret,
 } from '../ide/src/editor/emmet.ts';
 import {
+  createDirectoryInDirectory,
   isFbmslFilename,
+  joinRelativePath,
+  moveEntryInDirectory,
+  readDirectoryTree,
+  readFileFromDirectory,
+  removeEntryFromDirectory,
+  renameEntryInDirectory,
   sortFolderEntries,
+  splitParentAndName,
+  syncWorkspaceToDirectory,
+  writeFileToDirectory,
 } from '../ide/src/platform/folderAccess.ts';
 import {
   canMoveNode,
   computeWorkspaceFilter,
   deleteFolderCascade,
   generateUniqueCopyFilename,
+  getFileRelativePath,
+  getFolderRelativePath,
   migrateWorkspaceStorage,
   validateNodeName,
   WorkspaceFolder,
@@ -2394,4 +2406,121 @@ test('49. HSL Emmet abbreviations (vis:hsl, av:hsl, out:hsl, hsl) and HSL Irides
   assert.ok(maxLum - minLum > 80, `Expected vivid HSL Silk contrast, got ${minLum}..${maxLum}`);
 });
 
+test('50. Nested folder/file path resolution and full disk CRUD + workspace sync work cleanly', async () => {
+  // Pure path helpers
+  const folders: WorkspaceFolder[] = [
+    { id: 'f1', name: 'shaders', parentId: null, createdAt: 1 },
+    { id: 'f2', name: 'sdf', parentId: 'f1', createdAt: 2 },
+  ];
+  assert.equal(getFolderRelativePath('f1', folders), 'shaders');
+  assert.equal(getFolderRelativePath('f2', folders), 'shaders/sdf');
+  assert.equal(
+    getFileRelativePath({ filename: 'orb.mslc', parentId: 'f2', isPreset: false }, folders),
+    'shaders/sdf/orb.mslc'
+  );
+  assert.equal(
+    getFileRelativePath({ filename: 'orb2.mslc', parentId: null, diskPath: 'ext/old/orb.mslc', isPreset: false }, folders),
+    'ext/old/orb2.mslc'
+  );
+  assert.deepEqual(splitParentAndName('a/b/c.mslc'), { parentPath: 'a/b', name: 'c.mslc' });
+  assert.equal(joinRelativePath('a/b/', '/c.mslc'), 'a/b/c.mslc');
 
+  // Minimal in-memory FileSystemDirectoryHandle mock verifying full CRUD & sync
+  type MockFile = { kind: 'file'; name: string; content: string };
+  type MockDir = { kind: 'directory'; name: string; map: Map<string, MockFile | MockDir> };
+  const makeFileHandle = (node: MockFile) => ({
+    kind: 'file' as const,
+    name: node.name,
+    getFile: async () => new Blob([node.content], { type: 'text/plain' }),
+    createWritable: async () => {
+      let buf = '';
+      return {
+        write: async (data: string | Blob) => {
+          buf = typeof data === 'string' ? data : await data.text();
+        },
+        close: async () => {
+          node.content = buf;
+        },
+      };
+    },
+  });
+  const makeDirHandle = (node: MockDir): FileSystemDirectoryHandle =>
+    ({
+      kind: 'directory' as const,
+      name: node.name,
+      async *values() {
+        for (const child of node.map.values()) {
+          yield child.kind === 'directory' ? makeDirHandle(child) : makeFileHandle(child);
+        }
+      },
+      async getDirectoryHandle(name: string, opts?: { create?: boolean }) {
+        const existing = node.map.get(name);
+        if (existing) {
+          if (existing.kind !== 'directory') throw new Error(`Not a directory: ${name}`);
+          return makeDirHandle(existing);
+        }
+        if (!opts?.create) throw new Error(`Directory not found: ${name}`);
+        const created: MockDir = { kind: 'directory', name, map: new Map() };
+        node.map.set(name, created);
+        return makeDirHandle(created);
+      },
+      async getFileHandle(name: string, opts?: { create?: boolean }) {
+        const existing = node.map.get(name);
+        if (existing) {
+          if (existing.kind !== 'file') throw new Error(`Not a file: ${name}`);
+          return makeFileHandle(existing);
+        }
+        if (!opts?.create) throw new Error(`File not found: ${name}`);
+        const created: MockFile = { kind: 'file', name, content: '' };
+        node.map.set(name, created);
+        return makeFileHandle(created);
+      },
+      async removeEntry(name: string, opts?: { recursive?: boolean }) {
+        const target = node.map.get(name);
+        if (!target) throw new Error(`Not found: ${name}`);
+        if (target.kind === 'directory' && target.map.size > 0 && !opts?.recursive) {
+          throw new Error('Directory not empty');
+        }
+        node.map.delete(name);
+      },
+    }) as unknown as FileSystemDirectoryHandle;
+
+  const rootNode: MockDir = { kind: 'directory', name: 'project', map: new Map() };
+  const root = makeDirHandle(rootNode);
+
+  // Sync full nested workspace
+  const summary = await syncWorkspaceToDirectory(root, folders, [
+    {
+      id: 'p1',
+      name: 'Orb',
+      filename: 'orb.mslc',
+      variant: 'mslc',
+      domain: 'visual',
+      parentId: 'f2',
+      code: '@init\ncs=RGB\n@process\nR=1\nG=0\nB=0\n@render\nout=visual',
+      updatedAt: 1,
+    },
+  ]);
+  assert.equal(summary.folderCount, 2);
+  assert.equal(summary.fileCount, 1);
+  assert.ok((await readFileFromDirectory(root, 'shaders/sdf/orb.mslc')).includes('R=1'));
+
+  // Create empty subfolder + rename file + move file + rename dir + delete
+  await createDirectoryInDirectory(root, 'archive');
+  const renamed = await renameEntryInDirectory(root, 'shaders/sdf/orb.mslc', 'sphere.mslc', 'file');
+  assert.equal(renamed, 'shaders/sdf/sphere.mslc');
+  await moveEntryInDirectory(root, 'shaders/sdf/sphere.mslc', 'archive/sphere.mslc', 'file');
+  assert.ok((await readFileFromDirectory(root, 'archive/sphere.mslc')).includes('R=1'));
+  await renameEntryInDirectory(root, 'archive', 'saved', 'directory');
+  assert.ok((await readFileFromDirectory(root, 'saved/sphere.mslc')).includes('R=1'));
+  const tree = await readDirectoryTree(root);
+  assert.deepEqual(
+    tree.map((e) => e.name),
+    ['saved', 'shaders']
+  );
+  await removeEntryFromDirectory(root, 'saved', 'directory');
+  assert.deepEqual(
+    (await readDirectoryTree(root)).map((e) => e.name),
+    ['shaders']
+  );
+});
