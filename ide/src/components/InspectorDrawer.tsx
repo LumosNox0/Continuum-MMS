@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, Copy, Download } from 'lucide-react';
 import { FbmslMediaKind, FbmslProgram, OptimizationStats } from '@languages/core/types';
 import { AudioMetrics, CurveMetrics, FieldMetrics } from '../engine/mediaAnalysis';
+import { getResolvedCssVar } from '../platform/preferences';
 
 type InspectorTab = 'analysis' | 'structure' | 'operations' | 'glsl';
 
@@ -20,8 +21,7 @@ interface InspectorDrawerProps {
 }
 
 function readVar(name: string, fallback: string): string {
-  if (typeof window === 'undefined') return fallback;
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+  return getResolvedCssVar(name, fallback);
 }
 
 const HistogramCanvas: React.FC<{ metrics: FieldMetrics; themeKey?: string }> = ({

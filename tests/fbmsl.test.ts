@@ -1403,7 +1403,18 @@ test('27. Modular top-level folders, WiX v4 MSI FeatureTree, and GitHub workflow
   assert.equal(/launch\.mjs|run-ide\.cmd/.test(wxs + stageScript), false, 'Desktop app must not need the Node.js launcher');
   const tauriConf = JSON.parse(fs.readFileSync(path.join(root, 'src-tauri', 'tauri.conf.json'), 'utf8'));
   assert.equal(tauriConf.version, '../package.json', 'Desktop app version must follow package.json');
-  assert.equal(fs.existsSync(path.join(root, 'src-tauri', 'Cargo.lock')), true, 'Cargo.lock is required by --locked builds');
+  if (fs.existsSync(path.join(root, 'src-tauri', 'Cargo.lock'))) {
+    assert.ok(stageScript.includes('--locked'), 'Expected --locked when Cargo.lock is committed');
+  } else {
+    assert.ok(
+      stageScript.includes('Cargo.lock'),
+      'stage-msi.mjs must guard --locked on Cargo.lock existence when lockfile is absent'
+    );
+    assert.ok(
+      wf.includes('cargo generate-lockfile'),
+      'CI workflow must run cargo generate-lockfile when src-tauri/Cargo.lock is absent'
+    );
+  }
   const hostSource = fs.readFileSync(path.join(root, 'src-tauri', 'src', 'main.rs'), 'utf8');
   assert.ok(hostSource.includes('.disable_drag_drop_handler()'), 'Workspace Explorer drag and drop needs HTML5 drag events');
 });

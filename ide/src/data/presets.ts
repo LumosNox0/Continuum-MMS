@@ -245,14 +245,15 @@ out=visual fmt=png clamp=on`,
     domain: 'visual',
     isPreset: true,
     updatedAt: 0,
-    code: `;; Static Mandelbrot escape-time loop with smooth HSV coloring
+    code: `;; Static Mandelbrot — Copper Canyon & Glacier Orbit-Trap Contours with DE Shoreline
 @init
 #MandelbrotStatic "Mandelbrot Set (Static)"
-cs=HSV fps=60 res=512x384
-@max_iter=64[12..120:4]
-@zoom=0.85[0.5..4:0.05]
-@cx=-0.55[-1.5..0.5:0.02]
-@cy=0[-0.8..0.8:0.02]
+cs=RGB fps=60 res=640x480
+@max_iter=96[24..160:8]
+@zoom=0.82[0.4..6:0.05]
+@cx=-0.60[-1.6..0.5:0.02]
+@cy=0[-0.9..0.9:0.02]
+@bands=9[4..24:1]
 
 @process
 inv_zoom=1/zoom
@@ -263,10 +264,63 @@ zr=0
 zi=0
 zr2=0
 zi2=0
+dr=1
+di=0
+min_o=99
+sum_d=0
 escaped=0
 iters=0
-for k=0 to max_iter{if escaped==0{nr=zr2-zi2+cr;ni=2*zr*zi+ci;zr=nr;zi=ni;zr2=zr*zr;zi2=zi*zi;if zr2+zi2>4{escaped=1;iters=k}}}
-if escaped==1{s=iters*inv_max_iter;H(x,y)=fract(0.58+s*2.2);S(x,y)=0.78;V(x,y)=clamp(0.25+sqrt(s)*0.85,0,1)} else{H(x,y)=0;S(x,y)=0;V(x,y)=0.04}
+for k=0 to max_iter{if escaped==0{ndr=2*(zr*dr-zi*di)+1;ndi=2*(zr*di+zi*dr);nr=zr2-zi2+cr;ni=2*zr*zi+ci;zr=nr;zi=ni;dr=ndr;di=ndi;zr2=zr*zr;zi2=zi*zi;om=zr2+zi2;if om<min_o{min_o=om};sum_d=sum_d+sqrt(dr*dr+di*di);if om>256{escaped=1;iters=k}}}
+mag=sqrt(max(zr2+zi2,0.0001))
+dmag=sqrt(max(dr*dr+di*di,0.0001))
+trap=sqrt(max(min_o,0.000001))
+;; Bold stepped orbit-trap bands producing clean scalloped exterior copper arcs
+tw=trap*bands
+ring_step=smoothstep(-0.22,0.22,sin(tw*TAU))
+ring_bevel=0.5+0.5*cos(tw*TAU)
+if escaped==1{
+  s=iters*inv_max_iter
+  mu=max(0,iters+1-log(max(1.0001,log(max(1.01,mag))))*1.4427)
+  sn=clamp(mu*inv_max_iter,0,1)
+  ;; Analytic distance estimator for crisp ivory shoreline & deep espresso-obsidian shadow moat
+  de=0.5*mag*log(max(1.0001,mag))/dmag
+  dz=de*zoom
+  shore=exp(-dz*620)
+  moat=smoothstep(0.010,0.072,dz)
+  ;; Subtle Continuum sea-glass cyan caustic tucked along the moat transition
+  cd=dz*38-1.15
+  caustic=exp(-cd*cd*4.2)*smoothstep(0.08,0.34,moat)*(1-shore)
+  ;; Warm honey-copper & toasted-bronze canyon contours with soft bevel lift
+  cu_r=mix(0.68,0.88,ring_step)+ring_bevel*0.035
+  cu_g=mix(0.42,0.61,ring_step)+ring_bevel*0.024
+  cu_b=mix(0.16,0.28,ring_step)+ring_bevel*0.012
+  base_r=mix(0.016,cu_r,moat)+caustic*0.025
+  base_g=mix(0.012,cu_g,moat)+caustic*0.18
+  base_b=mix(0.014,cu_b,moat)+caustic*0.22
+  depth_lift=1-sn*0.16
+  R(x,y)=clamp(mix(base_r*depth_lift,0.98,shore),0,1)
+  G(x,y)=clamp(mix(base_g*depth_lift,0.99,shore),0,1)
+  B(x,y)=clamp(mix(base_b*depth_lift,1.0,shore),0,1)
+} else{
+  ;; Bright icy cerulean concentric rings in the centers fading to a deep midnight-navy perimeter
+  in_t=trap*bands*2.05
+  in_step=smoothstep(-0.22,0.22,sin(in_t*TAU))
+  in_bev=0.5+0.5*cos(in_t*TAU)
+  avg_d=log(1+sum_d*inv_max_iter)
+  rim_trap=smoothstep(0.18,0.31,trap)
+  rim_d=smoothstep(0.88,1.72,avg_d)
+  edge=max(rim_trap,rim_d)
+  in_glow=1-edge
+  ice_r=mix(0.50,0.79,in_step)+in_bev*0.04
+  ice_g=mix(0.69,0.90,in_step)+in_bev*0.035
+  ice_b=mix(0.86,0.98,in_step)+in_bev*0.025
+  ;; Signature Continuum aqua glow easing between deep midnight rim and frost-blue interior
+  ed=edge-0.66
+  aqua=exp(-ed*ed*20)*0.18
+  R(x,y)=clamp(mix(0.012,ice_r,in_glow)+aqua*0.14,0,1)
+  G(x,y)=clamp(mix(0.024,ice_g,in_glow)+aqua*0.64,0,1)
+  B(x,y)=clamp(mix(0.046,ice_b,in_glow)+aqua*0.74,0,1)
+}
 
 @render
 out=visual fmt=png clamp=on`,

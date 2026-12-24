@@ -36,6 +36,7 @@ interface FileExportMenuProps {
   onSaveAll?: () => void;
   onCreateFile: (variant: FbmslVariant) => void;
   onExportFormat: (format: ExportFormatId) => void;
+  onExportSource?: (variant: FbmslVariant) => void;
   onCopyShareLink?: () => void;
 }
 
@@ -58,9 +59,11 @@ export const FileExportMenu: React.FC<FileExportMenuProps> = ({
   onSaveAll,
   onCreateFile,
   onExportFormat,
+  onExportSource,
   onCopyShareLink,
 }) => {
   const [open, setOpen] = useState(false);
+  const [menuTab, setMenuTab] = useState<'file' | 'export'>('file');
   const [linkCopied, setLinkCopied] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const copiedTimerRef = useRef<number | null>(null);
@@ -100,35 +103,75 @@ export const FileExportMenu: React.FC<FileExportMenuProps> = ({
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        className="flex items-center gap-1.5 h-8 px-3 rounded-md text-xs font-medium text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        className="flex items-center gap-1.5 h-8 px-3 rounded-md text-xs font-medium text-white continuum-btn-press hover:bg-[var(--accent-hover)] whitespace-nowrap shrink-0 cursor-pointer"
         style={{ backgroundColor: 'var(--accent-primary)' }}
       >
         <Download className="w-3.5 h-3.5" />
         File & Export
-        <ChevronDown className="w-3.5 h-3.5 opacity-80" />
+        <ChevronDown
+          className="w-3.5 h-3.5 opacity-80 transition-transform duration-150"
+          style={{
+            transform: open ? 'rotate(180deg)' : 'rotate(0deg)',
+            transitionTimingFunction: 'var(--ease-out-snappy)',
+          }}
+        />
       </button>
 
       {open && (
         <div
           role="menu"
-          className="absolute right-0 mt-2 w-72 max-h-[82vh] overflow-y-auto rounded-lg border shadow-2xl py-1.5 z-50"
+          className="absolute right-0 mt-2 w-72 max-w-[calc(100vw-24px)] max-h-[82vh] overflow-y-auto rounded-lg border shadow-2xl pb-1.5 z-50 continuum-popover-in"
           style={{
             backgroundColor: 'var(--bg-panel)',
             borderColor: 'var(--border-strong)',
             color: 'var(--text-primary)',
           }}
         >
-          <div className="px-3 pt-1 pb-1 text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>
-            File / Import
+          {/* Compact Two-Tab Switcher: File | Export */}
+          <div
+            className="grid grid-cols-2 gap-1 p-1.5 border-b"
+            style={{
+              backgroundColor: 'var(--bg-canvas)',
+              borderColor: 'var(--border-subtle)',
+            }}
+          >
+            {(
+              [
+                { id: 'file', label: 'File' },
+                { id: 'export', label: 'Export' },
+              ] as const
+            ).map((t) => {
+              const active = menuTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setMenuTab(t.id)}
+                  className="h-7 rounded-md text-xs font-medium transition-colors cursor-pointer"
+                  style={{
+                    backgroundColor: active ? 'var(--bg-elevated)' : 'transparent',
+                    color: active ? 'var(--text-primary)' : 'var(--text-muted)',
+                  }}
+                >
+                  {t.label}
+                </button>
+              );
+            })}
           </div>
+
+          {menuTab === 'file' && (
+            <div className="pt-1 continuum-tab-in">
+              <div className="px-3 pt-1 pb-1 text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                File / Import
+              </div>
           {onOpenFolder && (
             <button
               type="button"
               onClick={() => runAndClose(onOpenFolder)}
-              className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors cursor-pointer"
+              className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left text-xs continuum-menu-item cursor-pointer"
               style={{ color: openedFolderName ? 'var(--accent-primary)' : 'var(--text-primary)' }}
-              onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-elevated)')}
-              onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
             >
               <span className="flex items-center gap-2.5 min-w-0">
                 <FolderOpen className="w-3.5 h-3.5 shrink-0" style={{ color: openedFolderName ? 'var(--accent-primary)' : 'var(--text-secondary)' }} />
@@ -142,10 +185,8 @@ export const FileExportMenu: React.FC<FileExportMenuProps> = ({
           <button
             type="button"
             onClick={() => runAndClose(onOpenFile)}
-            className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-xs hover:opacity-100 transition-colors cursor-pointer"
+            className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-xs continuum-menu-item cursor-pointer"
             style={{ color: 'var(--text-primary)' }}
-            onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-elevated)')}
-            onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
           >
             <FolderOpen className="w-3.5 h-3.5" style={{ color: 'var(--text-secondary)' }} />
             <span>Open / Import (.msls, .mslc)</span>
@@ -158,10 +199,8 @@ export const FileExportMenu: React.FC<FileExportMenuProps> = ({
                 : 'Save file (Ctrl/Cmd+S) — downloads when no folder is linked'
             }
             onClick={() => runAndClose(onSaveNative)}
-            className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors cursor-pointer"
+            className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left text-xs continuum-menu-item cursor-pointer"
             style={{ color: 'var(--text-primary)' }}
-            onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-elevated)')}
-            onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
           >
             <span className="flex items-center gap-2.5 min-w-0">
               <Save className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
@@ -185,14 +224,10 @@ export const FileExportMenu: React.FC<FileExportMenuProps> = ({
               onClick={() => {
                 if (canSave) runAndClose(onSaveAll);
               }}
-              className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors ${
+              className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left text-xs continuum-menu-item ${
                 canSave ? 'cursor-pointer' : 'opacity-45 cursor-not-allowed'
               }`}
               style={{ color: 'var(--text-primary)' }}
-              onMouseEnter={(e) => {
-                if (canSave) e.currentTarget.style.backgroundColor = 'var(--bg-elevated)';
-              }}
-              onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
             >
               <span className="flex items-center gap-2.5 min-w-0">
                 <FolderOpen className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
@@ -212,10 +247,8 @@ export const FileExportMenu: React.FC<FileExportMenuProps> = ({
                 if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
                 copiedTimerRef.current = window.setTimeout(() => setLinkCopied(false), 1400);
               }}
-              className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors cursor-pointer"
+              className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left text-xs continuum-menu-item cursor-pointer"
               style={{ color: linkCopied ? 'var(--accent-primary)' : 'var(--text-primary)' }}
-              onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-elevated)')}
-              onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
             >
               <span className="flex items-center gap-2.5">
                 {linkCopied ? (
@@ -260,8 +293,11 @@ export const FileExportMenu: React.FC<FileExportMenuProps> = ({
             })}
           </div>
 
-          <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
+          </div>
+          )}
 
+          {menuTab === 'export' && (
+            <div className="pt-1 continuum-tab-in">
           {onExportOverrideChange && (
             <div className="px-2.5 pt-1.5 pb-1.5 space-y-1.5">
               <div className="flex items-center justify-between text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>
@@ -320,15 +356,47 @@ export const FileExportMenu: React.FC<FileExportMenuProps> = ({
           <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
 
           <div className="px-3 pt-1 pb-0.5 text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>
-            Export Output As
+            Export As
           </div>
+          {onExportSource && (
+            <>
+              <div
+                className="px-3 pt-1.5 pb-0.5 text-[10px] font-medium"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                Source
+              </div>
+              {(['msls', 'mslc'] as FbmslVariant[]).map((variant) => {
+                const packUnavailable =
+                  packStatus !== undefined &&
+                  (packStatus[variant] === 'missing' || packStatus[variant] === 'error');
+                const isSame = activeVariant === variant;
+                const disabled = !isSame && packUnavailable;
+                return (
+                  <button
+                    key={`src-${variant}`}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => runAndClose(() => onExportSource(variant))}
+                    className="w-full flex items-center justify-between px-3 py-1.5 text-left text-xs disabled:opacity-40 cursor-pointer continuum-menu-item"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    <span className="font-mono-code font-medium">.{variant}</span>
+                    <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                      {isSame ? 'Current' : 'Convert'}
+                    </span>
+                  </button>
+                );
+              })}
+            </>
+          )}
           {exportOptions.map((opt, idx) => {
             const showGroup = idx === 0 || exportOptions[idx - 1].group !== opt.group;
             return (
               <React.Fragment key={opt.id}>
                 {showGroup && (
                   <div
-                    className={`px-3 pt-1.5 pb-0.5 text-[10px] font-medium ${idx > 0 ? 'mt-1 border-t' : ''}`}
+                    className={`px-3 pt-1.5 pb-0.5 text-[10px] font-medium ${idx > 0 || onExportSource ? 'mt-1 border-t' : ''}`}
                     style={{
                       color: 'var(--text-muted)',
                       borderColor: 'var(--border-subtle)',
@@ -341,12 +409,8 @@ export const FileExportMenu: React.FC<FileExportMenuProps> = ({
                   type="button"
                   disabled={!canExport}
                   onClick={() => runAndClose(() => onExportFormat(opt.id))}
-                  className="w-full flex items-center justify-between px-3 py-1.5 text-left text-xs disabled:opacity-40 cursor-pointer transition-colors"
+                  className="w-full flex items-center justify-between px-3 py-1.5 text-left text-xs disabled:opacity-40 cursor-pointer continuum-menu-item"
                   style={{ color: 'var(--text-primary)' }}
-                  onMouseEnter={(e) => {
-                    if (canExport) e.currentTarget.style.backgroundColor = 'var(--bg-elevated)';
-                  }}
-                  onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
                 >
                   <span className="font-mono-code font-medium">{opt.label}</span>
                   {opt.note && (
@@ -358,6 +422,8 @@ export const FileExportMenu: React.FC<FileExportMenuProps> = ({
               </React.Fragment>
             );
           })}
+          </div>
+          )}
         </div>
       )}
     </div>

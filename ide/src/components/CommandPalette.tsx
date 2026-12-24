@@ -4,17 +4,20 @@ import {
   Columns2,
   Download,
   FileCode2,
+  FolderOpen,
   Layers,
   Link2,
   Palette,
   Pause,
   Play,
   RotateCcw,
+  Save,
   Search,
   Sparkles,
   Type,
   X,
 } from 'lucide-react';
+import { FbmslVariant } from '@languages/core/types';
 import { WorkspaceProgram } from '../data/presets';
 import {
   MONO_FONT_OPTIONS,
@@ -44,6 +47,12 @@ export interface CommandPaletteProps {
   onCopyShareLink: () => void;
   onOpenFind: () => void;
   onExportFormat: (format: ExportFormatId) => void;
+  onExportSource?: (variant: FbmslVariant) => void;
+  onOpenFolder?: () => void;
+  onSaveNative?: () => void;
+  onToggleAutoSave?: () => void;
+  autoSaveEnabled?: boolean;
+  openedFolderName?: string | null;
 }
 
 interface PaletteItem {
@@ -100,6 +109,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onCopyShareLink,
   onOpenFind,
   onExportFormat,
+  onExportSource,
+  onOpenFolder,
+  onSaveNative,
+  onToggleAutoSave,
+  autoSaveEnabled = true,
+  openedFolderName = null,
 }) => {
   const [query, setQuery] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -240,6 +255,45 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             viewMode: prefs.viewMode === 'gallery' ? 'studio' : 'gallery',
           }),
       },
+      ...(onOpenFolder
+        ? [
+            {
+              id: 'act-open-folder',
+              group: 'Actions' as const,
+              label: openedFolderName ? `Change Linked Folder (${openedFolderName})` : 'Open Folder…',
+              detail: 'Disk',
+              keywords: 'open folder link directory disk local save workspace',
+              icon: <FolderOpen className={iconCls} />,
+              run: onOpenFolder,
+            },
+          ]
+        : []),
+      ...(onSaveNative
+        ? [
+            {
+              id: 'act-save-source',
+              group: 'Actions' as const,
+              label: openedFolderName ? 'Save Source to Folder' : 'Save Source File…',
+              detail: 'Ctrl+S',
+              keywords: 'save source file disk write msls mslc',
+              icon: <Save className={iconCls} />,
+              run: onSaveNative,
+            },
+          ]
+        : []),
+      ...(onToggleAutoSave
+        ? [
+            {
+              id: 'act-toggle-autosave',
+              group: 'Actions' as const,
+              label: autoSaveEnabled ? 'Disable Auto-Save to Disk' : 'Enable Auto-Save to Disk',
+              detail: autoSaveEnabled ? 'ON' : 'OFF',
+              keywords: 'autosave auto save disk toggle',
+              icon: <Save className={iconCls} />,
+              run: onToggleAutoSave,
+            },
+          ]
+        : []),
     ];
 
     const files: PaletteItem[] = programs.map((p) => ({
@@ -279,17 +333,32 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       run: () => onUpdatePrefs({ monoFontOverride: f.id }),
     }));
 
-    const exports: PaletteItem[] = canExport
-      ? exportOptions.map((opt) => ({
-          id: `export-${opt.id}`,
+    const sourceExports: PaletteItem[] = onExportSource
+      ? (['msls', 'mslc'] as FbmslVariant[]).map((v) => ({
+          id: `export-src-${v}`,
           group: 'Exports',
-          label: `Export ${opt.label}`,
-          detail: opt.note ?? opt.group,
-          keywords: `export download save ${opt.id} ${opt.group}`,
-          icon: <Download className={iconCls} />,
-          run: () => onExportFormat(opt.id),
+          label: `Export .${v}`,
+          detail: 'Source',
+          keywords: `export download save source ${v} convert`,
+          icon: <FileCode2 className={iconCls} />,
+          run: () => onExportSource(v),
         }))
       : [];
+
+    const exports: PaletteItem[] = [
+      ...sourceExports,
+      ...(canExport
+        ? exportOptions.map((opt) => ({
+            id: `export-${opt.id}`,
+            group: 'Exports' as const,
+            label: `Export ${opt.label}`,
+            detail: opt.note ?? opt.group,
+            keywords: `export download save ${opt.id} ${opt.group}`,
+            icon: <Download className={iconCls} />,
+            run: () => onExportFormat(opt.id),
+          }))
+        : []),
+    ];
 
     return [...actions, ...files, ...exports, ...themes, ...fonts];
   }, [
@@ -309,6 +378,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onUpdatePrefs,
     onSelectProgram,
     onExportFormat,
+    onExportSource,
+    onOpenFolder,
+    onSaveNative,
+    onToggleAutoSave,
+    autoSaveEnabled,
+    openedFolderName,
   ]);
 
   const filtered = useMemo(() => {
@@ -358,7 +433,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[120] flex items-start justify-center pt-[12vh] px-4"
+      className="fixed inset-0 z-[120] flex items-start justify-center pt-[12vh] px-4 continuum-backdrop-in"
       style={{ backgroundColor: 'rgba(0, 0, 0, 0.45)', backdropFilter: 'blur(3px)' }}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -369,7 +444,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label="Command Palette"
-        className="w-full max-w-xl rounded-xl border shadow-2xl overflow-hidden flex flex-col max-h-[68vh]"
+        className="w-full max-w-xl rounded-xl border shadow-2xl overflow-hidden flex flex-col max-h-[68vh] continuum-modal-in"
         style={{
           backgroundColor: 'var(--bg-panel)',
           borderColor: 'var(--border-strong)',

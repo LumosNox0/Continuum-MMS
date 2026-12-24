@@ -175,7 +175,7 @@ const ThemeDropdown: React.FC<ThemeDropdownProps> = ({ value, onSelect }) => {
 
       {isOpen && (
         <div
-          className="mt-1.5 rounded-md border overflow-hidden shadow-lg"
+          className="mt-1.5 rounded-md border overflow-hidden shadow-lg continuum-dropdown-in"
           style={{
             backgroundColor: 'var(--bg-canvas)',
             borderColor: 'var(--border-strong)',
@@ -397,7 +397,7 @@ const FontDropdown: React.FC<FontDropdownProps> = ({
           ref={listRef}
           role="listbox"
           aria-label={label}
-          className="max-h-48 overflow-y-auto py-1 rounded-md border shadow-lg"
+          className="max-h-48 overflow-y-auto py-1 rounded-md border shadow-lg continuum-dropdown-in"
           style={{
             backgroundColor: 'var(--bg-canvas)',
             borderColor: 'var(--border-strong)',
@@ -491,21 +491,27 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
         title="Settings (Themes, Fonts & Editor)"
         aria-label="Open workspace settings"
         aria-expanded={open}
-        className="flex items-center justify-center w-8 h-8 rounded-md border transition-colors cursor-pointer"
+        className="flex items-center justify-center w-8 h-8 rounded-md border continuum-btn-press cursor-pointer"
         style={{
           backgroundColor: open ? 'var(--bg-elevated)' : 'var(--bg-surface)',
           borderColor: open ? 'var(--accent-primary)' : 'var(--border-subtle)',
           color: open ? 'var(--text-primary)' : 'var(--text-secondary)',
         }}
       >
-        <Settings className="w-4 h-4" />
+        <Settings
+          className="w-4 h-4 transition-transform duration-200"
+          style={{
+            transform: open ? 'rotate(45deg)' : 'rotate(0deg)',
+            transitionTimingFunction: 'var(--ease-out-snappy)',
+          }}
+        />
       </button>
 
       {open && (
         <div
           role="dialog"
           aria-label="Workspace settings"
-          className="absolute right-0 mt-2 w-[328px] max-h-[84vh] overflow-y-auto rounded-lg border shadow-2xl z-50"
+          className="absolute right-0 mt-2 w-[328px] max-w-[calc(100vw-24px)] max-h-[84vh] overflow-y-auto rounded-lg border shadow-2xl z-50 continuum-popover-in"
           style={{
             backgroundColor: 'var(--bg-panel)',
             borderColor: 'var(--border-strong)',
@@ -613,10 +619,18 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
 
             {/* Accent Color */}
             <section className="space-y-2">
-              <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                Accent Color
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                  Accent Color
+                </span>
+                <span
+                  className="text-[10.5px] font-medium"
+                  style={{ color: 'var(--accent-primary)' }}
+                >
+                  {ACCENT_PRESETS.find((a) => a.id === prefs.accent)?.label ?? 'Blue'}
+                </span>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2.5">
                 {ACCENT_PRESETS.map((a) => {
                   const active = prefs.accent === a.id;
                   return (
@@ -625,14 +639,26 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                       type="button"
                       title={a.label}
                       aria-label={`Accent ${a.label}`}
+                      aria-pressed={active}
                       onClick={() => onUpdate({ accent: a.id })}
-                      className="w-7 h-7 rounded-full border-2 transition-transform hover:scale-105 cursor-pointer"
+                      className="relative flex items-center justify-center w-7 h-7 rounded-full border-2 cursor-pointer transition-all duration-150 hover:scale-110 active:scale-95"
                       style={{
                         backgroundColor: a.primary,
                         borderColor: active ? 'var(--text-primary)' : 'transparent',
-                        boxShadow: active ? '0 0 0 2px var(--bg-panel)' : 'none',
+                        boxShadow: active
+                          ? `0 0 0 2px var(--bg-panel), 0 0 12px -2px ${a.primary}`
+                          : `inset 0 1px 1px rgba(255,255,255,0.22)`,
+                        transitionTimingFunction: 'var(--ease-out-snappy)',
                       }}
-                    />
+                    >
+                      <Check
+                        className={`w-3.5 h-3.5 text-white drop-shadow-sm transition-all duration-150 ${
+                          active ? 'opacity-100 scale-100' : 'opacity-0 scale-50'
+                        }`}
+                        style={{ strokeWidth: 2.75 }}
+                        aria-hidden="true"
+                      />
+                    </button>
                   );
                 })}
               </div>

@@ -1288,6 +1288,28 @@ export default function App() {
     }
   };
 
+  // Auto-refresh linked folder tree when returning focus to the app window
+  useEffect(() => {
+    if (!openedFolder) return;
+    const handle = openedFolder.handle;
+    const refreshQuietly = () => {
+      if (document.visibilityState === 'hidden') return;
+      void readDirectoryTree(handle)
+        .then((entries) => {
+          setOpenedFolder((prev) => (prev && prev.handle === handle ? { ...prev, entries } : prev));
+        })
+        .catch(() => {
+          // Ignore transient permission loss on unfocused background tabs
+        });
+    };
+    window.addEventListener('focus', refreshQuietly);
+    document.addEventListener('visibilitychange', refreshQuietly);
+    return () => {
+      window.removeEventListener('focus', refreshQuietly);
+      document.removeEventListener('visibilitychange', refreshQuietly);
+    };
+  }, [openedFolder?.handle]);
+
   const handleCloseFolder = () => {
     setOpenedFolder(null);
     setPendingFolderHandle(null);
@@ -1541,6 +1563,80 @@ export default function App() {
     }
   };
 
+  const handleDuplicateDiskFile = async (
+    relativePath: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!openedFolder) return { ok: false, error: 'No folder linked.' };
+    const { parentPath, name } = splitParentAndName(relativePath);
+    if (!name) return { ok: false, error: 'Invalid file path.' };
+    const dotIdx = name.lastIndexOf('.');
+    const stem = dotIdx > 0 ? name.slice(0, dotIdx) : name;
+    const ext = dotIdx > 0 ? name.slice(dotIdx) : '';
+
+    // Collect existing sibling filenames in the target directory to avoid overwriting
+    const existingNames = new Set<string>();
+    const walk = (list: typeof openedFolder.entries, targetDir: string): void => {
+      for (const item of list) {
+        if (targetDir === '') {
+          existingNames.add(item.name.toLowerCase());
+        } else if (item.kind === 'directory' && item.relativePath === targetDir) {
+          for (const ch of item.children ?? []) existingNames.add(ch.name.toLowerCase());
+          return;
+        } else if (item.kind === 'directory' && targetDir.startsWith(`${item.relativePath}/`)) {
+          walk(item.children ?? [], targetDir);
+          return;
+        }
+      }
+    };
+    walk(openedFolder.entries, parentPath);
+
+    let candidate = `${stem}-copy${ext}`;
+    let counter = 2;
+    while (existingNames.has(candidate.toLowerCase())) {
+      candidate = `${stem}-copy-${counter}${ext}`;
+      counter++;
+    }
+    const targetRelPath = joinRelativePath(parentPath, candidate);
+
+    setDiskSaveState('saving');
+    try {
+      const content = await readFileFromDirectory(openedFolder.handle, relativePath);
+      await writeFileToDirectory(openedFolder.handle, targetRelPath, content);
+      const entries = await readDirectoryTree(openedFolder.handle);
+      setOpenedFolder((prev) => (prev ? { ...prev, entries } : prev));
+      setDiskSaveState('saved');
+      setFolderError(null);
+
+      const extVariant = detectVariantFromFilename(candidate);
+      if (extVariant) {
+        const pack = packRegistry.get(extVariant);
+        const mediaKind = pack?.parse(content).program?.render.mode ?? 'visual';
+        const id = makeFileId();
+        const next: WorkspaceProgram = {
+          id,
+          name: displayNameFromFilename(candidate),
+          filename: candidate,
+          variant: extVariant,
+          domain: mediaKind,
+          parentId: null,
+          diskPath: targetRelPath,
+          code: content,
+          updatedAt: Date.now(),
+        };
+        setCustomPrograms((prev) => [...prev, next]);
+        setSavedSnapshots((prev) => ({ ...prev, [id]: content }));
+        setActiveId(id);
+        updatePrefs({ viewMode: 'studio' });
+      }
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : `Could not duplicate ${name}.`;
+      setDiskSaveState('error');
+      setFolderError(msg);
+      return { ok: false, error: msg };
+    }
+  };
+
   const handleSaveNativeFile = async () => {
     const payload = buildNativeExportPayload(activeProgram.filename, activeProgram.variant, code);
 
@@ -1703,6 +1799,47 @@ export default function App() {
     void viewportRef.current?.exportFormat(format, exportOverride);
   };
 
+  const handleExportSource = async (targetVariant: FbmslVariant) => {
+    let sourceText = code;
+    let convertWarnings: FbmslDiagnostic[] = [];
+
+    if (targetVariant !== activeProgram.variant) {
+      const fromPack = packRegistry.get(activeProgram.variant);
+      const toPack = packRegistry.get(targetVariant);
+      if (!fromPack || !toPack) {
+        const missingId = !toPack ? targetVariant : activeProgram.variant;
+        setConvertNotice(packRegistry.createUnavailableParseResult(missingId, code).diagnostics);
+        return;
+      }
+      const result = convertWithPacks(code, fromPack, toPack);
+      if (!result.success || !result.output) {
+        setConvertNotice(result.diagnostics);
+        return;
+      }
+      sourceText = result.output;
+      convertWarnings = result.diagnostics.filter((d) => d.stage === 'convert');
+    }
+
+    const payload = buildNativeExportPayload(activeProgram.filename, targetVariant, sourceText);
+    const job = exportJobStore.startJob({
+      filename: payload.filename,
+      format: targetVariant,
+      cancellable: false,
+    });
+    try {
+      job.update({ status: 'saving', progress: 50 });
+      const res = await saveSingleFileFallback(payload.filename, payload.content);
+      if (!res.saved) {
+        job.cancel();
+        return;
+      }
+      if (convertWarnings.length > 0) setConvertNotice(convertWarnings);
+      job.complete(payload.filename, res.bytes);
+    } catch (err) {
+      job.fail(err);
+    }
+  };
+
   const handleExplicitConvert = () => {
     const target: FbmslVariant = activeProgram.variant === 'msls' ? 'mslc' : 'msls';
     const fromPack = packRegistry.get(activeProgram.variant);
@@ -1834,23 +1971,38 @@ export default function App() {
     });
   };
 
-  // Drag handlers for resizable split panes
+  // Drag handlers for resizable split panes (RAF-throttled + transition/selection guard)
   const startSidebarDrag = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     const startX = e.clientX;
     const startW = layout.sidebarWidth;
+    let rafId = 0;
+    let pendingW = startW;
+    const root = document.documentElement;
     const onMove = (ev: PointerEvent) => {
-      const nextW = Math.max(180, Math.min(440, startW + (ev.clientX - startX)));
-      setLayout((prev) => ({ ...prev, sidebarWidth: nextW }));
+      pendingW = Math.max(180, Math.min(440, startW + (ev.clientX - startX)));
+      if (!rafId) {
+        rafId = requestAnimationFrame(() => {
+          rafId = 0;
+          setLayout((prev) => (prev.sidebarWidth === pendingW ? prev : { ...prev, sidebarWidth: pendingW }));
+        });
+      }
     };
     const onUp = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      setLayout((prev) => (prev.sidebarWidth === pendingW ? prev : { ...prev, sidebarWidth: pendingW }));
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      document.body.style.cursor = '';
+      window.removeEventListener('pointercancel', onUp);
+      root.classList.remove('continuum-resizing');
     };
-    document.body.style.cursor = 'col-resize';
+    root.classList.add('continuum-resizing');
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   const startSplitDrag = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1858,18 +2010,34 @@ export default function App() {
     const container = splitContainerRef.current;
     if (!container) return;
     const rect = container.getBoundingClientRect();
+    let rafId = 0;
+    let pendingRatio = layout.editorRatio;
+    const root = document.documentElement;
     const onMove = (ev: PointerEvent) => {
       const ratio = (ev.clientX - rect.left) / Math.max(1, rect.width);
-      setLayout((prev) => ({ ...prev, editorRatio: Math.max(0.28, Math.min(0.76, ratio)) }));
+      pendingRatio = Math.max(0.28, Math.min(0.76, ratio));
+      if (!rafId) {
+        rafId = requestAnimationFrame(() => {
+          rafId = 0;
+          setLayout((prev) => (prev.editorRatio === pendingRatio ? prev : { ...prev, editorRatio: pendingRatio }));
+        });
+      }
     };
     const onUp = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      setLayout((prev) => (prev.editorRatio === pendingRatio ? prev : { ...prev, editorRatio: pendingRatio }));
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      document.body.style.cursor = '';
+      window.removeEventListener('pointercancel', onUp);
+      root.classList.remove('continuum-resizing');
     };
-    document.body.style.cursor = 'col-resize';
+    root.classList.add('continuum-resizing');
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   const sourceRenderConfig = useMemo(() => {
@@ -1954,7 +2122,7 @@ export default function App() {
             }
             aria-label={prefs.viewMode === 'gallery' ? 'Return to Studio' : 'Open Preset Gallery'}
             title={prefs.viewMode === 'gallery' ? 'Return to Studio' : 'Preset Gallery'}
-            className="flex items-center gap-1.5 h-8 px-2.5 rounded-md border text-xs font-medium transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+            className="flex items-center gap-1.5 h-8 px-2.5 rounded-md border text-xs font-medium continuum-btn-press hover:border-[var(--border-strong)] cursor-pointer shrink-0 whitespace-nowrap"
             style={{
               backgroundColor:
                 prefs.viewMode === 'gallery' ? 'var(--accent-soft)' : 'var(--bg-surface)',
@@ -1972,7 +2140,7 @@ export default function App() {
             onClick={() => setPaletteOpen(true)}
             aria-label="Open Command Palette"
             title="Command Palette (Ctrl/Cmd+K)"
-            className="flex items-center justify-center w-8 h-8 rounded-md border transition-colors cursor-pointer shrink-0"
+            className="flex items-center justify-center w-8 h-8 rounded-md border continuum-btn-press hover:border-[var(--border-strong)] cursor-pointer shrink-0"
             style={{
               backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border-subtle)',
@@ -1996,6 +2164,7 @@ export default function App() {
             onSaveAll={() => void handleSaveAllToFolder()}
             onCreateFile={handleCreateFile}
             onExportFormat={handleExportMedia}
+            onExportSource={(variant) => void handleExportSource(variant)}
             onCopyShareLink={handleCopyShareLink}
           />
           <SettingsPopover
@@ -2013,50 +2182,58 @@ export default function App() {
       <div className="relative flex-1 flex min-h-0 overflow-hidden">
         {prefs.sidebarOpen && prefs.viewMode === 'studio' && (
           <>
-            <Sidebar
-              width={layout.sidebarWidth}
-              programs={allPrograms}
-              folders={folders}
-              expandedFolderIds={expandedFolderIds}
-              activeId={activeProgram.id}
-              activeVariant={activeProgram.variant}
-              packStatus={packStatus}
-              onSelect={(id) => setActiveId(id)}
-              onToggleFolder={handleToggleFolder}
-              onExpandFolder={ensureExpanded}
-              onCollapseAllFolders={() => setExpandedFolderIds([])}
-              onCreateFile={handleCreateFileInFolder}
-              onCreateFolder={handleCreateFolder}
-              onRenameFile={handleRenameFile}
-              onRenameFolder={handleRenameFolder}
-              onMoveNode={handleMoveNode}
-              onDuplicateFile={handleDuplicateFile}
-              onDeleteFile={handleDeleteFile}
-              onDeleteFolder={handleDeleteFolder}
-              onInsertSnippet={handleInsertSnippet}
-              openedFolder={openedFolder ? { name: openedFolder.name, entries: openedFolder.entries } : null}
-              pendingFolderName={pendingFolderHandle?.name ?? null}
-              dirtyFileIds={dirtyFileIds}
-              dirtyDiskPaths={dirtyDiskPaths}
-              autoSaveEnabled={autoSaveEnabled}
-              onToggleAutoSave={() => setAutoSaveEnabled((v) => !v)}
-              diskSaveState={diskSaveState}
-              folderError={folderError}
-              onOpenFolder={() => void handleOpenFolder()}
-              onReconnectFolder={() => void handleReconnectFolder()}
-              onForgetPendingFolder={handleForgetPendingFolder}
-              onRefreshFolder={() => void handleRefreshFolder()}
-              onSaveAll={() => void handleSaveAllToFolder()}
-              onCloseFolder={handleCloseFolder}
-              onDismissFolderError={() => setFolderError(null)}
-              onOpenDiskFile={(relPath, name) => void handleOpenDiskFileFromFolder(relPath, name)}
-              onCreateDiskFile={handleCreateDiskFile}
-              onCreateDiskFolder={handleCreateDiskFolder}
-              onRenameDiskEntry={handleRenameDiskEntry}
-              onMoveDiskEntry={handleMoveDiskEntry}
-              onDeleteDiskEntry={handleDeleteDiskEntry}
-              onSaveScratchFile={(id) => void handleSaveScratchFile(id)}
+            <div
+              className="fixed inset-0 top-12 bg-black/35 z-30 md:hidden continuum-backdrop-in"
+              aria-hidden="true"
+              onClick={() => updatePrefs({ sidebarOpen: false })}
             />
+            <div className="fixed inset-y-0 top-12 left-0 z-40 md:static md:top-auto md:z-auto flex h-[calc(100%-3rem)] md:h-full">
+              <Sidebar
+                width={layout.sidebarWidth}
+                programs={allPrograms}
+                folders={folders}
+                expandedFolderIds={expandedFolderIds}
+                activeId={activeProgram.id}
+                activeVariant={activeProgram.variant}
+                packStatus={packStatus}
+                onSelect={(id) => setActiveId(id)}
+                onToggleFolder={handleToggleFolder}
+                onExpandFolder={ensureExpanded}
+                onCollapseAllFolders={() => setExpandedFolderIds([])}
+                onCreateFile={handleCreateFileInFolder}
+                onCreateFolder={handleCreateFolder}
+                onRenameFile={handleRenameFile}
+                onRenameFolder={handleRenameFolder}
+                onMoveNode={handleMoveNode}
+                onDuplicateFile={handleDuplicateFile}
+                onDeleteFile={handleDeleteFile}
+                onDeleteFolder={handleDeleteFolder}
+                onInsertSnippet={handleInsertSnippet}
+                openedFolder={openedFolder ? { name: openedFolder.name, entries: openedFolder.entries } : null}
+                pendingFolderName={pendingFolderHandle?.name ?? null}
+                dirtyFileIds={dirtyFileIds}
+                dirtyDiskPaths={dirtyDiskPaths}
+                autoSaveEnabled={autoSaveEnabled}
+                onToggleAutoSave={() => setAutoSaveEnabled((v) => !v)}
+                diskSaveState={diskSaveState}
+                folderError={folderError}
+                onOpenFolder={() => void handleOpenFolder()}
+                onReconnectFolder={() => void handleReconnectFolder()}
+                onForgetPendingFolder={handleForgetPendingFolder}
+                onRefreshFolder={() => void handleRefreshFolder()}
+                onSaveAll={() => void handleSaveAllToFolder()}
+                onCloseFolder={handleCloseFolder}
+                onDismissFolderError={() => setFolderError(null)}
+                onOpenDiskFile={(relPath, name) => void handleOpenDiskFileFromFolder(relPath, name)}
+                onCreateDiskFile={handleCreateDiskFile}
+                onCreateDiskFolder={handleCreateDiskFolder}
+                onRenameDiskEntry={handleRenameDiskEntry}
+                onMoveDiskEntry={handleMoveDiskEntry}
+                onDeleteDiskEntry={handleDeleteDiskEntry}
+                onDuplicateDiskFile={handleDuplicateDiskFile}
+                onSaveScratchFile={(id) => void handleSaveScratchFile(id)}
+              />
+            </div>
             <div
               role="separator"
               aria-orientation="vertical"
@@ -2119,7 +2296,7 @@ export default function App() {
               <PresetGallery
                 presets={PRESET_PROGRAMS}
                 packRegistry={packRegistry}
-                themeKey={`${prefs.theme}:${prefs.accent}`}
+                themeKey={prefs.theme}
                 activeId={activeProgram.id}
                 onSelectPreset={(id) => {
                   setActiveId(id);
@@ -2139,7 +2316,7 @@ export default function App() {
             >
               {/* Editor Column (Left) */}
               <div
-                className="flex flex-col min-w-0 min-h-0 border-r md:flex-none flex-1"
+                className="flex flex-col min-w-0 min-h-0 border-b md:border-b-0 md:border-r md:flex-none flex-1 continuum-pane"
                 style={{
                   borderColor: 'var(--border-subtle)',
                   flexBasis: `${(layout.editorRatio * 100).toFixed(2)}%`,
@@ -2620,6 +2797,12 @@ export default function App() {
         onCopyShareLink={handleCopyShareLink}
         onOpenFind={() => editorRef.current?.openFind()}
         onExportFormat={handleExportMedia}
+        onExportSource={(variant) => void handleExportSource(variant)}
+        onOpenFolder={() => void handleOpenFolder()}
+        onSaveNative={() => void handleSaveNativeFile()}
+        onToggleAutoSave={() => setAutoSaveEnabled((v) => !v)}
+        autoSaveEnabled={autoSaveEnabled}
+        openedFolderName={openedFolder?.name ?? null}
       />
 
       {/* Bottom-right non-blocking Export & Save Progress Tray */}

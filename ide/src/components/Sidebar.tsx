@@ -56,9 +56,10 @@ type InlineDraft =
 interface ContextMenuState {
   x: number;
   y: number;
-  kind: 'root' | 'folder' | 'file' | 'preset';
+  kind: 'root' | 'folder' | 'file' | 'preset' | 'disk-root' | 'disk-dir' | 'disk-file';
   id: string | null;
   parentId: string | null;
+  diskName?: string;
 }
 
 interface SidebarProps {
@@ -117,6 +118,7 @@ interface SidebarProps {
     relativePath: string,
     kind: 'file' | 'directory'
   ) => Promise<{ ok: boolean; error?: string }>;
+  onDuplicateDiskFile?: (relativePath: string) => Promise<{ ok: boolean; error?: string }>;
   onSaveScratchFile?: (id: string) => void;
   width?: number;
 }
@@ -171,6 +173,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onRenameDiskEntry,
   onMoveDiskEntry,
   onDeleteDiskEntry,
+  onDuplicateDiskFile,
   onSaveScratchFile,
   width,
 }) => {
@@ -442,13 +445,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
     e: React.MouseEvent,
     kind: ContextMenuState['kind'],
     id: string | null,
-    parentId: string | null
+    parentId: string | null,
+    diskName?: string
   ) => {
     e.preventDefault();
     e.stopPropagation();
-    const x = Math.min(e.clientX, window.innerWidth - 176);
-    const y = Math.min(e.clientY, window.innerHeight - 210);
-    setContextMenu({ x, y, kind, id, parentId });
+    const x = Math.min(e.clientX, window.innerWidth - 188);
+    const y = Math.min(e.clientY, window.innerHeight - 230);
+    setContextMenu({ x, y, kind, id, parentId, diskName });
   };
 
   const renderInlineInput = (depth: number, placeholder: string) => (
@@ -1029,6 +1033,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       value: entry.name,
                     });
                   }}
+                  onContextMenu={(e) =>
+                    openContextMenu(e, 'disk-dir', entry.relativePath, parentPath, entry.name)
+                  }
                   className="group relative flex items-center gap-1 pr-1 h-[25px] rounded text-[11.5px] cursor-pointer hover:bg-white/5 transition-colors"
                   style={{
                     paddingLeft: `${padLeft}px`,
@@ -1210,6 +1217,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   value: entry.name,
                 });
               }}
+              onContextMenu={(e) =>
+                openContextMenu(e, 'disk-file', entry.relativePath, parentPath, entry.name)
+              }
               title={isFbmsl ? `Open ${entry.relativePath}` : entry.relativePath}
               className={`group relative flex items-center gap-1.5 pr-1.5 h-[24px] rounded text-[11.5px] transition-colors ${
                 isFbmsl ? 'cursor-pointer hover:bg-white/5' : 'opacity-60 cursor-default'
@@ -1249,6 +1259,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 />
               )}
               <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+                {onDuplicateDiskFile && (
+                  <button
+                    type="button"
+                    title="Duplicate file"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void onDuplicateDiskFile(entry.relativePath);
+                    }}
+                    className="p-0.5 rounded hover:bg-white/10 cursor-pointer"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    <Copy className="w-2.5 h-2.5" />
+                  </button>
+                )}
                 {onRenameDiskEntry && (
                   <button
                     type="button"
@@ -1296,7 +1320,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <aside
-      className={`${width ? '' : 'w-64 '}shrink-0 border-r flex flex-col min-h-0 select-none relative`}
+      className={`${width ? '' : 'w-64 '}max-w-[82vw] md:max-w-none shrink-0 border-r flex flex-col min-h-0 select-none relative h-full z-40 md:z-auto shadow-2xl md:shadow-none`}
       style={{
         width: width ? `${width}px` : undefined,
         backgroundColor: 'var(--bg-header)',
@@ -1352,7 +1376,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   title={openedFolder ? `Change folder (${openedFolder.name})` : 'Open Folder'}
                   aria-label="Open Folder"
                   onClick={onOpenFolder}
-                  className="p-1 rounded hover:bg-white/10 transition-colors cursor-pointer"
+                  className="p-1 rounded continuum-accent-hover continuum-btn-press cursor-pointer"
                   style={{ color: openedFolder ? 'var(--accent-primary)' : 'var(--text-secondary)' }}
                 >
                   <FolderOpen className="w-3.5 h-3.5" />
@@ -1371,7 +1395,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     startCreate('create-file', defaultCreateParent());
                   }
                 }}
-                className="p-1 rounded hover:bg-white/10 transition-colors cursor-pointer"
+                className="p-1 rounded continuum-accent-hover continuum-btn-press cursor-pointer"
                 style={{ color: 'var(--text-secondary)' }}
               >
                 <FilePlus className="w-3.5 h-3.5" />
@@ -1389,7 +1413,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     startCreate('create-folder', defaultCreateParent());
                   }
                 }}
-                className="p-1 rounded hover:bg-white/10 transition-colors cursor-pointer"
+                className="p-1 rounded continuum-accent-hover continuum-btn-press cursor-pointer"
                 style={{ color: 'var(--text-secondary)' }}
               >
                 <FolderPlus className="w-3.5 h-3.5" />
@@ -1403,7 +1427,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     return !v;
                   });
                 }}
-                className="p-1 rounded hover:bg-white/10 transition-colors cursor-pointer"
+                className="p-1 rounded continuum-accent-hover continuum-btn-press cursor-pointer"
                 style={{
                   color: filterOpen || filterQuery ? 'var(--accent-primary)' : 'var(--text-secondary)',
                 }}
@@ -1414,7 +1438,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 type="button"
                 title="Collapse all folders"
                 onClick={handleCollapseAll}
-                className="p-1 rounded hover:bg-white/10 transition-colors cursor-pointer"
+                className="p-1 rounded continuum-accent-hover continuum-btn-press cursor-pointer"
                 style={{ color: 'var(--text-secondary)' }}
               >
                 <ListCollapse className="w-3.5 h-3.5" />
@@ -1686,7 +1710,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
               setSelectedDiskDir('');
             }}
             onContextMenu={(e) => {
-              if (!openedFolder) openContextMenu(e, 'root', null, null);
+              if (openedFolder) {
+                openContextMenu(e, 'disk-root', '', '', openedFolder.name);
+              } else {
+                openContextMenu(e, 'root', null, null);
+              }
             }}
             style={{
               outline:
@@ -2097,12 +2125,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {contextMenu && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-44 rounded-md border py-1 shadow-xl text-[11.5px]"
+          className="fixed z-50 w-44 rounded-md border py-1 shadow-xl text-[11.5px] continuum-context-in"
           style={{
             left: contextMenu.x,
             top: contextMenu.y,
-            backgroundColor: 'var(--bg-elevated)',
-            borderColor: 'var(--border-subtle)',
+            backgroundColor: 'var(--bg-panel)',
+            borderColor: 'var(--border-strong)',
             color: 'var(--text-primary)',
           }}
         >
@@ -2110,7 +2138,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <>
               <button
                 type="button"
-                className="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-white/10 cursor-pointer"
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left continuum-menu-item cursor-pointer"
                 onClick={() => startCreate('create-file', contextMenu.id)}
               >
                 <FilePlus className="w-3.5 h-3.5" />
@@ -2118,7 +2146,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </button>
               <button
                 type="button"
-                className="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-white/10 cursor-pointer"
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left continuum-menu-item cursor-pointer"
                 onClick={() => startCreate('create-folder', contextMenu.id)}
               >
                 <FolderPlus className="w-3.5 h-3.5" />
@@ -2132,7 +2160,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
               <button
                 type="button"
-                className="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-white/10 cursor-pointer"
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left continuum-menu-item cursor-pointer"
                 onClick={() => startRename('folder', contextMenu.id!)}
               >
                 <Pencil className="w-3.5 h-3.5" />
@@ -2140,7 +2168,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </button>
               <button
                 type="button"
-                className="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-white/10 text-[#f43f5e] cursor-pointer"
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left continuum-menu-item text-[#f43f5e] cursor-pointer"
                 onClick={() => handleRequestDeleteFolder(contextMenu.id!)}
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -2153,7 +2181,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <>
               <button
                 type="button"
-                className="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-white/10 cursor-pointer"
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left continuum-menu-item cursor-pointer"
                 onClick={() => startRename('file', contextMenu.id!)}
               >
                 <Pencil className="w-3.5 h-3.5" />
@@ -2161,7 +2189,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </button>
               <button
                 type="button"
-                className="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-white/10 cursor-pointer"
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left continuum-menu-item cursor-pointer"
                 onClick={() => {
                   onDuplicateFile(contextMenu.id!, contextMenu.parentId);
                   setContextMenu(null);
@@ -2173,7 +2201,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
               <button
                 type="button"
-                className="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-white/10 text-[#f43f5e] cursor-pointer"
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left continuum-menu-item text-[#f43f5e] cursor-pointer"
                 onClick={() => {
                   onDeleteFile(contextMenu.id!);
                   setContextMenu(null);
@@ -2188,7 +2216,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {contextMenu.kind === 'preset' && contextMenu.id && (
             <button
               type="button"
-              className="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-white/10 cursor-pointer"
+              className="w-full flex items-center gap-2 px-3 py-1.5 text-left continuum-menu-item cursor-pointer"
               onClick={() => {
                 onDuplicateFile(contextMenu.id!, defaultCreateParent());
                 setContextMenu(null);
@@ -2197,6 +2225,123 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <Copy className="w-3.5 h-3.5" />
               Duplicate to Workspace
             </button>
+          )}
+
+          {(contextMenu.kind === 'disk-root' || contextMenu.kind === 'disk-dir') && (
+            <>
+              <button
+                type="button"
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left continuum-menu-item cursor-pointer"
+                onClick={() => {
+                  const target = contextMenu.id ?? '';
+                  setContextMenu(null);
+                  startDiskCreate('create-file', target);
+                }}
+              >
+                <FilePlus className="w-3.5 h-3.5" />
+                New File
+              </button>
+              <button
+                type="button"
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left continuum-menu-item cursor-pointer"
+                onClick={() => {
+                  const target = contextMenu.id ?? '';
+                  setContextMenu(null);
+                  startDiskCreate('create-folder', target);
+                }}
+              >
+                <FolderPlus className="w-3.5 h-3.5" />
+                New Folder
+              </button>
+            </>
+          )}
+
+          {contextMenu.kind === 'disk-dir' && contextMenu.id && (
+            <>
+              <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
+              {onRenameDiskEntry && (
+                <button
+                  type="button"
+                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left continuum-menu-item cursor-pointer"
+                  onClick={() => {
+                    const rel = contextMenu.id!;
+                    const name = contextMenu.diskName ?? rel.split('/').pop() ?? rel;
+                    setContextMenu(null);
+                    setDiskDraftError(null);
+                    setDiskDraft({ mode: 'rename-folder', relativePath: rel, value: name });
+                  }}
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  Rename Folder
+                </button>
+              )}
+              {onDeleteDiskEntry && (
+                <button
+                  type="button"
+                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left continuum-menu-item text-[#f43f5e] cursor-pointer"
+                  onClick={() => {
+                    const rel = contextMenu.id!;
+                    setContextMenu(null);
+                    setConfirmDeleteDiskPath(rel);
+                  }}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Delete Folder
+                </button>
+              )}
+            </>
+          )}
+
+          {contextMenu.kind === 'disk-file' && contextMenu.id && (
+            <>
+              {onRenameDiskEntry && (
+                <button
+                  type="button"
+                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left continuum-menu-item cursor-pointer"
+                  onClick={() => {
+                    const rel = contextMenu.id!;
+                    const name = contextMenu.diskName ?? rel.split('/').pop() ?? rel;
+                    setContextMenu(null);
+                    setDiskDraftError(null);
+                    setDiskDraft({ mode: 'rename-file', relativePath: rel, value: name });
+                  }}
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  Rename
+                </button>
+              )}
+              {onDuplicateDiskFile && (
+                <button
+                  type="button"
+                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left continuum-menu-item cursor-pointer"
+                  onClick={() => {
+                    const rel = contextMenu.id!;
+                    setContextMenu(null);
+                    void onDuplicateDiskFile(rel);
+                  }}
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  Duplicate
+                </button>
+              )}
+              {onDeleteDiskEntry && (
+                <>
+                  <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
+                  <button
+                    type="button"
+                    className="w-full flex items-center gap-2 px-3 py-1.5 text-left continuum-menu-item text-[#f43f5e] cursor-pointer"
+                    onClick={() => {
+                      const rel = contextMenu.id!;
+                      setContextMenu(null);
+                      void onDeleteDiskEntry(rel, 'file');
+                    }}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Delete
+                  </button>
+                </>
+              )}
+            </>
           )}
         </div>
       )}

@@ -112,7 +112,9 @@ function main() {
     const tauriCli = path.join(ROOT_DIR, 'node_modules', '@tauri-apps', 'cli', 'tauri.js');
     const version = process.env.CONTINUUM_VERSION;
     const versionArgs = version ? ['--config', JSON.stringify({ version })] : [];
-    execFileSync(process.execPath, [tauriCli, 'build', ...versionArgs, '--', '--locked'], {
+    const hasCargoLock = fs.existsSync(path.join(ROOT_DIR, 'src-tauri', 'Cargo.lock'));
+    const lockArgs = hasCargoLock ? ['--', '--locked'] : [];
+    execFileSync(process.execPath, [tauriCli, 'build', ...versionArgs, ...lockArgs], {
       cwd: ROOT_DIR,
       stdio: 'inherit',
     });

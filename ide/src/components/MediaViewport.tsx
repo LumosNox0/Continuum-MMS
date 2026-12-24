@@ -77,6 +77,7 @@ import {
 } from '../engine/postFx';
 import { platform } from '../platform';
 import { ExportOptionItem } from './FileExportMenu';
+import { getResolvedCssVar } from '../platform/preferences';
 
 export interface SourceRenderConfig {
   width: number;
@@ -223,9 +224,7 @@ interface MediaViewportProps {
 }
 
 function readCssVar(name: string, fallback: string): string {
-  if (typeof window === 'undefined') return fallback;
-  const val = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  return val || fallback;
+  return getResolvedCssVar(name, fallback);
 }
 
 function clampZoom(z: number): number {

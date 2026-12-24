@@ -794,6 +794,10 @@ export function sanitizePreferences(raw: Partial<WorkspacePreferences> | null | 
   };
 }
 
+let themeReadyScheduled = false;
+let themeSwitchTimer: number | null = null;
+let lastAppliedThemeId: ThemePresetId | null = null;
+
 /**
  * Applies selected theme preset, structural tokens, accent palette, and typography
  * directly via CSS custom properties + Tailwind v4 `.dark` class toggle.
@@ -803,6 +807,17 @@ export function applyWorkspaceTheme(prefs: WorkspacePreferences): void {
   const root = document.documentElement;
   const theme = getThemePreset(prefs.theme);
   const accent = getAccentPreset(prefs.accent);
+
+  const isThemeChange = lastAppliedThemeId !== null && lastAppliedThemeId !== theme.id;
+  if (isThemeChange) {
+    root.classList.add('continuum-theme-switching');
+    if (themeSwitchTimer !== null) window.clearTimeout(themeSwitchTimer);
+    themeSwitchTimer = window.setTimeout(() => {
+      root.classList.remove('continuum-theme-switching');
+      themeSwitchTimer = null;
+    }, 360);
+  }
+  lastAppliedThemeId = theme.id;
 
   root.classList.toggle('dark', theme.isDark);
   root.dataset.theme = theme.id;
@@ -831,4 +846,36 @@ export function applyWorkspaceTheme(prefs: WorkspacePreferences): void {
   root.style.setProperty('--editor-ligatures', prefs.editorLigatures ? 'normal' : 'none');
   root.style.setProperty('--editor-features', prefs.editorLigatures ? '"liga" 1, "calt" 1' : '"liga" 0, "calt" 0');
   root.style.fontSize = `${16 * prefs.uiFontScale}px`;
+
+  if (!themeReadyScheduled) {
+    themeReadyScheduled = true;
+    const enableReady = () => {
+      root.dataset.themeReady = 'true';
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => requestAnimationFrame(enableReady));
+    } else {
+      window.setTimeout(enableReady, 32);
+    }
+  }
+}
+
+/**
+ * Reads the target (post-transition) color for a CSS custom property so HTML5
+ * canvas renderers never capture a stale mid-interpolation accent/theme color.
+ */
+export function getResolvedCssVar(name: string, fallback: string): string {
+  if (typeof document === 'undefined') return fallback;
+  const root = document.documentElement;
+  if (name === '--accent-primary' || name === '--accent-hover' || name === '--accent-soft') {
+    const accentId = root.dataset.accent as AccentColorId | undefined;
+    if (accentId) {
+      const preset = getAccentPreset(accentId);
+      if (name === '--accent-primary') return preset.primary;
+      if (name === '--accent-hover') return preset.hover;
+      return preset.soft;
+    }
+  }
+  const val = getComputedStyle(root).getPropertyValue(name).trim();
+  return val || fallback;
 }

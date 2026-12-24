@@ -27,7 +27,7 @@ export const ContinuumLogoMark: React.FC<ContinuumLogoProps> = ({ className = ''
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       aria-hidden="true"
-      className={`shrink-0 ${className}`}
+      className={`shrink-0 continuum-logo-mark-svg ${className}`}
     >
       <defs>
         <radialGradient id={glowId} cx="50%" cy="54%" r="48%">
@@ -129,7 +129,7 @@ export const ContinuumWordmark: React.FC<{ size?: number }> = ({ size = 32 }) =>
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
         aria-hidden="true"
-        className="shrink-0 overflow-visible"
+        className="shrink-0 overflow-visible continuum-wordmark-svg"
       >
         <defs>
           <linearGradient id={cGradId} x1="2" y1="6" x2="17" y2="21" gradientUnits="userSpaceOnUse">
