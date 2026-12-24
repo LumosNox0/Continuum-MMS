@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, Download, FileCode2, FolderOpen, Link2, Save } from 'lucide-react';
 import { FbmslVariant } from '@languages/core/types';
 import { PackLoadStatus } from '@languages/core/packRegistry';
-import { ExportFormatId } from '../engine/mediaExport';
+import { ExportFormatId, ExportResolutionOverride } from '../engine/mediaExport';
 
 export interface ExportOptionItem {
   id: ExportFormatId;
@@ -11,11 +11,26 @@ export interface ExportOptionItem {
   note?: string;
 }
 
+const RES_PRESETS: Array<{ id: ExportResolutionOverride['preset']; label: string }> = [
+  { id: 'source', label: 'Src' },
+  { id: '2x', label: '2×' },
+  { id: '1080p', label: '1080p' },
+  { id: '1440p', label: '1440p' },
+  { id: '4k', label: '4K' },
+];
+
+const SSAA_OPTIONS: Array<ExportResolutionOverride['supersample']> = [1, 2, 4];
+
 interface FileExportMenuProps {
   activeVariant: FbmslVariant;
   canExport: boolean;
+  canSave?: boolean;
+  openedFolderName?: string | null;
   packStatus?: Record<FbmslVariant, PackLoadStatus>;
   exportOptions: ExportOptionItem[];
+  exportOverride?: ExportResolutionOverride;
+  onExportOverrideChange?: (next: ExportResolutionOverride) => void;
+  onOpenFolder?: () => void;
   onOpenFile: () => void;
   onSaveNative: () => void;
   onCreateFile: (variant: FbmslVariant) => void;
@@ -30,8 +45,13 @@ interface FileExportMenuProps {
 export const FileExportMenu: React.FC<FileExportMenuProps> = ({
   activeVariant,
   canExport,
+  canSave = true,
+  openedFolderName = null,
   packStatus,
   exportOptions,
+  exportOverride = { preset: 'source', supersample: 1 },
+  onExportOverrideChange,
+  onOpenFolder,
   onOpenFile,
   onSaveNative,
   onCreateFile,
@@ -89,7 +109,7 @@ export const FileExportMenu: React.FC<FileExportMenuProps> = ({
       {open && (
         <div
           role="menu"
-          className="absolute right-0 mt-2 w-60 max-h-[82vh] overflow-y-auto rounded-lg border shadow-2xl py-1.5 z-50"
+          className="absolute right-0 mt-2 w-72 max-h-[82vh] overflow-y-auto rounded-lg border shadow-2xl py-1.5 z-50"
           style={{
             backgroundColor: 'var(--bg-panel)',
             borderColor: 'var(--border-strong)',
@@ -99,6 +119,24 @@ export const FileExportMenu: React.FC<FileExportMenuProps> = ({
           <div className="px-3 pt-1 pb-1 text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>
             File / Import
           </div>
+          {onOpenFolder && (
+            <button
+              type="button"
+              onClick={() => runAndClose(onOpenFolder)}
+              className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors cursor-pointer"
+              style={{ color: openedFolderName ? 'var(--accent-primary)' : 'var(--text-primary)' }}
+              onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-elevated)')}
+              onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <FolderOpen className="w-3.5 h-3.5 shrink-0" style={{ color: openedFolderName ? 'var(--accent-primary)' : 'var(--text-secondary)' }} />
+                <span className="truncate">{openedFolderName ? `Folder: ${openedFolderName}` : 'Open Folder…'}</span>
+              </span>
+              <span className="text-[9.5px] shrink-0" style={{ color: 'var(--text-muted)' }}>
+                {openedFolderName ? 'Linked' : 'Required'}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => runAndClose(onOpenFile)}
@@ -112,17 +150,27 @@ export const FileExportMenu: React.FC<FileExportMenuProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => runAndClose(onSaveNative)}
-            className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors cursor-pointer"
+            disabled={!canSave}
+            title={canSave ? `Save to ${openedFolderName ?? 'folder'}` : 'Open a folder in Explorer first to save files'}
+            onClick={() => {
+              if (canSave) runAndClose(onSaveNative);
+            }}
+            className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors ${
+              canSave ? 'cursor-pointer' : 'opacity-45 cursor-not-allowed'
+            }`}
             style={{ color: 'var(--text-primary)' }}
-            onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-elevated)')}
+            onMouseEnter={(e) => {
+              if (canSave) e.currentTarget.style.backgroundColor = 'var(--bg-elevated)';
+            }}
             onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
           >
-            <span className="flex items-center gap-2.5">
-              <Save className="w-3.5 h-3.5" style={{ color: 'var(--text-secondary)' }} />
-              <span>Save Source</span>
+            <span className="flex items-center gap-2.5 min-w-0">
+              <Save className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
+              <span className="truncate">
+                {canSave ? 'Save Source' : 'Save Source (open folder)'}
+              </span>
             </span>
-            <span className="font-mono-code text-[10px]" style={{ color: 'var(--text-muted)' }}>
+            <span className="font-mono-code text-[10px] shrink-0" style={{ color: 'var(--text-muted)' }}>
               .{activeVariant}
             </span>
           </button>
@@ -182,6 +230,63 @@ export const FileExportMenu: React.FC<FileExportMenuProps> = ({
               );
             })}
           </div>
+
+          <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
+
+          {onExportOverrideChange && (
+            <div className="px-2.5 pt-1.5 pb-1.5 space-y-1.5">
+              <div className="flex items-center justify-between text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                <span>Export Resolution</span>
+                <span className="font-mono-code tabular-nums">
+                  {exportOverride.preset === 'source' ? 'Source' : exportOverride.preset.toUpperCase()}
+                  {exportOverride.supersample > 1 ? ` · ${exportOverride.supersample}× SSAA` : ''}
+                </span>
+              </div>
+              <div className="grid grid-cols-5 gap-1">
+                {RES_PRESETS.map((rp) => {
+                  const active = exportOverride.preset === rp.id;
+                  return (
+                    <button
+                      key={rp.id}
+                      type="button"
+                      onClick={() => onExportOverrideChange({ ...exportOverride, preset: rp.id })}
+                      className="h-6 rounded border font-mono-code text-[9.5px] font-medium cursor-pointer transition-colors"
+                      style={{
+                        backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                        borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                        color: active ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                      }}
+                    >
+                      {rp.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Supersample (SSAA)</span>
+                <div className="flex items-center gap-1">
+                  {SSAA_OPTIONS.map((ss) => {
+                    const active = exportOverride.supersample === ss;
+                    return (
+                      <button
+                        key={ss}
+                        type="button"
+                        onClick={() => onExportOverrideChange({ ...exportOverride, supersample: ss })}
+                        className="h-5 px-2 rounded border font-mono-code text-[9.5px] font-medium cursor-pointer transition-colors"
+                        style={{
+                          backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                          borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                          color: active ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                        }}
+                      >
+                        {ss}×
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
 
           <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
 

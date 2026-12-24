@@ -25,6 +25,12 @@ import {
   SCALAR_FUNCTIONS,
   STDLIB_DOCS,
 } from '@languages/core/stdlib';
+import {
+  expandEmmetAbbreviation,
+  getEmmetSuggestions,
+  getEmmetTokenBeforeCaret,
+  isEmmetTokenChar,
+} from '../editor/emmet';
 
 export interface CodeEditorParamHint {
   name: string;
@@ -59,9 +65,10 @@ interface CodeEditorProps {
 
 interface CompletionItem {
   label: string;
-  kind: 'fn' | 'kw' | 'const' | 'cs' | 'param' | 'uniform';
+  kind: 'emmet' | 'var' | 'fn' | 'kw' | 'const' | 'cs' | 'param' | 'uniform';
   signature: string;
   description: string;
+  emmetAbbr?: string;
 }
 
 const FBMSL_KEYWORDS = new Set([
@@ -315,13 +322,29 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
       return map;
     }, [diagnostics]);
 
+    // Local variable bindings extracted from current document for context-aware autocomplete
+    const localVars = useMemo<string[]>(() => {
+      const found = new Set<string>();
+      const letRegex = /\blet\s+([A-Za-z_][A-Za-z0-9_]*)\s*=/g;
+      const mslcAssignRegex = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)/gm;
+      let m: RegExpExecArray | null;
+      while ((m = letRegex.exec(value)) !== null) found.add(m[1]);
+      if (variant === 'mslc') {
+        while ((m = mslcAssignRegex.exec(value)) !== null) {
+          if (!FBMSL_KEYWORDS.has(m[1])) found.add(m[1]);
+        }
+      }
+      return Array.from(found).filter((n) => n.length >= 1 && !declaredParams.some((p) => p.name === n));
+    }, [value, variant, declaredParams]);
+
     // Build full completion catalog
     const allCompletions = useMemo<CompletionItem[]>(() => {
       const seen = new Set<string>();
       const out: CompletionItem[] = [];
       const push = (item: CompletionItem) => {
-        if (seen.has(item.label)) return;
-        seen.add(item.label);
+        const key = `${item.kind}:${item.label}`;
+        if (seen.has(key)) return;
+        seen.add(key);
         out.push(item);
       };
 
@@ -331,6 +354,14 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
           kind: 'param',
           signature: `param ${p.name}`,
           description: `Range [${p.min}..${p.max}] (default ${p.defaultValue})`,
+        });
+      }
+      for (const v of localVars) {
+        push({
+          label: v,
+          kind: 'var',
+          signature: `let ${v}`,
+          description: 'Local variable in this file.',
         });
       }
       for (const [name, info] of Object.entries(AUDIO_UNIFORM_DOCS)) {
@@ -368,35 +399,87 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
         push({ label: kw, kind: 'kw', signature: kw, description: 'FBMSL keyword.' });
       }
       return out;
-    }, [declaredParams]);
+    }, [declaredParams, localVars]);
 
-    // Active word prefix before caret
+    // Active word prefix before caret (plus Emmet token span)
     const activePrefixInfo = useMemo(() => {
       let start = caretOffset;
       while (start > 0 && isIdentChar(value[start - 1])) start--;
       return { prefix: value.slice(start, caretOffset), start };
     }, [value, caretOffset]);
 
+    const activeEmmetInfo = useMemo(
+      () => getEmmetTokenBeforeCaret(value, caretOffset),
+      [value, caretOffset]
+    );
+
     const acSuggestions = useMemo(() => {
       if (!acOpen) return [];
+      const emmetToken = activeEmmetInfo.token;
       const p = activePrefixInfo.prefix.toLowerCase();
-      if (!acForced && p.length < 2) return [];
-      const matches = allCompletions.filter((it) => {
+      const emmetMatches =
+        acForced || emmetToken.length >= 1
+          ? getEmmetSuggestions(emmetToken, variant).map<CompletionItem>((e) => ({
+              label: e.abbr,
+              kind: 'emmet',
+              signature: e.syntaxExample,
+              description: `${e.previewLabel} — Tab to expand`,
+              emmetAbbr: e.abbr,
+            }))
+          : [];
+
+      const showEmmetOnly = emmetToken === '!' || emmetToken.includes(':');
+      if (showEmmetOnly) {
+        return emmetMatches.slice(0, 8);
+      }
+
+      if (!acForced && p.length < 2) {
+        // Show exact/prefix Emmet shortcuts on single character (e.g. '!' or 'p' -> param)
+        return emmetMatches.filter((m) => m.label.toLowerCase() === emmetToken.toLowerCase()).slice(0, 4);
+      }
+
+      const symbolMatches = allCompletions.filter((it) => {
         const l = it.label.toLowerCase();
         if (!p) return acForced;
         if (l === p && !acForced) return false;
         return l.startsWith(p) || (p.length >= 2 && l.includes(p));
       });
-      matches.sort((a, b) => {
+      symbolMatches.sort((a, b) => {
         const aStarts = a.label.toLowerCase().startsWith(p) ? 0 : 1;
         const bStarts = b.label.toLowerCase().startsWith(p) ? 0 : 1;
         if (aStarts !== bStarts) return aStarts - bStarts;
         const rank = (k: CompletionItem['kind']) =>
-          k === 'param' ? 0 : k === 'uniform' ? 1 : k === 'fn' ? 2 : k === 'const' ? 3 : k === 'cs' ? 4 : 5;
+          k === 'param'
+            ? 0
+            : k === 'var'
+            ? 1
+            : k === 'uniform'
+            ? 2
+            : k === 'fn'
+            ? 3
+            : k === 'const'
+            ? 4
+            : k === 'cs'
+            ? 5
+            : 6;
         return rank(a.kind) - rank(b.kind) || a.label.localeCompare(b.label);
       });
-      return matches.slice(0, 8);
-    }, [acOpen, acForced, activePrefixInfo.prefix, allCompletions]);
+
+      // Place exact Emmet abbreviations first, then symbols, then remaining Emmet matches
+      const exactEmmet = emmetMatches.filter((m) => m.label.toLowerCase() === emmetToken.toLowerCase());
+      const otherEmmet = emmetMatches.filter((m) => m.label.toLowerCase() !== emmetToken.toLowerCase());
+      const merged = [...exactEmmet, ...otherEmmet.slice(0, acForced ? 3 : 2), ...symbolMatches];
+      const seen = new Set<string>();
+      const finalOut: CompletionItem[] = [];
+      for (const item of merged) {
+        const key = `${item.kind}:${item.label}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        finalOut.push(item);
+        if (finalOut.length >= 8) break;
+      }
+      return finalOut;
+    }, [acOpen, acForced, activePrefixInfo.prefix, activeEmmetInfo.token, allCompletions, variant]);
 
     useEffect(() => {
       setAcIndex(0);
@@ -796,6 +879,28 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
     const acceptCompletion = (item: CompletionItem) => {
       const ta = textareaRef.current;
       if (!ta || readOnly || !onChange) return;
+      if (item.kind === 'emmet') {
+        const tokenInfo = getEmmetTokenBeforeCaret(value, ta.selectionStart);
+        const abbr = item.emmetAbbr ?? item.label;
+        const expanded = expandEmmetAbbreviation(abbr, variant, tokenInfo.indent);
+        if (expanded) {
+          const replaceStart =
+            tokenInfo.token.toLowerCase() === abbr.toLowerCase() || tokenInfo.token.length > 0
+              ? tokenInfo.start
+              : ta.selectionStart;
+          const nextVal = value.slice(0, replaceStart) + expanded.text + value.slice(ta.selectionEnd);
+          setAcOpen(false);
+          setAcForced(false);
+          applyEdit(
+            ta,
+            nextVal,
+            replaceStart + expanded.selStart,
+            replaceStart + expanded.selEnd
+          );
+          ta.focus();
+          return;
+        }
+      }
       const start = activePrefixInfo.start;
       const end = ta.selectionEnd;
       const nextVal = value.slice(0, start) + item.label + value.slice(end);
@@ -905,9 +1010,28 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
         return;
       }
 
-      // Tab / Shift+Tab indentation
+      // Tab / Shift+Tab indentation + Emmet expansion
       if (e.key === 'Tab') {
         e.preventDefault();
+        if (!e.shiftKey && start === end) {
+          const tokenInfo = getEmmetTokenBeforeCaret(value, start);
+          if (tokenInfo.token) {
+            const expanded = expandEmmetAbbreviation(tokenInfo.token, variant, tokenInfo.indent);
+            if (expanded) {
+              const nextVal =
+                value.slice(0, tokenInfo.start) + expanded.text + value.slice(end);
+              setAcOpen(false);
+              setAcForced(false);
+              applyEdit(
+                ta,
+                nextVal,
+                tokenInfo.start + expanded.selStart,
+                tokenInfo.start + expanded.selEnd
+              );
+              return;
+            }
+          }
+        }
         const indent = ' '.repeat(tabSize);
         if (e.shiftKey) {
           const lineStart = value.lastIndexOf('\n', start - 1) + 1;
@@ -1272,9 +1396,15 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
                 onChange?.(next);
                 updateCursorFromElement(e.currentTarget, next);
                 const prevCh = next[e.currentTarget.selectionStart - 1] ?? '';
-                if (isIdentChar(prevCh)) {
-                  setAcForced(false);
-                  setAcOpen(true);
+                if (isIdentChar(prevCh) || prevCh === '!' || prevCh === ':' || isEmmetTokenChar(prevCh)) {
+                  const em = getEmmetTokenBeforeCaret(next, e.currentTarget.selectionStart);
+                  if (isIdentChar(prevCh) || prevCh === '!' || prevCh === ':' || em.token.includes(':')) {
+                    setAcForced(false);
+                    setAcOpen(true);
+                  } else {
+                    setAcOpen(false);
+                    setAcForced(false);
+                  }
                 } else {
                   setAcOpen(false);
                   setAcForced(false);
@@ -1298,13 +1428,13 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
               placeholder={placeholder}
               aria-label={label ?? 'Code editor'}
               style={{ ...editorMetricsStyle, caretColor: 'var(--text-primary)' }}
-              className={`absolute inset-0 w-full h-full m-0 py-3 px-4 resize-none overflow-auto bg-transparent font-mono-code text-transparent focus:outline-none ${wrapClass}`}
+              className={`continuum-code-input selection:text-transparent absolute inset-0 w-full h-full m-0 py-3 px-4 resize-none overflow-auto bg-transparent font-mono-code text-transparent focus:outline-none ${wrapClass}`}
             />
 
             {/* Floating Autocomplete Popover */}
             {acSuggestions.length > 0 && (
               <div
-                className="absolute left-4 bottom-2 z-30 w-80 max-w-[calc(100%-2rem)] rounded-lg border shadow-xl overflow-hidden"
+                className="absolute left-4 bottom-2 z-30 w-96 max-w-[calc(100%-2rem)] rounded-lg border shadow-xl overflow-hidden"
                 style={{
                   backgroundColor: 'var(--bg-panel)',
                   borderColor: 'var(--border-strong)',
@@ -1312,6 +1442,18 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
               >
                 {acSuggestions.map((it, idx) => {
                   const selected = idx === acIndex;
+                  const badgeColor =
+                    it.kind === 'emmet'
+                      ? 'var(--syntax-directive)'
+                      : it.kind === 'param' || it.kind === 'uniform'
+                      ? 'var(--syntax-builtin)'
+                      : it.kind === 'var'
+                      ? 'var(--text-primary)'
+                      : it.kind === 'fn'
+                      ? 'var(--syntax-fn)'
+                      : it.kind === 'kw'
+                      ? 'var(--syntax-keyword)'
+                      : 'var(--syntax-type)';
                   return (
                     <button
                       key={`${it.kind}-${it.label}`}
@@ -1331,14 +1473,7 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
                         <span
                           className="font-mono-code text-[9.5px] uppercase px-1 rounded shrink-0"
                           style={{
-                            color:
-                              it.kind === 'param' || it.kind === 'uniform'
-                                ? 'var(--syntax-builtin)'
-                                : it.kind === 'fn'
-                                ? 'var(--syntax-fn)'
-                                : it.kind === 'kw'
-                                ? 'var(--syntax-keyword)'
-                                : 'var(--syntax-type)',
+                            color: badgeColor,
                             backgroundColor: 'var(--bg-canvas)',
                           }}
                         >
@@ -1346,7 +1481,7 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
                         </span>
                         <span className="font-mono-code font-medium truncate">{it.label}</span>
                       </span>
-                      <span className="text-[10px] truncate max-w-[140px]" style={{ color: 'var(--text-muted)' }}>
+                      <span className="text-[10px] truncate max-w-[180px]" style={{ color: 'var(--text-muted)' }}>
                         {it.description}
                       </span>
                     </button>
@@ -1373,11 +1508,11 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
                 <span> — {hoverHint.desc}</span>
               </>
             ) : (
-              <span>Ctrl+Space autocomplete</span>
+              <span>Tab Emmet · Ctrl+Space complete</span>
             )}
           </div>
           <span className="hidden md:inline whitespace-nowrap shrink-0 font-mono-code text-[10px]">
-            {onFormat && !readOnly ? 'Shift+Alt+F Format · ' : ''}Ctrl+K Palette · Ctrl+F Find
+            {onFormat && !readOnly ? 'Shift+Alt+F · ' : ''}Ctrl+S · Ctrl+K · Ctrl+F
           </span>
         </div>
       </div>

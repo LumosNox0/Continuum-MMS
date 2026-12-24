@@ -239,6 +239,198 @@ export function encodeCurveSvg(
   };
 }
 
+export interface ExportResolutionOverride {
+  preset: 'source' | '1080p' | '1440p' | '4k' | '2x';
+  supersample: 1 | 2 | 4;
+}
+
+export interface ComputedExportDims {
+  targetWidth: number;
+  targetHeight: number;
+  renderWidth: number;
+  renderHeight: number;
+  effectiveSupersample: 1 | 2 | 4;
+  clampedByGpu: boolean;
+}
+
+/**
+ * Pure helper that computes output target dimensions and supersampled internal
+ * render dimensions while respecting WebGL MAX_TEXTURE_SIZE limits and even
+ * alignment for H.264/VP9 video codecs.
+ */
+export function computeExportDimensions(
+  sourceWidth: number,
+  sourceHeight: number,
+  override: ExportResolutionOverride | undefined,
+  maxGpuDim = 4096,
+  forceEven = false
+): ComputedExportDims {
+  const sw = Math.max(16, Math.round(sourceWidth));
+  const sh = Math.max(16, Math.round(sourceHeight));
+  const aspect = sw / sh;
+  const preset = override?.preset ?? 'source';
+  const requestedSs: 1 | 2 | 4 = override?.supersample ?? 1;
+
+  let tw = sw;
+  let th = sh;
+  if (preset === '2x') {
+    tw = sw * 2;
+    th = sh * 2;
+  } else if (preset === '1080p' || preset === '1440p' || preset === '4k') {
+    const longTarget = preset === '4k' ? 3840 : preset === '1440p' ? 2560 : 1920;
+    const shortTarget = preset === '4k' ? 2160 : preset === '1440p' ? 1440 : 1080;
+    if (Math.abs(aspect - 1) < 0.08) {
+      tw = shortTarget;
+      th = shortTarget;
+    } else if (aspect >= 1) {
+      tw = longTarget;
+      th = Math.max(16, Math.round(longTarget / aspect));
+    } else {
+      th = longTarget;
+      tw = Math.max(16, Math.round(longTarget * aspect));
+    }
+  }
+
+  const maxAllowed = Math.max(256, Math.min(8192, Math.floor(maxGpuDim)));
+  let clampedByGpu = false;
+  if (tw > maxAllowed || th > maxAllowed) {
+    const s = Math.min(maxAllowed / tw, maxAllowed / th);
+    tw = Math.max(16, Math.floor(tw * s));
+    th = Math.max(16, Math.floor(th * s));
+    clampedByGpu = true;
+  }
+  if (forceEven) {
+    tw = Math.max(16, tw & ~1);
+    th = Math.max(16, th & ~1);
+  }
+
+  let effectiveSs: 1 | 2 | 4 = requestedSs;
+  while (effectiveSs > 1 && (tw * effectiveSs > maxAllowed || th * effectiveSs > maxAllowed)) {
+    effectiveSs = effectiveSs === 4 ? 2 : 1;
+    clampedByGpu = true;
+  }
+
+  const rw = forceEven ? Math.max(16, (tw * effectiveSs) & ~1) : tw * effectiveSs;
+  const rh = forceEven ? Math.max(16, (th * effectiveSs) & ~1) : th * effectiveSs;
+
+  return {
+    targetWidth: tw,
+    targetHeight: th,
+    renderWidth: rw,
+    renderHeight: rh,
+    effectiveSupersample: effectiveSs,
+    clampedByGpu,
+  };
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const b2h = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255))).toString(16).padStart(2, '0');
+  return `#${b2h(r)}${b2h(g)}${b2h(b)}`;
+}
+
+export function encodeCurveStrokesSvg(
+  strokes: Array<{
+    id: number;
+    points: Float32Array;
+    color: [number, number, number];
+    width?: number;
+    pointColors?: Float32Array;
+  }>,
+  width: number,
+  height: number,
+  title: string
+): ExportResult {
+  const cx = width / 2;
+  const cy = height / 2;
+  const scale = Math.min(width, height) * 0.42;
+
+  const gridLines: string[] = [];
+  for (let g = -4; g <= 4; g++) {
+    const off = (g / 4) * scale;
+    gridLines.push(
+      `<line x1="${(cx + off).toFixed(2)}" y1="0" x2="${(cx + off).toFixed(2)}" y2="${height}" stroke="#141d2d" stroke-width="1"/>`
+    );
+    gridLines.push(
+      `<line x1="0" y1="${(cy + off).toFixed(2)}" x2="${width}" y2="${(cy + off).toFixed(2)}" stroke="#141d2d" stroke-width="1"/>`
+    );
+  }
+
+  const defaultW = Math.max(1.5, Math.min(width, height) / 256);
+  const pathEls: string[] = [];
+
+  for (const stroke of strokes) {
+    const pts = stroke.points;
+    const count = pts.length / 2;
+    if (count < 2) continue;
+    const sw = (stroke.width && stroke.width > 0 ? stroke.width * (defaultW / 1.5) : defaultW).toFixed(2);
+    if (stroke.pointColors && stroke.pointColors.length >= count * 3) {
+      // Group consecutive segments with identical quantized hex color into compact <path> runs
+      let runHex = rgbToHex(stroke.pointColors[0], stroke.pointColors[1], stroke.pointColors[2]);
+      let dParts: string[] = [];
+      for (let i = 0; i < count - 1; i++) {
+        const x1 = cx + pts[i * 2] * scale;
+        const y1 = cy - pts[i * 2 + 1] * scale;
+        const x2 = cx + pts[(i + 1) * 2] * scale;
+        const y2 = cy - pts[(i + 1) * 2 + 1] * scale;
+        if (!Number.isFinite(x1) || !Number.isFinite(y1) || !Number.isFinite(x2) || !Number.isFinite(y2)) continue;
+        const segHex = rgbToHex(
+          stroke.pointColors[i * 3],
+          stroke.pointColors[i * 3 + 1],
+          stroke.pointColors[i * 3 + 2]
+        );
+        if (segHex !== runHex && dParts.length > 0) {
+          pathEls.push(
+            `<path d="${dParts.join(' ')}" fill="none" stroke="${runHex}" stroke-width="${sw}" stroke-linejoin="round" stroke-linecap="round"/>`
+          );
+          dParts = [];
+          runHex = segHex;
+        }
+        if (dParts.length === 0) {
+          dParts.push(`M${x1.toFixed(2)},${y1.toFixed(2)}`);
+        }
+        dParts.push(`L${x2.toFixed(2)},${y2.toFixed(2)}`);
+      }
+      if (dParts.length > 0) {
+        pathEls.push(
+          `<path d="${dParts.join(' ')}" fill="none" stroke="${runHex}" stroke-width="${sw}" stroke-linejoin="round" stroke-linecap="round"/>`
+        );
+      }
+    } else {
+      const hex = rgbToHex(stroke.color[0], stroke.color[1], stroke.color[2]);
+      const dParts: string[] = [];
+      for (let i = 0; i < count; i++) {
+        const px = cx + pts[i * 2] * scale;
+        const py = cy - pts[i * 2 + 1] * scale;
+        if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
+        dParts.push(`${dParts.length === 0 ? 'M' : 'L'}${px.toFixed(2)},${py.toFixed(2)}`);
+      }
+      if (dParts.length > 0) {
+        pathEls.push(
+          `<path d="${dParts.join(' ')}" fill="none" stroke="${hex}" stroke-width="${sw}" stroke-linejoin="round" stroke-linecap="round"/>`
+        );
+      }
+    }
+  }
+
+  const safeTitle = title.replace(/[<>&"]/g, (ch) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[ch] ?? ch));
+  const svg = `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+  <title>${safeTitle}</title>
+  <rect width="${width}" height="${height}" fill="#090d14"/>
+  ${gridLines.join('\n  ')}
+  <circle cx="${cx.toFixed(2)}" cy="${cy.toFixed(2)}" r="${scale.toFixed(2)}" fill="none" stroke="#1d293d" stroke-width="1"/>
+  <line x1="0" y1="${cy.toFixed(2)}" x2="${width}" y2="${cy.toFixed(2)}" stroke="#2d3c56" stroke-width="1"/>
+  <line x1="${cx.toFixed(2)}" y1="0" x2="${cx.toFixed(2)}" y2="${height}" stroke="#2d3c56" stroke-width="1"/>
+  ${pathEls.join('\n  ')}
+</svg>`;
+
+  return {
+    blob: new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }),
+    ext: 'svg',
+    mime: 'image/svg+xml',
+  };
+}
+
 export function encodeRasterWrappedSvg(
   canvas: HTMLCanvasElement,
   title: string

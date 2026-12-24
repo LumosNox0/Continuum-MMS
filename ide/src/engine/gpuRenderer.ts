@@ -1,4 +1,4 @@
-import { VERTEX_SHADER_SOURCE } from '@languages/core/glslCompiler';
+import { GlslPassSpec, VERTEX_SHADER_SOURCE } from '@languages/core/glslCompiler';
 
 export interface GpuDrawUniforms {
   width: number;
@@ -50,7 +50,19 @@ interface UniformLocations {
   md: WebGLUniformLocation | null;
   userTex: WebGLUniformLocation | null;
   hasUserTex: WebGLUniformLocation | null;
+  buffers: (WebGLUniformLocation | null)[];
   params: (WebGLUniformLocation | null)[];
+}
+
+interface BufferPair {
+  tex: [WebGLTexture, WebGLTexture];
+  fbo: [WebGLFramebuffer, WebGLFramebuffer];
+  readIdx: number;
+}
+
+interface ActivePass {
+  spec: GlslPassSpec;
+  cached: CachedProgram;
 }
 
 const MAX_CACHED_PROGRAMS = 16;
@@ -87,8 +99,13 @@ export class WebGl2FieldRenderer {
   private fbWidth = 0;
   private fbHeight = 0;
   private fbReadIdx = 0;
+  private activePasses: ActivePass[] | null = null;
+  private bufTargets = new Map<string, BufferPair>();
+  private bufWidth = 0;
+  private bufHeight = 0;
   private userTex: WebGLTexture | null = null;
   private hasUserImageFlag = false;
+  private maxTextureSize = 2048;
 
   constructor(private readonly canvas: HTMLCanvasElement, preserveDrawingBuffer = true) {
     const gl = canvas.getContext('webgl2', {
@@ -104,11 +121,18 @@ export class WebGl2FieldRenderer {
       this.vao = gl.createVertexArray();
       const vs = this.compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER_SOURCE);
       this.vertexShader = vs.shader;
+      const maxTex = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 2048;
+      const maxRb = Number(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)) || 2048;
+      this.maxTextureSize = Math.max(512, Math.min(maxTex, maxRb));
     }
   }
 
   isAvailable(): boolean {
     return this.gl !== null && this.vertexShader !== null;
+  }
+
+  getMaxTextureSize(): number {
+    return this.maxTextureSize;
   }
 
   getCanvas(): HTMLCanvasElement {
@@ -177,6 +201,69 @@ export class WebGl2FieldRenderer {
     this.fbReadIdx = 0;
   }
 
+  private disposeNamedBuffers(): void {
+    const gl = this.gl;
+    if (!gl) return;
+    for (const pair of this.bufTargets.values()) {
+      for (let i = 0; i < 2; i++) {
+        gl.deleteFramebuffer(pair.fbo[i]);
+        gl.deleteTexture(pair.tex[i]);
+      }
+    }
+    this.bufTargets.clear();
+    this.bufWidth = 0;
+    this.bufHeight = 0;
+  }
+
+  private ensureNamedBuffers(names: string[], width: number, height: number): boolean {
+    const gl = this.gl;
+    if (!gl) return false;
+    const sizeChanged = this.bufWidth !== width || this.bufHeight !== height;
+    const missingAny = names.some((n) => !this.bufTargets.has(n));
+    if (!sizeChanged && !missingAny) return true;
+    this.disposeNamedBuffers();
+    for (const name of names) {
+      const texs: WebGLTexture[] = [];
+      const fbos: WebGLFramebuffer[] = [];
+      for (let i = 0; i < 2; i++) {
+        const tex = gl.createTexture();
+        const fbo = gl.createFramebuffer();
+        if (!tex || !fbo) {
+          if (tex) gl.deleteTexture(tex);
+          if (fbo) gl.deleteFramebuffer(fbo);
+          for (let j = 0; j < texs.length; j++) {
+            gl.deleteFramebuffer(fbos[j]);
+            gl.deleteTexture(texs[j]);
+          }
+          this.disposeNamedBuffers();
+          return false;
+        }
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+        gl.clearColor(0, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        texs.push(tex);
+        fbos.push(fbo);
+      }
+      this.bufTargets.set(name, {
+        tex: [texs[0], texs[1]],
+        fbo: [fbos[0], fbos[1]],
+        readIdx: 0,
+      });
+    }
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this.bufWidth = width;
+    this.bufHeight = height;
+    return true;
+  }
+
   resetFeedback(): void {
     const gl = this.gl;
     if (!gl) return;
@@ -186,6 +273,14 @@ export class WebGl2FieldRenderer {
         gl.clearColor(0, 0, 0, 1);
         gl.clear(gl.COLOR_BUFFER_BIT);
       }
+    }
+    for (const pair of this.bufTargets.values()) {
+      for (let i = 0; i < 2; i++) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, pair.fbo[i]);
+        gl.clearColor(0, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+      }
+      pair.readIdx = 0;
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     this.fbReadIdx = 0;
@@ -221,34 +316,31 @@ export class WebGl2FieldRenderer {
     return this.hasUserImageFlag;
   }
 
-  setShader(
+  private compileOrGetProgram(
     fragmentSource: string,
     paramNames: string[],
-    usesFeedback = false
-  ): { ok: boolean; error?: string; cached?: boolean } {
+    usesFeedback: boolean,
+    inputBufferCount = 0
+  ): { entry: CachedProgram | null; error?: string; cached?: boolean } {
     const gl = this.gl;
-    if (!gl || !this.vertexShader) return { ok: false, error: 'WebGL2 context unavailable.' };
+    if (!gl || !this.vertexShader) return { entry: null, error: 'WebGL2 context unavailable.' };
 
-    const key = `${hashShaderSource(fragmentSource)}:${paramNames.length}:${usesFeedback ? 1 : 0}`;
+    const key = `${hashShaderSource(fragmentSource)}:${paramNames.length}:${usesFeedback ? 1 : 0}:${inputBufferCount}`;
     const existing = this.programCache.get(key);
     if (existing) {
-      const switched = this.activeProgram !== existing;
       existing.lastUsed = ++this.useCounter;
-      this.activeProgram = existing;
-      this.paramNames = [...paramNames];
-      if (switched && existing.usesFeedback) this.resetFeedback();
-      return { ok: true, cached: true };
+      return { entry: existing, cached: true };
     }
 
     const fs = this.compileShader(gl, gl.FRAGMENT_SHADER, fragmentSource);
     if (!fs.shader) {
-      return { ok: false, error: fs.error };
+      return { entry: null, error: fs.error };
     }
 
     const prog = gl.createProgram();
     if (!prog) {
       gl.deleteShader(fs.shader);
-      return { ok: false, error: 'Failed to create WebGL2 program.' };
+      return { entry: null, error: 'Failed to create WebGL2 program.' };
     }
 
     gl.attachShader(prog, this.vertexShader);
@@ -259,7 +351,12 @@ export class WebGl2FieldRenderer {
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
       const info = gl.getProgramInfoLog(prog) ?? 'Shader link failed.';
       gl.deleteProgram(prog);
-      return { ok: false, error: info };
+      return { entry: null, error: info };
+    }
+
+    const buffers: (WebGLUniformLocation | null)[] = [];
+    for (let bi = 0; bi < inputBufferCount; bi++) {
+      buffers.push(gl.getUniformLocation(prog, `u_buf_${bi}`));
     }
 
     const entry: CachedProgram = {
@@ -284,17 +381,20 @@ export class WebGl2FieldRenderer {
         md: gl.getUniformLocation(prog, 'u_md'),
         userTex: gl.getUniformLocation(prog, 'u_userTex'),
         hasUserTex: gl.getUniformLocation(prog, 'u_hasUserTex'),
+        buffers,
         params: paramNames.map((_, idx) => gl.getUniformLocation(prog, `u_p${idx}`)),
       },
       lastUsed: ++this.useCounter,
     };
 
-    // Evict least-recently-used shader program if cache exceeds capacity
     if (this.programCache.size >= MAX_CACHED_PROGRAMS) {
       let oldestKey: string | null = null;
       let oldestTick = Infinity;
       for (const [k, v] of this.programCache) {
-        if (v !== this.activeProgram && v.lastUsed < oldestTick) {
+        const isInUse =
+          v === this.activeProgram ||
+          Boolean(this.activePasses?.some((p) => p.cached === v));
+        if (!isInUse && v.lastUsed < oldestTick) {
           oldestTick = v.lastUsed;
           oldestKey = k;
         }
@@ -307,10 +407,43 @@ export class WebGl2FieldRenderer {
     }
 
     this.programCache.set(key, entry);
-    this.activeProgram = entry;
+    return { entry, cached: false };
+  }
+
+  setShader(
+    fragmentSource: string,
+    paramNames: string[],
+    usesFeedback = false
+  ): { ok: boolean; error?: string; cached?: boolean } {
+    const res = this.compileOrGetProgram(fragmentSource, paramNames, usesFeedback, 0);
+    if (!res.entry) return { ok: false, error: res.error };
+    const switched = this.activeProgram !== res.entry || this.activePasses !== null;
+    this.activePasses = null;
+    this.activeProgram = res.entry;
     this.paramNames = [...paramNames];
-    if (usesFeedback) this.resetFeedback();
-    return { ok: true, cached: false };
+    if (switched && usesFeedback) this.resetFeedback();
+    return { ok: true, cached: res.cached };
+  }
+
+  setPasses(passes: GlslPassSpec[]): { ok: boolean; error?: string } {
+    const compiled: ActivePass[] = [];
+    for (const spec of passes) {
+      const res = this.compileOrGetProgram(
+        spec.fragmentShader,
+        spec.paramNames,
+        spec.usesFeedback,
+        spec.inputBuffers.length
+      );
+      if (!res.entry) {
+        return { ok: false, error: `[pass ${spec.name}] ${res.error ?? 'compile error'}` };
+      }
+      compiled.push({ spec, cached: res.entry });
+    }
+    this.activePasses = compiled;
+    this.activeProgram = compiled[compiled.length - 1]?.cached ?? null;
+    this.paramNames = [...(passes[passes.length - 1]?.paramNames ?? [])];
+    this.resetFeedback();
+    return { ok: true };
   }
 
   private compileShader(
@@ -330,34 +463,8 @@ export class WebGl2FieldRenderer {
     return { shader };
   }
 
-  draw(u: GpuDrawUniforms): void {
-    const gl = this.gl;
-    const active = this.activeProgram;
-    if (!gl || !active || !this.vao) return;
-
-    if (this.canvas.width !== u.width || this.canvas.height !== u.height) {
-      this.canvas.width = u.width;
-      this.canvas.height = u.height;
-    }
-
-    const usePingPong = active.usesFeedback && this.ensureFeedbackBuffers(u.width, u.height);
-    const writeIdx = 1 - this.fbReadIdx;
-
-    const locs = active.uniforms;
-    gl.useProgram(active.program);
-    gl.bindVertexArray(this.vao);
-
-    if (usePingPong) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, this.fb[writeIdx]);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, this.fbTex[this.fbReadIdx]);
-      if (locs.prevFrame) gl.uniform1i(locs.prevFrame, 0);
-    } else {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    }
-
-    gl.viewport(0, 0, u.width, u.height);
-
+  private bindCommonUniforms(locs: UniformLocations, u: GpuDrawUniforms): void {
+    const gl = this.gl!;
     if (locs.res) gl.uniform2f(locs.res, u.width, u.height);
     if (locs.time) gl.uniform1f(locs.time, u.time);
     if (locs.fps) gl.uniform1f(locs.fps, u.fps);
@@ -384,11 +491,109 @@ export class WebGl2FieldRenderer {
       gl.uniform1i(locs.userTex, 1);
       gl.activeTexture(gl.TEXTURE0);
     }
-
     for (let i = 0; i < this.paramNames.length; i++) {
       const loc = locs.params[i];
       if (loc) gl.uniform1f(loc, u.params[this.paramNames[i]] ?? 0);
     }
+  }
+
+  draw(u: GpuDrawUniforms): void {
+    const gl = this.gl;
+    if (!gl || !this.vao) return;
+
+    if (this.canvas.width !== u.width || this.canvas.height !== u.height) {
+      this.canvas.width = u.width;
+      this.canvas.height = u.height;
+    }
+
+    if (this.activePasses && this.activePasses.length > 0) {
+      const bufNames = this.activePasses.filter((p) => !p.spec.isMain).map((p) => p.spec.name);
+      if (bufNames.length > 0 && !this.ensureNamedBuffers(bufNames, u.width, u.height)) {
+        return;
+      }
+      const writtenThisFrame = new Set<string>();
+      gl.bindVertexArray(this.vao);
+      gl.viewport(0, 0, u.width, u.height);
+
+      for (const pass of this.activePasses) {
+        const { spec, cached } = pass;
+        const locs = cached.uniforms;
+        gl.useProgram(cached.program);
+
+        const isMain = spec.isMain;
+        const targetPair = !isMain ? this.bufTargets.get(spec.name) : undefined;
+        const useMainPingPong = isMain && spec.usesFeedback && this.ensureFeedbackBuffers(u.width, u.height);
+        const mainWriteIdx = 1 - this.fbReadIdx;
+
+        if (targetPair) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, targetPair.fbo[1 - targetPair.readIdx]);
+        } else if (useMainPingPong) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, this.fb[mainWriteIdx]);
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, this.fbTex[this.fbReadIdx]);
+          if (locs.prevFrame) gl.uniform1i(locs.prevFrame, 0);
+        } else {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        }
+
+        // Bind input named buffers to TEXTURE2+
+        for (let bi = 0; bi < spec.inputBuffers.length; bi++) {
+          const bName = spec.inputBuffers[bi];
+          const pair = this.bufTargets.get(bName);
+          const loc = locs.buffers[bi];
+          if (pair && loc) {
+            const unit = 2 + bi;
+            gl.activeTexture(gl.TEXTURE0 + unit);
+            const texIdx = writtenThisFrame.has(bName) ? 1 - pair.readIdx : pair.readIdx;
+            gl.bindTexture(gl.TEXTURE_2D, pair.tex[texIdx]);
+            gl.uniform1i(loc, unit);
+          }
+        }
+        gl.activeTexture(gl.TEXTURE0);
+        this.bindCommonUniforms(locs, u);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+        if (targetPair) {
+          writtenThisFrame.add(spec.name);
+        } else if (useMainPingPong) {
+          gl.bindTexture(gl.TEXTURE_2D, null);
+          gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.fb[mainWriteIdx]);
+          gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+          gl.blitFramebuffer(0, 0, u.width, u.height, 0, 0, u.width, u.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          this.fbReadIdx = mainWriteIdx;
+        }
+      }
+
+      gl.bindVertexArray(null);
+      for (const bName of writtenThisFrame) {
+        const pair = this.bufTargets.get(bName);
+        if (pair) pair.readIdx = 1 - pair.readIdx;
+      }
+      return;
+    }
+
+    const active = this.activeProgram;
+    if (!active) return;
+
+    const usePingPong = active.usesFeedback && this.ensureFeedbackBuffers(u.width, u.height);
+    const writeIdx = 1 - this.fbReadIdx;
+
+    const locs = active.uniforms;
+    gl.useProgram(active.program);
+    gl.bindVertexArray(this.vao);
+
+    if (usePingPong) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.fb[writeIdx]);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.fbTex[this.fbReadIdx]);
+      if (locs.prevFrame) gl.uniform1i(locs.prevFrame, 0);
+    } else {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+
+    gl.viewport(0, 0, u.width, u.height);
+    this.bindCommonUniforms(locs, u);
 
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
@@ -416,6 +621,8 @@ export class WebGl2FieldRenderer {
     const gl = this.gl;
     if (!gl) return;
     this.disposeFeedbackBuffers();
+    this.disposeNamedBuffers();
+    this.activePasses = null;
     if (this.userTex) {
       gl.deleteTexture(this.userTex);
       this.userTex = null;

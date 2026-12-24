@@ -222,9 +222,16 @@ export interface FbmslOperation {
   body?: FbmslOperation[];
 }
 
+export interface FbmslBufferPass {
+  name: string;
+  operations: FbmslOperation[];
+  span: FbmslSpan;
+}
+
 export interface FbmslProcessBlock {
   present: boolean;
   functions: FbmslFunctionDecl[];
+  buffers?: FbmslBufferPass[];
   operations: FbmslOperation[];
   span?: FbmslSpan;
 }
@@ -279,10 +286,21 @@ export interface OptimizationStats {
   frameUniformBindings: number;
 }
 
+export interface CurveStroke {
+  id: number;
+  points: Float32Array;
+  color: [number, number, number];
+  width?: number;
+  /** Optional per-point RGB triples (length = (points.length / 2) * 3) */
+  pointColors?: Float32Array;
+}
+
 export interface CompiledExecutor {
   optimization?: OptimizationStats;
   /** True for audio, av, or curve programs that also emit a scalar audio output. */
   hasAudio?: boolean;
+  /** True when curve program emits explicit color/stroke metadata. */
+  hasColoredStrokes?: boolean;
   program: {
     type: 'program';
     name: string;
@@ -342,4 +360,9 @@ export interface CompiledExecutor {
     t: number,
     params: Record<string, number>
   ) => Float32Array;
+  renderCurveStrokes?: (
+    sampleCount: number,
+    t: number,
+    params: Record<string, number>
+  ) => CurveStroke[];
 }

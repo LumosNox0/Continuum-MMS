@@ -29,7 +29,15 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { CompiledExecutor, FbmslProgram, MediaDomain, compileFbmslToGlsl, isFbmslProgramStatic } from '@languages';
+import {
+  CompiledExecutor,
+  CurveStroke,
+  FbmslProgram,
+  GlslPassSpec,
+  MediaDomain,
+  compileFbmslToGlsl,
+  isFbmslProgramStatic,
+} from '@languages';
 import {
   AudioMetrics,
   CurveMetrics,
@@ -42,8 +50,11 @@ import {
 import { audioEngine } from '../engine/audioEngine';
 import {
   ExportFormatId,
+  ExportResolutionOverride,
+  computeExportDimensions,
   encodeAudioCsv,
   encodeCurveCsv,
+  encodeCurveStrokesSvg,
   encodeCurveSvg,
   encodeGlslFile,
   encodeMp3,
@@ -81,8 +92,106 @@ export interface SourceRenderConfig {
   yOffset: number;
 }
 
+function drawColoredStrokes2d(
+  ctx: CanvasRenderingContext2D,
+  strokes: CurveStroke[],
+  w: number,
+  h: number,
+  fallbackColor: string
+): Float32Array {
+  const cx = w / 2;
+  const cy = h / 2;
+  const scale = Math.min(w, h) * 0.42;
+  const baseLineW = Math.max(1.5, Math.min(w, h) / 256);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  let totalPts = 0;
+  for (const s of strokes) totalPts += Math.floor(s.points.length / 2);
+  const flat = new Float32Array(totalPts * 2);
+  let writeIdx = 0;
+
+  const toRgb = (r: number, g: number, b: number) =>
+    `rgb(${Math.max(0, Math.min(255, Math.round(r * 255)))},${Math.max(0, Math.min(255, Math.round(g * 255)))},${Math.max(0, Math.min(255, Math.round(b * 255)))})`;
+
+  for (const stroke of strokes) {
+    const pts = stroke.points;
+    const count = Math.floor(pts.length / 2);
+    for (let i = 0; i < count; i++) {
+      flat[writeIdx++] = pts[i * 2];
+      flat[writeIdx++] = pts[i * 2 + 1];
+    }
+    if (count < 2) continue;
+
+    ctx.lineWidth = stroke.width && stroke.width > 0 ? stroke.width * (baseLineW / 1.5) : baseLineW;
+    if (stroke.pointColors && stroke.pointColors.length >= count * 3) {
+      let curCol = toRgb(stroke.pointColors[0], stroke.pointColors[1], stroke.pointColors[2]);
+      ctx.strokeStyle = curCol;
+      ctx.beginPath();
+      let started = false;
+      for (let i = 0; i < count - 1; i++) {
+        const x1 = cx + pts[i * 2] * scale;
+        const y1 = cy - pts[i * 2 + 1] * scale;
+        const x2 = cx + pts[(i + 1) * 2] * scale;
+        const y2 = cy - pts[(i + 1) * 2 + 1] * scale;
+        if (!Number.isFinite(x1) || !Number.isFinite(y1) || !Number.isFinite(x2) || !Number.isFinite(y2)) {
+          if (started) {
+            ctx.stroke();
+            ctx.beginPath();
+            started = false;
+          }
+          continue;
+        }
+        const segCol = toRgb(
+          stroke.pointColors[i * 3],
+          stroke.pointColors[i * 3 + 1],
+          stroke.pointColors[i * 3 + 2]
+        );
+        if (segCol !== curCol) {
+          if (started) {
+            ctx.stroke();
+            ctx.beginPath();
+          }
+          curCol = segCol;
+          ctx.strokeStyle = curCol;
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          started = true;
+        } else {
+          if (!started) {
+            ctx.moveTo(x1, y1);
+            started = true;
+          }
+          ctx.lineTo(x2, y2);
+        }
+      }
+      if (started) ctx.stroke();
+    } else {
+      ctx.strokeStyle = stroke.color ? toRgb(stroke.color[0], stroke.color[1], stroke.color[2]) : fallbackColor;
+      ctx.beginPath();
+      let started = false;
+      for (let i = 0; i < count; i++) {
+        const px = cx + pts[i * 2] * scale;
+        const py = cy - pts[i * 2 + 1] * scale;
+        if (!Number.isFinite(px) || !Number.isFinite(py)) {
+          started = false;
+          continue;
+        }
+        if (!started) {
+          ctx.moveTo(px, py);
+          started = true;
+        } else {
+          ctx.lineTo(px, py);
+        }
+      }
+      ctx.stroke();
+    }
+  }
+  return flat;
+}
+
 export interface MediaViewportHandle {
-  exportFormat: (format: ExportFormatId) => Promise<void>;
+  exportFormat: (format: ExportFormatId, override?: ExportResolutionOverride) => Promise<void>;
   getExportOptions: () => ExportOptionItem[];
   togglePlay: () => void;
   resetTime: () => void;
@@ -155,7 +264,14 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
     const stageRef = useRef<HTMLDivElement>(null);
     const gpuRef = useRef<WebGl2FieldRenderer | null>(null);
     const gpuReadyRef = useRef<boolean>(false);
-    const glslInfoRef = useRef<{ fragmentShader: string; paramNames: string[]; usesFeedback: boolean; usesPointer: boolean } | null>(null);
+    const glslInfoRef = useRef<{
+      fragmentShader: string;
+      paramNames: string[];
+      usesFeedback: boolean;
+      usesPointer: boolean;
+      usesMultiPass: boolean;
+      passes?: GlslPassSpec[];
+    } | null>(null);
     const usesFeedbackRef = useRef<boolean>(false);
     const readbackBufRef = useRef<Uint8ClampedArray | null>(null);
     const audioBufferRef = useRef<Float32Array | null>(null);
@@ -431,8 +547,11 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
         return;
       }
       onGlslSourceChange?.(compiled.fragmentShader);
-      const fbFlag = Boolean(compiled.usesFeedback);
-      const linkRes = gpu.setShader(compiled.fragmentShader, compiled.paramNames, fbFlag);
+      const isMultiPass = Boolean(compiled.usesMultiPass && compiled.passes && compiled.passes.length > 0);
+      const fbFlag = Boolean(compiled.usesFeedback || isMultiPass);
+      const linkRes = isMultiPass && compiled.passes
+        ? gpu.setPasses(compiled.passes)
+        : gpu.setShader(compiled.fragmentShader, compiled.paramNames, fbFlag);
       if (!linkRes.ok) {
         gpuReadyRef.current = false;
         glslInfoRef.current = null;
@@ -449,6 +568,8 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
         paramNames: compiled.paramNames,
         usesFeedback: fbFlag,
         usesPointer: Boolean(compiled.usesPointer),
+        usesMultiPass: isMultiPass,
+        passes: compiled.passes,
       };
       gpuReadyRef.current = true;
       setUseGpu(true);
@@ -1122,21 +1243,27 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
           ctx.lineTo(cx, h);
           ctx.stroke();
 
-          const points = executor.renderCurvePoints(720, currentTime, params);
-          const count = points.length / 2;
-
-          ctx.strokeStyle = accentCol;
-          ctx.lineWidth = Math.max(1.5, Math.min(w, h) / 256);
-          ctx.lineJoin = 'round';
-          ctx.beginPath();
-          for (let i = 0; i < count; i++) {
-            const px = cx + points[i * 2] * scale;
-            const py = cy - points[i * 2 + 1] * scale;
-            if (i === 0) ctx.moveTo(px, py);
-            else ctx.lineTo(px, py);
+          let points: Float32Array;
+          if (executor.hasColoredStrokes && executor.renderCurveStrokes) {
+            const strokes = executor.renderCurveStrokes(720, currentTime, params);
+            points = drawColoredStrokes2d(ctx, strokes, w, h, accentCol);
+          } else {
+            points = executor.renderCurvePoints(720, currentTime, params);
+            const count = points.length / 2;
+            ctx.strokeStyle = accentCol;
+            ctx.lineWidth = Math.max(1.5, Math.min(w, h) / 256);
+            ctx.lineJoin = 'round';
+            ctx.beginPath();
+            for (let i = 0; i < count; i++) {
+              const px = cx + points[i * 2] * scale;
+              const py = cy - points[i * 2 + 1] * scale;
+              if (i === 0) ctx.moveTo(px, py);
+              else ctx.lineTo(px, py);
+            }
+            ctx.stroke();
           }
-          ctx.stroke();
 
+          const count = points.length / 2;
           if (count > 0) {
             const markerIdx = Math.floor(((currentTime * 0.25) % 1) * (count - 1));
             const mx = cx + points[markerIdx * 2] * scale;
@@ -1611,7 +1738,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
 
     // Dedicated offscreen GPU-accelerated export pipeline (never disrupts preview canvas!)
     const handleExportFormat = useCallback(
-      async (format: ExportFormatId) => {
+      async (format: ExportFormatId, override?: ExportResolutionOverride) => {
         if (!executor) return;
         const base = sanitizeBaseName(programName);
         const filename = `${base}.${format}`;
@@ -1623,16 +1750,40 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
 
         let offscreenGpu: WebGl2FieldRenderer | null = null;
         let offscreenCanvas2d: HTMLCanvasElement | null = null;
+        const maxGpuHint = gpuRef.current?.getMaxTextureSize() ?? 4096;
 
-        const createDedicatedRenderer = (targetW: number, targetH: number): ((t: number) => HTMLCanvasElement | null) => {
+        const resolveDims = (forceEven = false) =>
+          computeExportDimensions(srcWidth, srcHeight, override, maxGpuHint, forceEven);
+
+        const createDedicatedRenderer = (
+          targetW: number,
+          targetH: number,
+          renderW = targetW,
+          renderH = targetH
+        ): ((t: number) => HTMLCanvasElement | null) => {
           const glsl = glslInfoRef.current;
+          const needsDownsample = renderW !== targetW || renderH !== targetH;
+          const downCanvas = needsDownsample ? document.createElement('canvas') : null;
+          if (downCanvas) {
+            downCanvas.width = targetW;
+            downCanvas.height = targetH;
+          }
+          const downCtx = downCanvas ? downCanvas.getContext('2d') : null;
+          if (downCtx) {
+            downCtx.imageSmoothingEnabled = true;
+            downCtx.imageSmoothingQuality = 'high';
+          }
+
           if (hasVisual && glsl) {
             const glC = document.createElement('canvas');
-            glC.width = targetW;
-            glC.height = targetH;
+            glC.width = renderW;
+            glC.height = renderH;
             const gpu = new WebGl2FieldRenderer(glC, true);
             if (gpu.isAvailable()) {
-              const linked = gpu.setShader(glsl.fragmentShader, glsl.paramNames, glsl.usesFeedback);
+              const linked =
+                glsl.usesMultiPass && glsl.passes && glsl.passes.length > 0
+                  ? gpu.setPasses(glsl.passes)
+                  : gpu.setShader(glsl.fragmentShader, glsl.paramNames, glsl.usesFeedback);
               if (linked.ok) {
                 if (userImageElRef.current) gpu.setUserImage(userImageElRef.current);
                 offscreenGpu = gpu;
@@ -1643,7 +1794,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                   fxCanvas.height = targetH;
                 }
                 const fxCtx = fxCanvas ? fxCanvas.getContext('2d') : null;
-                return (t: number) => {
+                const renderRaw = (t: number) => {
                   const bands =
                     userAudioBufRef.current
                       ? computeAudioBands(userAudioBufRef.current, userAudioSrRef.current, t)
@@ -1651,8 +1802,8 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                       ? computeAudioBands(audioBufferRef.current, srcSampleRate, t)
                       : null;
                   gpu.draw({
-                    width: targetW,
-                    height: targetH,
+                    width: renderW,
+                    height: renderH,
                     time: isStatic ? 0 : t,
                     fps: srcFps,
                     xOffset: renderConfig.xOffset,
@@ -1673,13 +1824,22 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                     md: 0,
                     params,
                   });
+                };
+                return (t: number) => {
+                  renderRaw(t);
+                  let sourceEl: HTMLCanvasElement = gpu.getCanvas();
+                  if (downCanvas && downCtx) {
+                    downCtx.clearRect(0, 0, targetW, targetH);
+                    downCtx.drawImage(sourceEl, 0, 0, targetW, targetH);
+                    sourceEl = downCanvas;
+                  }
                   if (fxCanvas && fxCtx) {
                     fxCtx.clearRect(0, 0, targetW, targetH);
-                    fxCtx.drawImage(gpu.getCanvas(), 0, 0);
+                    fxCtx.drawImage(sourceEl, 0, 0, targetW, targetH);
                     applyPostFxToCanvas(fxCanvas, fxSnap, t);
                     return fxCanvas;
                   }
-                  return gpu.getCanvas();
+                  return sourceEl;
                 };
               }
               gpu.dispose();
@@ -1688,59 +1848,80 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
 
           // Fallback CPU offscreen canvas (used for curves or when WebGL2 is unavailable)
           const c2d = document.createElement('canvas');
-          c2d.width = targetW;
-          c2d.height = targetH;
+          c2d.width = renderW;
+          c2d.height = renderH;
           const ctx = c2d.getContext('2d');
           offscreenCanvas2d = c2d;
           return (t: number) => {
             if (!ctx) return null;
             if (hasVisual) {
-              const img = ctx.createImageData(targetW, targetH);
-              executor.renderFieldBuffer(targetW, targetH, isStatic ? 0 : t, params, img.data);
+              const img = ctx.createImageData(renderW, renderH);
+              executor.renderFieldBuffer(renderW, renderH, isStatic ? 0 : t, params, img.data);
               ctx.putImageData(img, 0, 0);
             } else if (domain === 'curve') {
               ctx.fillStyle = readCssVar('--canvas-bg', '#090d14');
-              ctx.fillRect(0, 0, targetW, targetH);
-              const cx = targetW / 2;
-              const cy = targetH / 2;
-              const sc = Math.min(targetW, targetH) * 0.42;
+              ctx.fillRect(0, 0, renderW, renderH);
+              const cx = renderW / 2;
+              const cy = renderH / 2;
+              const sc = Math.min(renderW, renderH) * 0.42;
               ctx.strokeStyle = readCssVar('--canvas-grid', '#162032');
-              ctx.lineWidth = 1;
+              ctx.lineWidth = Math.max(1, Math.min(renderW, renderH) / 512);
               for (let g = -4; g <= 4; g++) {
                 const off = (g / 4) * sc;
                 ctx.beginPath();
                 ctx.moveTo(cx + off, 0);
-                ctx.lineTo(cx + off, targetH);
+                ctx.lineTo(cx + off, renderH);
                 ctx.stroke();
                 ctx.beginPath();
                 ctx.moveTo(0, cy + off);
-                ctx.lineTo(targetW, cy + off);
+                ctx.lineTo(renderW, cy + off);
                 ctx.stroke();
               }
-              ctx.strokeStyle = readCssVar('--accent-primary', '#2f81f7');
-              ctx.lineWidth = Math.max(1.5, Math.min(targetW, targetH) / 256);
-              const pts = executor.renderCurvePoints(720, isStatic ? 0 : t, params);
-              ctx.beginPath();
-              for (let i = 0; i < pts.length / 2; i++) {
-                const px = cx + pts[i * 2] * sc;
-                const py = cy - pts[i * 2 + 1] * sc;
-                if (i === 0) ctx.moveTo(px, py);
-                else ctx.lineTo(px, py);
+              const accentFallback = readCssVar('--accent-primary', '#2f81f7');
+              if (executor.hasColoredStrokes && executor.renderCurveStrokes) {
+                const strokes = executor.renderCurveStrokes(720, isStatic ? 0 : t, params);
+                drawColoredStrokes2d(ctx, strokes, renderW, renderH, accentFallback);
+              } else {
+                ctx.strokeStyle = accentFallback;
+                ctx.lineWidth = Math.max(1.5, Math.min(renderW, renderH) / 256);
+                const pts = executor.renderCurvePoints(720, isStatic ? 0 : t, params);
+                ctx.beginPath();
+                for (let i = 0; i < pts.length / 2; i++) {
+                  const px = cx + pts[i * 2] * sc;
+                  const py = cy - pts[i * 2 + 1] * sc;
+                  if (i === 0) ctx.moveTo(px, py);
+                  else ctx.lineTo(px, py);
+                }
+                ctx.stroke();
               }
-              ctx.stroke();
+            }
+            let outEl: HTMLCanvasElement = c2d;
+            if (downCanvas && downCtx) {
+              downCtx.clearRect(0, 0, targetW, targetH);
+              downCtx.drawImage(c2d, 0, 0, targetW, targetH);
+              outEl = downCanvas;
             }
             if (isPostFxActive(postFxRef.current)) {
-              applyPostFxToCanvas(c2d, postFxRef.current, t);
+              applyPostFxToCanvas(outEl, postFxRef.current, t);
             }
-            return c2d;
+            return outEl;
           };
         };
 
         try {
           if (format === 'png' || format === 'jpg' || format === 'webp') {
             job.update({ status: 'rendering', progress: 35 });
-            const renderAt = createDedicatedRenderer(srcWidth, srcHeight);
-            const canvas = renderAt(isStatic ? 0 : timeRef.current);
+            const dims = resolveDims(false);
+            const renderAt = createDedicatedRenderer(dims.targetWidth, dims.targetHeight, dims.renderWidth, dims.renderHeight);
+            const targetT = isStatic ? 0 : timeRef.current;
+            let canvas: HTMLCanvasElement | null = null;
+            if (glslInfoRef.current?.usesFeedback || glslInfoRef.current?.usesMultiPass) {
+              for (let w = 0; w < 6; w++) {
+                canvas = renderAt(Math.max(0, targetT - (5 - w) * (1 / srcFps)));
+              }
+            } else {
+              canvas = renderAt(targetT);
+            }
             if (!canvas) throw new Error('Offscreen canvas unavailable.');
             job.update({ status: 'encoding', progress: 72 });
             const res = await encodeRasterFromCanvas(canvas, format);
@@ -1753,17 +1934,33 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             job.complete(saved.filename, saved.byteSize);
           } else if (format === 'svg') {
             job.update({ status: 'rendering', progress: 45 });
+            const dims = resolveDims(false);
+            const targetT = isStatic ? 0 : timeRef.current;
             const res =
               domain === 'curve'
-                ? encodeCurveSvg(
-                    executor.renderCurvePoints(720, isStatic ? 0 : timeRef.current, params),
-                    srcWidth,
-                    srcHeight,
-                    programName
-                  )
+                ? executor.hasColoredStrokes && executor.renderCurveStrokes
+                  ? encodeCurveStrokesSvg(
+                      executor.renderCurveStrokes(720, targetT, params),
+                      dims.targetWidth,
+                      dims.targetHeight,
+                      programName
+                    )
+                  : encodeCurveSvg(
+                      executor.renderCurvePoints(720, targetT, params),
+                      dims.targetWidth,
+                      dims.targetHeight,
+                      programName
+                    )
                 : (() => {
-                    const renderAt = createDedicatedRenderer(srcWidth, srcHeight);
-                    const c = renderAt(isStatic ? 0 : timeRef.current);
+                    const renderAt = createDedicatedRenderer(dims.targetWidth, dims.targetHeight, dims.renderWidth, dims.renderHeight);
+                    let c: HTMLCanvasElement | null = null;
+                    if (glslInfoRef.current?.usesFeedback || glslInfoRef.current?.usesMultiPass) {
+                      for (let w = 0; w < 6; w++) {
+                        c = renderAt(Math.max(0, targetT - (5 - w) * (1 / srcFps)));
+                      }
+                    } else {
+                      c = renderAt(targetT);
+                    }
                     if (!c) throw new Error('Offscreen canvas unavailable.');
                     return encodeRasterWrappedSvg(c, programName);
                   })();
@@ -1817,15 +2014,14 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             });
             job.complete(saved.filename, saved.byteSize);
           } else if (format === 'mp4' || format === 'webm') {
-            const evenW = srcWidth % 2 === 0 ? srcWidth : srcWidth + 1;
-            const evenH = srcHeight % 2 === 0 ? srcHeight : srcHeight + 1;
+            const dims = resolveDims(true);
             const vidDur = Math.max(0.5, isStatic ? Math.min(2.0, srcDuration) : srcDuration);
             job.update({ status: 'rendering', progress: 2 });
-            const renderAt = createDedicatedRenderer(evenW, evenH);
+            const renderAt = createDedicatedRenderer(dims.targetWidth, dims.targetHeight, dims.renderWidth, dims.renderHeight);
             const res = await exportVideo({
               format,
-              width: evenW,
-              height: evenH,
+              width: dims.targetWidth,
+              height: dims.targetHeight,
               fps: srcFps,
               duration: vidDur,
               audioBuffer: hasAudio ? audioBufferRef.current : null,
@@ -1852,10 +2048,11 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             job.complete(saved.filename, saved.byteSize);
           } else if (format === 'gif') {
             job.update({ status: 'rendering', progress: 4 });
-            const renderAt = createDedicatedRenderer(srcWidth, srcHeight);
+            const dims = resolveDims(false);
+            const renderAt = createDedicatedRenderer(dims.targetWidth, dims.targetHeight, dims.renderWidth, dims.renderHeight);
             const res = await exportAnimatedGif({
-              width: srcWidth,
-              height: srcHeight,
+              width: dims.targetWidth,
+              height: dims.targetHeight,
               fps: Math.min(16, srcFps),
               duration: Math.max(0.5, isStatic ? 1.5 : loopDuration),
               renderFrameAt: renderAt,
@@ -1870,10 +2067,11 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             job.complete(saved.filename, saved.byteSize);
           } else if (format === 'spritesheet') {
             job.update({ status: 'rendering', progress: 4 });
-            const renderAt = createDedicatedRenderer(srcWidth, srcHeight);
+            const dims = resolveDims(false);
+            const renderAt = createDedicatedRenderer(dims.targetWidth, dims.targetHeight, dims.renderWidth, dims.renderHeight);
             const res = await exportSpriteSheet({
-              width: srcWidth,
-              height: srcHeight,
+              width: dims.targetWidth,
+              height: dims.targetHeight,
               duration: Math.max(0.5, isStatic ? 1.0 : loopDuration),
               frameCount: 16,
               renderFrameAt: renderAt,

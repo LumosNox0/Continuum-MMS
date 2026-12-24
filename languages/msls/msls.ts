@@ -17,6 +17,7 @@ import {
 import { lexFbmsl } from '../core/lexer';
 import { parseHexColor } from '../core/stdlib';
 import {
+  FbmslBufferPass,
   FbmslDiagnostic,
   FbmslFunctionDecl,
   FbmslIfBranch,
@@ -67,6 +68,7 @@ export function parseMsls(
   const preservedUnknown: FbmslProgram['preservedUnknown'] = [];
 
   const functions: FbmslFunctionDecl[] = [];
+  const buffers: FbmslBufferPass[] = [];
   const operations: FbmslOperation[] = [];
   let orderCounter = 0;
 
@@ -820,6 +822,15 @@ export function parseMsls(
           cursor.skipSeparators();
         }
         cursor.expect('punctuation', '}');
+      } else if (kw.kind === 'identifier' && kw.value === 'buffer') {
+        cursor.advance();
+        const nameTok = cursor.expect('identifier', undefined, 'MSLS_BUFFER_NAME', 'Expected buffer pass name.');
+        const body = parseExecBlock();
+        buffers.push({
+          name: nameTok.value,
+          operations: body,
+          span: nameTok.span,
+        });
       } else {
         parseExecItem();
       }
@@ -971,6 +982,7 @@ export function parseMsls(
     process: {
       present: processPresent,
       functions,
+      ...(buffers.length > 0 ? { buffers } : {}),
       operations,
       span: processSpan ?? makeZeroSpan(),
     },
@@ -1148,6 +1160,14 @@ export function serializeMsls(program: FbmslProgram): string {
     }
   }
   lines.push('  }');
+  for (const buf of program.process.buffers ?? []) {
+    lines.push('');
+    lines.push(`  buffer ${buf.name} {`);
+    for (const op of buf.operations) {
+      lines.push(...formatOp(op, '    '));
+    }
+    lines.push('  }');
+  }
   lines.push('}');
   lines.push('');
 

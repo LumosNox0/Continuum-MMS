@@ -17,6 +17,7 @@ import {
 import { lexFbmsl } from '../core/lexer';
 import { parseHexColor } from '../core/stdlib';
 import {
+  FbmslBufferPass,
   FbmslDiagnostic,
   FbmslFunctionDecl,
   FbmslIfBranch,
@@ -153,6 +154,7 @@ export function parseMslc(
   const rawDirectives: FbmslInitBlock['rawDirectives'] = [];
   const preservedUnknown: FbmslProgram['preservedUnknown'] = [];
   const functions: FbmslFunctionDecl[] = [];
+  const buffers: FbmslBufferPass[] = [];
   const operations: FbmslOperation[] = [];
   let orderCounter = 0;
 
@@ -609,6 +611,19 @@ export function parseMslc(
             return;
           }
 
+          // Multi-pass buffer block: buffer trail { ... }
+          if (t.kind === 'identifier' && t.value === 'buffer' && targetList === operations) {
+            c.advance();
+            const nameTok = c.expect('identifier', undefined, 'MSLC_BUFFER_NAME', 'Expected buffer pass name.');
+            const body = parseStmtBlock();
+            buffers.push({
+              name: nameTok.value,
+              operations: body,
+              span: nameTok.span,
+            });
+            return;
+          }
+
           // Compact inline function vs channel op vs variable
           if (t.kind === 'identifier') {
             const nameTok = c.advance();
@@ -804,6 +819,7 @@ export function parseMslc(
     process: {
       present: processPresent,
       functions,
+      ...(buffers.length > 0 ? { buffers } : {}),
       operations,
       span: makeZeroSpan(),
     },
@@ -913,6 +929,13 @@ export function serializeMslc(program: FbmslProgram): string {
     return `${op.target}${coordStr}=${formatFbmslExpr(op.expr, true)}`;
   };
 
+  for (const buf of program.process.buffers ?? []) {
+    procLines.push(`buffer ${buf.name}{`);
+    for (const op of buf.operations) {
+      procLines.push(formatOpCompact(op));
+    }
+    procLines.push('}');
+  }
   for (const item of items) {
     if (item.kind === 'fn') {
       procLines.push(`${item.fn.name}(${item.fn.params.join(',')})=${formatFbmslExpr(item.fn.body, true)}`);

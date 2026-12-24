@@ -9,6 +9,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Diamond,
+  LayoutGrid,
   RotateCcw,
   Search,
   Shuffle,
@@ -46,7 +47,7 @@ import {
 } from './workspace/tree';
 import { AudioMetrics, CurveMetrics, FieldMetrics } from './engine/mediaAnalysis';
 import { exportJobStore } from './engine/exportJobs';
-import { ExportFormatId } from './engine/mediaExport';
+import { ExportFormatId, ExportResolutionOverride } from './engine/mediaExport';
 import {
   KeyframeStore,
   cycleKeyframeEase,
@@ -63,6 +64,13 @@ import {
   platform,
   sanitizePreferences,
 } from './platform';
+import {
+  OpenedFolder,
+  pickLocalDirectory,
+  readDirectoryTree,
+  readFileFromDirectory,
+  writeFileToDirectory,
+} from './platform/folderAccess';
 import { CodeEditor, CodeEditorHandle } from './components/CodeEditor';
 import { CommandPalette } from './components/CommandPalette';
 import { ContinuumWordmark } from './components/ContinuumLogo';
@@ -71,6 +79,7 @@ import { OutputProperties } from './components/OutputProperties';
 import { InspectorDrawer } from './components/InspectorDrawer';
 import { Sidebar } from './components/Sidebar';
 import { DocsView } from './components/DocsView';
+import { PresetGallery } from './components/PresetGallery';
 import { SettingsPopover } from './components/SettingsPopover';
 import { ExportOptionItem, FileExportMenu } from './components/FileExportMenu';
 import { ExportProgressTray } from './components/ExportProgressTray';
@@ -242,9 +251,15 @@ export default function App() {
   const [curveMetrics, setCurveMetrics] = useState<CurveMetrics | null>(null);
   const [renderBackend, setRenderBackend] = useState<string>('WebGL2 GPU');
   const [exportOptions, setExportOptions] = useState<ExportOptionItem[]>([]);
+  const [exportOverride, setExportOverride] = useState<ExportResolutionOverride>({
+    preset: 'source',
+    supersample: 1,
+  });
   const [analysisActive, setAnalysisActive] = useState<boolean>(false);
   const [glslSource, setGlslSource] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
+  const [openedFolder, setOpenedFolder] = useState<OpenedFolder | null>(null);
+  const [folderError, setFolderError] = useState<string | null>(null);
   const [layout, setLayout] = useState<LayoutPrefs>(() => loadLayoutPrefs());
   const [snapshotsByProgram, setSnapshotsByProgram] = useState<SnapshotStore>(() =>
     loadSnapshotStore()
@@ -291,12 +306,16 @@ export default function App() {
     setOpenTabIds((prev) => (prev.includes(activeId) ? prev : [...prev, activeId]));
   }, [activeId]);
 
-  // Global Ctrl/Cmd+K shortcut for Command Palette
+  // Global Ctrl/Cmd+K (Command Palette) & Ctrl/Cmd+S (Save Source to opened folder)
+  const saveHandlerRef = useRef<() => void>(() => {});
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPaletteOpen((open) => !open);
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        saveHandlerRef.current();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -898,24 +917,107 @@ export default function App() {
     setConvertNotice(notices);
   };
 
+  const handleOpenFolder = async () => {
+    setFolderError(null);
+    try {
+      const picked = await pickLocalDirectory();
+      if (!picked) return;
+      const entries = await readDirectoryTree(picked.handle);
+      setOpenedFolder({ name: picked.name, handle: picked.handle, entries });
+    } catch (err) {
+      setFolderError(err instanceof Error ? err.message : 'Unable to open folder.');
+      updatePrefs({ sidebarOpen: true, viewMode: 'studio' });
+    }
+  };
+
+  const handleRefreshFolder = async () => {
+    if (!openedFolder) return;
+    try {
+      const entries = await readDirectoryTree(openedFolder.handle);
+      setOpenedFolder((prev) => (prev ? { ...prev, entries } : prev));
+    } catch (err) {
+      setFolderError(err instanceof Error ? err.message : 'Unable to refresh folder.');
+    }
+  };
+
+  const handleCloseFolder = () => {
+    setOpenedFolder(null);
+    setFolderError(null);
+  };
+
+  const handleOpenDiskFileFromFolder = async (relativePath: string, name: string) => {
+    if (!openedFolder) return;
+    try {
+      const rawSource = await readFileFromDirectory(openedFolder.handle, relativePath);
+      const variant = detectVariantFromFilename(name) ?? 'msls';
+      const existing = customPrograms.find((p) => p.filename === name && p.code === rawSource);
+      if (existing) {
+        setActiveId(existing.id);
+        updatePrefs({ viewMode: 'studio' });
+        return;
+      }
+      const pack = packRegistry.get(variant);
+      let mediaKind: FbmslMediaKind = 'visual';
+      const notices: FbmslDiagnostic[] = [];
+      if (pack) {
+        const parsed = pack.parse(rawSource);
+        mediaKind = parsed.program?.render.mode ?? 'visual';
+      } else {
+        notices.push(...packRegistry.createUnavailableParseResult(variant, rawSource).diagnostics);
+      }
+      const id = makeFileId();
+      const next: WorkspaceProgram = {
+        id,
+        name: displayNameFromFilename(name),
+        filename: name,
+        variant,
+        domain: mediaKind,
+        parentId: null,
+        code: rawSource,
+        updatedAt: Date.now(),
+      };
+      setCustomPrograms((prev) => [...prev, next]);
+      setActiveId(id);
+      updatePrefs({ viewMode: 'studio' });
+      setConvertNotice(notices);
+    } catch (err) {
+      setFolderError(err instanceof Error ? err.message : `Unable to open ${name}.`);
+    }
+  };
+
   const handleSaveNativeFile = async () => {
+    if (!openedFolder) {
+      setFolderError('Open a folder in Explorer first to save files.');
+      updatePrefs({ sidebarOpen: true, viewMode: 'studio' });
+      return;
+    }
     const payload = buildNativeExportPayload(activeProgram.filename, activeProgram.variant, code);
     const job = exportJobStore.startJob({
-      filename: payload.filename,
+      filename: `${openedFolder.name}/${payload.filename}`,
       format: activeProgram.variant,
       cancellable: false,
     });
     try {
       job.update({ status: 'saving', progress: 65 });
-      const res = await platform.files.saveFile(payload);
-      job.complete(res.filename, res.byteSize);
+      const byteSize = await writeFileToDirectory(
+        openedFolder.handle,
+        payload.filename,
+        payload.content
+      );
+      const entries = await readDirectoryTree(openedFolder.handle);
+      setOpenedFolder((prev) => (prev ? { ...prev, entries } : prev));
+      setFolderError(null);
+      job.complete(`${openedFolder.name}/${payload.filename}`, byteSize);
     } catch (err) {
       job.fail(err);
     }
   };
+  saveHandlerRef.current = () => {
+    void handleSaveNativeFile();
+  };
 
   const handleExportMedia = (format: ExportFormatId) => {
-    void viewportRef.current?.exportFormat(format);
+    void viewportRef.current?.exportFormat(format, exportOverride);
   };
 
   const handleExplicitConvert = () => {
@@ -1119,6 +1221,8 @@ export default function App() {
         >
           {prefs.viewMode === 'reference' ? (
             <span className="font-medium">Language Reference</span>
+          ) : prefs.viewMode === 'gallery' ? (
+            <span className="font-medium">Preset Gallery</span>
           ) : (
             <>
               <span className="font-mono-code truncate" style={{ color: 'var(--text-primary)' }}>
@@ -1132,8 +1236,28 @@ export default function App() {
           )}
         </div>
 
-        {/* Zone 3: Command Palette Launcher + Unified File & Export Menu + Settings Cog */}
+        {/* Zone 3: Gallery Toggle + Command Palette Launcher + Unified File & Export Menu + Settings Cog */}
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() =>
+              updatePrefs({ viewMode: prefs.viewMode === 'gallery' ? 'studio' : 'gallery' })
+            }
+            aria-label={prefs.viewMode === 'gallery' ? 'Return to Studio' : 'Open Preset Gallery'}
+            title={prefs.viewMode === 'gallery' ? 'Return to Studio' : 'Preset Gallery'}
+            className="flex items-center gap-1.5 h-8 px-2.5 rounded-md border text-xs font-medium transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+            style={{
+              backgroundColor:
+                prefs.viewMode === 'gallery' ? 'var(--accent-soft)' : 'var(--bg-surface)',
+              borderColor:
+                prefs.viewMode === 'gallery' ? 'var(--accent-primary)' : 'var(--border-subtle)',
+              color:
+                prefs.viewMode === 'gallery' ? 'var(--accent-primary)' : 'var(--text-secondary)',
+            }}
+          >
+            <LayoutGrid className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">Gallery</span>
+          </button>
           <button
             type="button"
             onClick={() => setPaletteOpen(true)}
@@ -1151,8 +1275,13 @@ export default function App() {
           <FileExportMenu
             activeVariant={activeProgram.variant}
             canExport={Boolean(compiled.executor)}
+            canSave={Boolean(openedFolder)}
+            openedFolderName={openedFolder?.name ?? null}
             packStatus={packStatus}
             exportOptions={exportOptions}
+            exportOverride={exportOverride}
+            onExportOverrideChange={setExportOverride}
+            onOpenFolder={() => void handleOpenFolder()}
             onOpenFile={handleOpenDiskClick}
             onSaveNative={() => void handleSaveNativeFile()}
             onCreateFile={handleCreateFile}
@@ -1172,7 +1301,7 @@ export default function App() {
 
       {/* Main Content Shell */}
       <div className="relative flex-1 flex min-h-0 overflow-hidden">
-        {prefs.sidebarOpen && prefs.viewMode !== 'reference' && (
+        {prefs.sidebarOpen && prefs.viewMode === 'studio' && (
           <>
             <Sidebar
               width={layout.sidebarWidth}
@@ -1195,6 +1324,13 @@ export default function App() {
               onDeleteFile={handleDeleteFile}
               onDeleteFolder={handleDeleteFolder}
               onInsertSnippet={handleInsertSnippet}
+              openedFolder={openedFolder ? { name: openedFolder.name, entries: openedFolder.entries } : null}
+              folderError={folderError}
+              onOpenFolder={() => void handleOpenFolder()}
+              onRefreshFolder={() => void handleRefreshFolder()}
+              onCloseFolder={handleCloseFolder}
+              onDismissFolderError={() => setFolderError(null)}
+              onOpenDiskFile={(relPath, name) => void handleOpenDiskFileFromFolder(relPath, name)}
             />
             <div
               role="separator"
@@ -1228,7 +1364,7 @@ export default function App() {
           </>
         )}
 
-        {!prefs.sidebarOpen && prefs.viewMode !== 'reference' && (
+        {!prefs.sidebarOpen && prefs.viewMode === 'studio' && (
           <div className="group absolute left-0 inset-y-0 w-3.5 z-30 flex items-center">
             <div className="w-[2px] h-full transition-colors duration-150 bg-transparent group-hover:bg-[var(--accent-primary)]/50" />
             <button
@@ -1252,6 +1388,24 @@ export default function App() {
           {prefs.viewMode === 'reference' ? (
             <div className="flex-1 min-w-0 min-h-0">
               <DocsView samplesAvailable={samplesAvailable} />
+            </div>
+          ) : prefs.viewMode === 'gallery' ? (
+            <div className="flex-1 flex min-w-0 min-h-0">
+              <PresetGallery
+                presets={PRESET_PROGRAMS}
+                packRegistry={packRegistry}
+                themeKey={`${prefs.theme}:${prefs.accent}`}
+                activeId={activeProgram.id}
+                onSelectPreset={(id) => {
+                  setActiveId(id);
+                  updatePrefs({ viewMode: 'studio' });
+                }}
+                onDuplicatePreset={(id) => {
+                  handleDuplicateFile(id);
+                  updatePrefs({ viewMode: 'studio' });
+                }}
+                onBackToStudio={() => updatePrefs({ viewMode: 'studio' })}
+              />
             </div>
           ) : (
             <div

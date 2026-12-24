@@ -1,7 +1,7 @@
 import { MATH_CONSTANTS, SCALAR_FUNCTIONS, safeMod, safePow, samplePaletteStops } from './stdlib';
 import { ColorSpaceRegistry, defaultColorSpaceRegistry } from './colorSpaces';
 import { optimizeFbmslProgram } from './optimizer';
-import { CompiledExecutor, FbmslExpr, FbmslFunctionDecl, FbmslOperation, FbmslProgram } from './types';
+import { CompiledExecutor, CurveStroke, FbmslExpr, FbmslFunctionDecl, FbmslOperation, FbmslProgram } from './types';
 
 type RegEnv = Float64Array;
 type ExprThunk = (env: RegEnv) => number;
@@ -19,6 +19,12 @@ type ExecCapture = {
   hasCurveXY: boolean;
   curX: number;
   curY: number;
+  strokeId: number;
+  hasStrokeColor: boolean;
+  strokeR: number;
+  strokeG: number;
+  strokeB: number;
+  strokeWidth: number;
   /** 0 = normal, 1 = break, 2 = continue */
   loopControl: 0 | 1 | 2;
 };
@@ -46,6 +52,12 @@ function makeCapture(): ExecCapture {
     hasCurveXY: false,
     curX: 0,
     curY: 0,
+    strokeId: 0,
+    hasStrokeColor: false,
+    strokeR: 0,
+    strokeG: 0,
+    strokeB: 0,
+    strokeWidth: 0,
     loopControl: 0,
   };
 }
@@ -56,6 +68,12 @@ function resetCapture(c: ExecCapture): void {
   c.lastOutVal = null;
   c.hasVisualRgba = false;
   c.hasCurveXY = false;
+  c.strokeId = 0;
+  c.hasStrokeColor = false;
+  c.strokeR = 0;
+  c.strokeG = 0;
+  c.strokeB = 0;
+  c.strokeWidth = 0;
   c.loopControl = 0;
 }
 
@@ -66,7 +84,7 @@ export interface FbmslEvalOptions {
 }
 
 const COLOR_OUT_NAMES = new Set(['rgb', 'rgba', 'gray', 'hsl', 'hsv', 'yuv', 'cmyk', 'hex']);
-const CURVE_OUT_NAMES = new Set(['vec2', 'polar']);
+const CURVE_OUT_NAMES = new Set(['vec2', 'polar', 'stroke']);
 
 const BUILTIN_SLOTS = [
   'x',
@@ -304,7 +322,9 @@ export function createFbmslExecutor(
               op.expr.name === 'gradient' ||
               op.expr.name === 'prev_frame' ||
               op.expr.name === 'prev_frame_uv' ||
-              op.expr.name === 'sample_img') &&
+              op.expr.name === 'sample_img' ||
+              op.expr.name === 'sample_buf' ||
+              op.expr.name === 'sample_buf_uv') &&
             !varVecMeta.has(op.target)
           ) {
             const count =
@@ -313,7 +333,9 @@ export function createFbmslExecutor(
                 : op.expr.name === 'rgba' ||
                   op.expr.name === 'prev_frame' ||
                   op.expr.name === 'prev_frame_uv' ||
-                  op.expr.name === 'sample_img'
+                  op.expr.name === 'sample_img' ||
+                  op.expr.name === 'sample_buf' ||
+                  op.expr.name === 'sample_buf_uv'
                 ? 4
                 : 3;
             const slots: number[] = [];
@@ -589,7 +611,13 @@ export function createFbmslExecutor(
         if ((expr.name === 'sample' || expr.name === 'prev') && expr.args.length >= 1) {
           return compileExpr(expr.args[0], depth + 1);
         }
-        if (expr.name === 'prev_frame' || expr.name === 'prev_frame_uv' || expr.name === 'sample_img') {
+        if (
+          expr.name === 'prev_frame' ||
+          expr.name === 'prev_frame_uv' ||
+          expr.name === 'sample_img' ||
+          expr.name === 'sample_buf' ||
+          expr.name === 'sample_buf_uv'
+        ) {
           return () => 0;
         }
 
@@ -958,6 +986,29 @@ export function createFbmslExecutor(
           const name = op.expr.name;
           const a0 = op.expr.args[0] ? compileExpr(op.expr.args[0]) : () => 0;
           const a1 = op.expr.args[1] ? compileExpr(op.expr.args[1]) : () => 0;
+          if (name === 'stroke') {
+            const a2 = op.expr.args[2] ? compileExpr(op.expr.args[2]) : () => 0;
+            const hasCol = op.expr.args.length >= 6;
+            const a3 = hasCol ? compileExpr(op.expr.args[3]) : () => 0;
+            const a4 = hasCol ? compileExpr(op.expr.args[4]) : () => 0;
+            const a5 = hasCol ? compileExpr(op.expr.args[5]) : () => 0;
+            const a6 = op.expr.args[6] ? compileExpr(op.expr.args[6]) : () => 0;
+            return (env, capture) => {
+              capture.hasOutput = true;
+              capture.hasCurveXY = true;
+              capture.curX = a0(env) + id.xOffset;
+              capture.curY = a1(env) + id.yOffset;
+              capture.strokeId = Math.round(a2(env));
+              if (hasCol) {
+                capture.hasStrokeColor = true;
+                capture.strokeR = clamp01(a3(env));
+                capture.strokeG = clamp01(a4(env));
+                capture.strokeB = clamp01(a5(env));
+              }
+              const w = a6(env);
+              if (w > 0) capture.strokeWidth = Math.min(24, w);
+            };
+          }
           if (name === 'vec2') {
             return (env, capture) => {
               capture.hasOutput = true;
@@ -1256,9 +1307,28 @@ export function createFbmslExecutor(
     sourceDialect: program.variant,
   };
 
+  const hasColoredStrokes = (() => {
+    const checkOps = (ops: FbmslOperation[]): boolean => {
+      for (const op of ops) {
+        if (op.kind === 'output' && op.expr.type === 'call') {
+          if (op.expr.name === 'stroke' || COLOR_OUT_NAMES.has(op.expr.name)) return true;
+        }
+        if (op.kind === 'channel') return true;
+        if (op.kind === 'if') {
+          if (op.branches?.some((br) => checkOps(br.body))) return true;
+          if (op.elseBody && checkOps(op.elseBody)) return true;
+        }
+        if (op.kind === 'for' && op.body && checkOps(op.body)) return true;
+      }
+      return false;
+    };
+    return program.render.mode === 'curve' && checkOps(allOps);
+  })();
+
   return {
     optimization: optResult?.stats,
     hasAudio: program.render.mode === 'audio' || isAvMode || isCurveAudioMode,
+    hasColoredStrokes,
     program: compatProgram,
     prepareParams: () => {},
     evaluateField(x, y, u, v, t, params, outRgb) {
@@ -1382,6 +1452,101 @@ export function createFbmslExecutor(
         points[i * 2 + 1] = outXY[1];
       }
       return points;
+    },
+    renderCurveStrokes(sampleCount, t, params) {
+      fillBaseRegs(params, baseRegs);
+      const effT = t + id.timeOffset;
+      const effFrame = Math.floor(effT * id.fps) + id.frameOffset;
+      baseRegs[sT] = effT;
+      baseRegs[sTime] = effT;
+      baseRegs[sFrame] = effFrame;
+      if (frameUniformOps.length > 0) {
+        resetCapture(scratchCapture);
+        runFrameUniformOps(baseRegs, scratchCapture);
+      }
+      const denom = Math.max(1, sampleCount - 1);
+      const outXY = new Float64Array(2);
+      const strokeMap = new Map<number, { coords: number[]; colors: number[]; width: number; hasColor: boolean; varying: boolean; baseR: number; baseG: number; baseB: number }>();
+      let anyExplicitColor = false;
+      const order: number[] = [];
+
+      for (let i = 0; i < sampleCount; i++) {
+        const u = i / denom;
+        workRegs.set(baseRegs);
+        evalCurvePoint(u, u * Math.PI * 2, effT, effFrame, workRegs, outXY);
+        const sid = scratchCapture.strokeId || 0;
+        let bucket = strokeMap.get(sid);
+        if (!bucket) {
+          bucket = { coords: [], colors: [], width: 0, hasColor: false, varying: false, baseR: 0, baseG: 0, baseB: 0 };
+          strokeMap.set(sid, bucket);
+          order.push(sid);
+        }
+        bucket.coords.push(outXY[0], outXY[1]);
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        let sampleHasCol = false;
+        if (scratchCapture.hasStrokeColor) {
+          r = scratchCapture.strokeR;
+          g = scratchCapture.strokeG;
+          b = scratchCapture.strokeB;
+          sampleHasCol = true;
+        } else if (scratchCapture.hasVisualRgba) {
+          r = clamp01(scratchCapture.visR);
+          g = clamp01(scratchCapture.visG);
+          b = clamp01(scratchCapture.visB);
+          sampleHasCol = true;
+        } else if (channelSlotIds.length >= 3) {
+          const c0 = workRegs[channelSlotIds[0]];
+          const c1 = workRegs[channelSlotIds[1]];
+          const c2 = workRegs[channelSlotIds[2]];
+          if (Math.abs(c0) > 1e-6 || Math.abs(c1) > 1e-6 || Math.abs(c2) > 1e-6) {
+            const rgba = csSpec.toRgba([c0, c1, c2, 1]);
+            r = clamp01(rgba[0]);
+            g = clamp01(rgba[1]);
+            b = clamp01(rgba[2]);
+            sampleHasCol = true;
+          }
+        }
+        if (sampleHasCol) {
+          anyExplicitColor = true;
+          if (!bucket.hasColor) {
+            bucket.hasColor = true;
+            bucket.baseR = r;
+            bucket.baseG = g;
+            bucket.baseB = b;
+          } else if (
+            Math.abs(r - bucket.baseR) > 0.01 ||
+            Math.abs(g - bucket.baseG) > 0.01 ||
+            Math.abs(b - bucket.baseB) > 0.01
+          ) {
+            bucket.varying = true;
+          }
+        }
+        bucket.colors.push(r, g, b);
+        if (scratchCapture.strokeWidth > 0 && bucket.width === 0) {
+          bucket.width = scratchCapture.strokeWidth;
+        }
+      }
+
+      const result: CurveStroke[] = [];
+      for (const sid of order) {
+        const bucket = strokeMap.get(sid)!;
+        const pts = new Float32Array(bucket.coords);
+        const color: [number, number, number] = bucket.hasColor
+          ? [bucket.baseR, bucket.baseG, bucket.baseB]
+          : anyExplicitColor
+          ? [0.29, 0.57, 0.98]
+          : [0.29, 0.57, 0.98];
+        result.push({
+          id: sid,
+          points: pts,
+          color,
+          width: bucket.width > 0 ? bucket.width : undefined,
+          pointColors: bucket.varying ? new Float32Array(bucket.colors) : undefined,
+        });
+      }
+      return result;
     },
   };
 

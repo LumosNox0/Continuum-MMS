@@ -9,7 +9,7 @@ import {
   FbmslProgram,
 } from './types';
 
-const SPATIAL_FUNCS = new Set(['sample', 'neighbor', 'gradx', 'grady', 'laplace', 'sample_img']);
+const SPATIAL_FUNCS = new Set(['sample', 'neighbor', 'gradx', 'grady', 'laplace', 'sample_img', 'sample_buf', 'sample_buf_uv']);
 const TEMPORAL_FUNCS = new Set(['prev', 'history', 'frame_prev', 'prev_frame', 'prev_frame_uv']);
 const TEMPORAL_VARS = new Set(['t', 'time', 'frame', 'dur']);
 const COORD_VARS = new Set(['x', 'y', 'u', 'v', 'r', 'theta', 's', 'i', 'sr', 'rms', 'bass', 'mid', 'high', 'mx', 'my', 'md', 'has_img']);
@@ -144,6 +144,23 @@ export function validateAndClassifyFbmsl(
     paletteNames.add(pal.name);
   }
 
+  // 2c. Validate declared multi-pass buffers
+  const bufferNames = new Set<string>();
+  for (const buf of program.process.buffers ?? []) {
+    if (bufferNames.has(buf.name)) {
+      diagnostics.push({
+        severity: 'error',
+        code: 'FBMSL_DUPLICATE_BUFFER',
+        message: `Duplicate buffer pass name '${buf.name}'.`,
+        line: buf.span.line,
+        column: buf.span.column,
+        variant: program.variant,
+        stage: 'semantic',
+      });
+    }
+    bufferNames.add(buf.name);
+  }
+
   // Known identifiers at start of process
   const baseSymbols = new Set<string>([
     ...COORD_VARS,
@@ -153,6 +170,7 @@ export function validateAndClassifyFbmsl(
     ...program.init.variables.map((v) => v.name),
     ...program.init.samples.map((s) => s.name),
     ...paletteNames,
+    ...bufferNames,
     ...channelNames,
   ]);
 
@@ -249,6 +267,36 @@ export function validateAndClassifyFbmsl(
         return;
       }
       case 'call': {
+        // Check multi-pass buffer sampling calls: sample_buf(name, x, y) / sample_buf_uv(name, u, v)
+        if (expr.name === 'sample_buf' || expr.name === 'sample_buf_uv') {
+          if (expr.args.length !== 3) {
+            diagnostics.push({
+              severity: 'error',
+              code: 'FBMSL_FN_ARITY',
+              message: `'${expr.name}' expects 3 arguments (bufferName, coordA, coordB), got ${expr.args.length}.`,
+              line: expr.span.line,
+              column: expr.span.column,
+              variant: program.variant,
+              stage: 'semantic',
+            });
+          } else {
+            const bArg = expr.args[0];
+            if (bArg.type !== 'ident' || !bufferNames.has(bArg.name)) {
+              diagnostics.push({
+                severity: 'error',
+                code: 'FBMSL_UNKNOWN_BUFFER',
+                message: `Unknown buffer '${bArg.type === 'ident' ? bArg.name : '<expr>'}'. Declare it in process with 'buffer <name> { ... }'.`,
+                line: bArg.span.line,
+                column: bArg.span.column,
+                variant: program.variant,
+                stage: 'semantic',
+              });
+            }
+            checkExpr(expr.args[1], localSymbols, orderIndex, activeStack);
+            checkExpr(expr.args[2], localSymbols, orderIndex, activeStack);
+          }
+          return;
+        }
         // Check built-in spatial/temporal pseudo-functions
         if (SPATIAL_FUNCS.has(expr.name) || TEMPORAL_FUNCS.has(expr.name)) {
           expr.args.forEach((a) => checkExpr(a, localSymbols, orderIndex, activeStack));
@@ -574,6 +622,61 @@ export function validateAndClassifyFbmsl(
     validateOp(op, workingSymbols, 0);
   }
 
+  // Validate multi-pass buffer pass bodies (each buffer has its own local scope + baseSymbols + block/inline fns)
+  for (const buf of program.process.buffers ?? []) {
+    const bufScope = new Set(baseSymbols);
+    for (const innerOp of buf.operations) {
+      const validateBufOp = (
+        targetOp: typeof innerOp,
+        scopeSymbols: Set<string>,
+        loopDepth: number
+      ): void => {
+        if (targetOp.kind === 'break' || targetOp.kind === 'continue') {
+          if (loopDepth <= 0) {
+            diagnostics.push({
+              severity: 'error',
+              code: targetOp.kind === 'break' ? 'FBMSL_BREAK_OUTSIDE_LOOP' : 'FBMSL_CONTINUE_OUTSIDE_LOOP',
+              message: `'${targetOp.kind}' can only be used inside a bounded 'for' or 'repeat' loop.`,
+              line: targetOp.span.line,
+              column: targetOp.span.column,
+              variant: program.variant,
+              stage: 'semantic',
+            });
+          }
+          return;
+        }
+        if (targetOp.kind === 'if' && targetOp.branches) {
+          for (const br of targetOp.branches) {
+            checkExpr(br.condition, scopeSymbols, Infinity, new Set());
+            const brScope = new Set(scopeSymbols);
+            br.body.forEach((b) => validateBufOp(b, brScope, loopDepth));
+          }
+          if (targetOp.elseBody) {
+            const elScope = new Set(scopeSymbols);
+            targetOp.elseBody.forEach((b) => validateBufOp(b, elScope, loopDepth));
+          }
+          return;
+        }
+        if (targetOp.kind === 'for' && targetOp.loop) {
+          checkExpr(targetOp.loop.start, scopeSymbols, Infinity, new Set());
+          checkExpr(targetOp.loop.end, scopeSymbols, Infinity, new Set());
+          if (targetOp.loop.step) checkExpr(targetOp.loop.step, scopeSymbols, Infinity, new Set());
+          const loopScope = new Set(scopeSymbols);
+          loopScope.add(targetOp.loop.varName);
+          (targetOp.body ?? []).forEach((b) => validateBufOp(b, loopScope, loopDepth + 1));
+          return;
+        }
+        const opLocals = new Set(scopeSymbols);
+        targetOp.coords.forEach((c) => opLocals.add(c));
+        checkExpr(targetOp.expr, opLocals, Infinity, new Set());
+        if (targetOp.kind === 'variable' || targetOp.kind === 'channel') {
+          scopeSymbols.add(targetOp.target);
+        }
+      };
+      validateBufOp(innerOp, bufScope, 0);
+    }
+  }
+
   return diagnostics;
 }
 
@@ -622,6 +725,26 @@ export function isFbmslProgramStatic(program: FbmslProgram | null): boolean {
     if (op.kind === 'break' || op.kind === 'continue') return false;
     return isTempExpr(op.expr);
   };
+
+  for (const buf of program.process.buffers ?? []) {
+    if (buf.operations.some(hasTempOp)) return false;
+    // Self-referencing buffer pass behaves like ping-pong feedback -> always dynamic
+    const hasSelfRef = (ops: FbmslProgram['process']['operations']): boolean => {
+      for (const op of ops) {
+        if (op.kind === 'if') {
+          if (op.branches?.some((br) => hasSelfRef(br.body))) return true;
+          if (op.elseBody && hasSelfRef(op.elseBody)) return true;
+          continue;
+        }
+        if (op.kind === 'for' && op.body && hasSelfRef(op.body)) return true;
+        if (op.kind === 'break' || op.kind === 'continue') continue;
+        const { calls } = collectExprRefs(op.expr);
+        if (calls.has('sample_buf') || calls.has('sample_buf_uv')) return true;
+      }
+      return false;
+    };
+    if (hasSelfRef(buf.operations)) return false;
+  }
 
   return !program.process.operations.some(hasTempOp);
 }

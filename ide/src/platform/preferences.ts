@@ -50,7 +50,7 @@ export type ThemePresetId =
 
 export type AccentColorId = 'blue' | 'emerald' | 'amber' | 'violet' | 'rose';
 
-export type AppViewMode = 'studio' | 'reference';
+export type AppViewMode = 'studio' | 'gallery' | 'reference';
 
 export interface FontOption {
   id: string;
@@ -785,7 +785,12 @@ export function sanitizePreferences(raw: Partial<WorkspacePreferences> | null | 
     editorLigatures:
       typeof raw.editorLigatures === 'boolean' ? raw.editorLigatures : DEFAULT_PREFERENCES.editorLigatures,
     sidebarOpen: typeof raw.sidebarOpen === 'boolean' ? raw.sidebarOpen : DEFAULT_PREFERENCES.sidebarOpen,
-    viewMode: raw.viewMode === 'reference' ? 'reference' : 'studio',
+    viewMode:
+      raw.viewMode === 'reference'
+        ? 'reference'
+        : raw.viewMode === 'gallery'
+        ? 'gallery'
+        : 'studio',
   };
 }
 

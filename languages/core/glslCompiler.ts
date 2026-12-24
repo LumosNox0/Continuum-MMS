@@ -2,6 +2,18 @@ import { MATH_CONSTANTS } from './stdlib';
 import { optimizeFbmslProgram } from './optimizer';
 import { FbmslExpr, FbmslFunctionDecl, FbmslOperation, FbmslProgram } from './types';
 
+export interface GlslPassSpec {
+  name: string;
+  isMain: boolean;
+  fragmentShader: string;
+  paramNames: string[];
+  inputBuffers: string[];
+  usesFeedback: boolean;
+  usesAudioReactive: boolean;
+  usesPointer: boolean;
+  usesImageInput: boolean;
+}
+
 export interface GlslCompileResult {
   success: boolean;
   fragmentShader: string | null;
@@ -10,6 +22,8 @@ export interface GlslCompileResult {
   usesAudioReactive?: boolean;
   usesPointer?: boolean;
   usesImageInput?: boolean;
+  usesMultiPass?: boolean;
+  passes?: GlslPassSpec[];
   error?: string;
 }
 
@@ -239,6 +253,173 @@ const GLSL_HELPER_DEFS: Record<string, HelperDef> = {
   },
   fb_reflect2y: {
     code: 'float fb_reflect2y(float ix, float iy, float nx, float ny) { float nl = length(vec2(nx, ny)); float ux = nl > 1e-9 ? nx / nl : 0.0; float uy = nl > 1e-9 ? ny / nl : 0.0; float d = ix * ux + iy * uy; return iy - 2.0 * d * uy; }',
+  },
+  fb_sd_sphere: {
+    code: 'float fb_sd_sphere(float x, float y, float z, float r) { return length(vec3(x, y, z)) - r; }',
+  },
+  fb_sd_box: {
+    code: `float fb_sd_box(float x, float y, float z, float bx, float by, float bz) {
+  vec3 q = abs(vec3(x, y, z)) - vec3(bx, by, bz);
+  return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0);
+}`,
+  },
+  fb_sd_round_box: {
+    code: `float fb_sd_round_box(float x, float y, float z, float bx, float by, float bz, float r) {
+  vec3 q = abs(vec3(x, y, z)) - vec3(bx, by, bz);
+  return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0) - r;
+}`,
+  },
+  fb_sd_torus: {
+    code: `float fb_sd_torus(float x, float y, float z, float maj, float minR) {
+  vec2 q = vec2(length(vec2(x, z)) - maj, y);
+  return length(q) - minR;
+}`,
+  },
+  fb_sd_cylinder: {
+    code: `float fb_sd_cylinder(float x, float y, float z, float r, float h) {
+  vec2 d = abs(vec2(length(vec2(x, z)), y)) - vec2(r, h);
+  return min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
+}`,
+  },
+  fb_sd_octahedron: {
+    code: `float fb_sd_octahedron(float x, float y, float z, float s) {
+  vec3 p = abs(vec3(x, y, z));
+  float m = p.x + p.y + p.z - s;
+  vec3 q;
+  if (3.0 * p.x < m) q = p.xyz;
+  else if (3.0 * p.y < m) q = p.yzx;
+  else if (3.0 * p.z < m) q = p.zxy;
+  else return m * 0.57735027;
+  float k = clamp(0.5 * (q.z - q.y + s), 0.0, s);
+  return length(vec3(q.x, q.y - s + k, q.z - k));
+}`,
+  },
+  fb_sd_capsule: {
+    code: `float fb_sd_capsule(float px, float py, float pz, float ax, float ay, float az, float bx, float by, float bz, float r) {
+  vec3 pa = vec3(px - ax, py - ay, pz - az);
+  vec3 ba = vec3(bx - ax, by - ay, bz - az);
+  float baba = dot(ba, ba);
+  float h = baba > 1e-9 ? clamp(dot(pa, ba) / baba, 0.0, 1.0) : 0.0;
+  return length(pa - ba * h) - r;
+}`,
+  },
+  fb_sd_plane: {
+    code: `float fb_sd_plane(float px, float py, float pz, float nx, float ny, float nz, float h) {
+  vec3 n = vec3(nx, ny, nz);
+  float l = length(n);
+  if (l < 1e-9) return py + h;
+  return dot(vec3(px, py, pz), n / l) + h;
+}`,
+  },
+  fb_smin: {
+    code: `float fb_smin(float a, float b, float k) {
+  float kk = max(k, 1e-5);
+  float h = clamp(0.5 + 0.5 * (b - a) / kk, 0.0, 1.0);
+  return mix(b, a, h) - kk * h * (1.0 - h);
+}`,
+  },
+  fb_smax: {
+    code: `float fb_smax(float a, float b, float k) {
+  float kk = max(k, 1e-5);
+  float h = clamp(0.5 - 0.5 * (b - a) / kk, 0.0, 1.0);
+  return mix(b, a, h) + kk * h * (1.0 - h);
+}`,
+  },
+  fb_s_sub: {
+    code: `float fb_s_sub(float d1, float d2, float k) {
+  float kk = max(k, 1e-5);
+  float h = clamp(0.5 - 0.5 * (d1 + d2) / kk, 0.0, 1.0);
+  return mix(d1, -d2, h) + kk * h * (1.0 - h);
+}`,
+  },
+  fb_op_rep: {
+    deps: ['fb_mod'],
+    code: `float fb_op_rep(float x, float c) {
+  float ac = abs(c);
+  if (ac < 1e-6) return x;
+  return fb_mod(x + 0.5 * ac, ac) - 0.5 * ac;
+}`,
+  },
+  fb_rot2x: {
+    code: 'float fb_rot2x(float x, float y, float a) { return x * cos(a) - y * sin(a); }',
+  },
+  fb_rot2y: {
+    code: 'float fb_rot2y(float x, float y, float a) { return x * sin(a) + y * cos(a); }',
+  },
+  fb_midi_hz: {
+    code: 'float fb_midi_hz(float note) { return 440.0 * pow(2.0, (clamp(note, -24.0, 148.0) - 69.0) / 12.0); }',
+  },
+  fb_db_lin: {
+    code: 'float fb_db_lin(float db) { return pow(10.0, clamp(db, -120.0, 48.0) / 20.0); }',
+  },
+  fb_lin_db: {
+    code: 'float fb_lin_db(float amp) { return 20.0 * log(max(abs(amp), 1e-6)) / 2.302585092994046; }',
+  },
+  fb_soft_clip: {
+    code: `float fb_soft_clip(float x, float drive) {
+  float d = max(abs(drive), 1e-4);
+  float norm = tanh(d);
+  return tanh(x * d) / (norm > 1e-4 ? norm : 1.0);
+}`,
+  },
+  fb_fold: {
+    deps: ['fb_mod'],
+    code: `float fb_fold(float x, float gain) {
+  float t = fb_mod(x * gain + 1.0, 4.0);
+  return t <= 2.0 ? t - 1.0 : 3.0 - t;
+}`,
+  },
+  fb_bitcrush: {
+    code: `float fb_bitcrush(float x, float bits) {
+  float levels = pow(2.0, clamp(bits, 1.0, 16.0) - 1.0);
+  return floor(clamp(x, -1.0, 1.0) * levels + 0.5) / levels;
+}`,
+  },
+  fb_quantize: {
+    code: `float fb_quantize(float x, float steps) {
+  float s = max(abs(steps), 1e-6);
+  return floor(x * s + 0.5) / s;
+}`,
+  },
+  fb_cheby: {
+    deps: ['fb_acos'],
+    code: 'float fb_cheby(float x, float n) { return cos(n * fb_acos(x)); }',
+  },
+  fb_phasor: {
+    code: 'float fb_phasor(float freq, float t) { return fract(freq * t); }',
+  },
+  fb_fm_osc: {
+    deps: ['FB_TAU'],
+    code: 'float fb_fm_osc(float t, float fc, float fm, float idx) { return sin(FB_TAU * fc * t + idx * sin(FB_TAU * fm * t)); }',
+  },
+  fb_env_ar: {
+    deps: ['fb_exp'],
+    code: `float fb_env_ar(float t, float a, float r) {
+  if (t < 0.0) return 0.0;
+  float atk = max(a, 1e-4);
+  float rel = max(r, 1e-4);
+  if (t < atk) return t / atk;
+  return fb_exp(-(t - atk) / rel);
+}`,
+  },
+  fb_euclid: {
+    deps: ['fb_mod'],
+    code: `float fb_euclid(float stepIdx, float pulses, float steps) {
+  float n = max(1.0, floor(abs(steps)));
+  float k = clamp(floor(abs(pulses)), 0.0, n);
+  if (k <= 0.0) return 0.0;
+  if (k >= n) return 1.0;
+  float s = floor(fb_mod(stepIdx, n));
+  return floor((s * k) / n) != floor(((s - 1.0) * k) / n) ? 1.0 : 0.0;
+}`,
+  },
+  fb_pan_l: {
+    deps: ['FB_PI'],
+    code: 'float fb_pan_l(float p) { return cos((clamp(p, -1.0, 1.0) * 0.5 + 0.5) * FB_PI * 0.5); }',
+  },
+  fb_pan_r: {
+    deps: ['FB_PI'],
+    code: 'float fb_pan_r(float p) { return sin((clamp(p, -1.0, 1.0) * 0.5 + 0.5) * FB_PI * 0.5); }',
   },
   fb_hsv_to_rgb: {
     deps: ['fb_mod'],
@@ -485,20 +666,32 @@ export function compileFbmslToGlsl(
     }
   }
 
-  let preStmts: string[] = [];
-  let tempCounter = 0;
-  const declaredLocals = new Set<string>();
-  const varArrayMeta = new Map<string, { glslName: string; length: number }>();
-  const varVecMeta = new Map<string, { glslName: string; dim: number }>();
-  const loopStepStack: Array<{ lv: string; stepVar: string }> = [];
+  const declaredBuffers = program.process.buffers ?? [];
+  const declaredBufferSet = new Set(declaredBuffers.map((b) => b.name));
 
-  let usesFeedback = false;
-  let usesAudioReactive = false;
-  let usesPointer = false;
-  let usesImageInput = false;
   const AUDIO_REACTIVE_UNIFORMS = new Set(['rms', 'bass', 'mid', 'high']);
   const POINTER_UNIFORMS = new Set(['mx', 'my', 'md']);
-  const VEC_CALL_NAMES = new Set(['vec2', 'vec3', 'rgb', 'rgba', 'hsv', 'hsl', 'yuv', 'cmyk', 'hex', 'gray', 'palette', 'gradient', 'prev_frame', 'prev_frame_uv', 'sample_img']);
+  const VEC_CALL_NAMES = new Set(['vec2', 'vec3', 'rgb', 'rgba', 'hsv', 'hsl', 'yuv', 'cmyk', 'hex', 'gray', 'palette', 'gradient', 'prev_frame', 'prev_frame_uv', 'sample_img', 'sample_buf', 'sample_buf_uv']);
+
+  const compilePass = (passName: string, passOps: FbmslOperation[], isMainPass: boolean): GlslPassSpec => {
+    let preStmts: string[] = [];
+    let tempCounter = 0;
+    const declaredLocals = new Set<string>();
+    const varArrayMeta = new Map<string, { glslName: string; length: number }>();
+    const varVecMeta = new Map<string, { glslName: string; dim: number }>();
+    const loopStepStack: Array<{ lv: string; stepVar: string }> = [];
+
+    let usesFeedback = false;
+    let usesAudioReactive = false;
+    let usesPointer = false;
+    let usesImageInput = false;
+    const usedBuffers: string[] = [];
+    const registerBuf = (name: string): number => {
+      const existing = usedBuffers.indexOf(name);
+      if (existing >= 0) return existing;
+      usedBuffers.push(name);
+      return usedBuffers.length - 1;
+    };
 
   const memberChannelIndex = (prop: string): number => {
     switch (prop) {
@@ -587,6 +780,17 @@ export function compileFbmslToGlsl(
     if (expr.name === 'sample_img') {
       usesImageInput = true;
       return { code: `fb_sample_img(${a[0] ?? '0.0'}, ${a[1] ?? '0.0'})`, dim: 4 };
+    }
+    if (expr.name === 'sample_buf' || expr.name === 'sample_buf_uv') {
+      const bufArg = expr.args[0];
+      if (bufArg?.type === 'ident' && declaredBufferSet.has(bufArg.name)) {
+        const idx = registerBuf(bufArg.name);
+        const c1 = expr.args[1] ? emitExpr(expr.args[1], bindings, scopeSet, depth + 1) : '0.0';
+        const c2 = expr.args[2] ? emitExpr(expr.args[2], bindings, scopeSet, depth + 1) : '0.0';
+        const fn = expr.name === 'sample_buf_uv' ? `fb_sample_buf_uv_${idx}` : `fb_sample_buf_${idx}`;
+        return { code: `${fn}(${c1}, ${c2})`, dim: 4 };
+      }
+      return { code: 'vec4(0.0, 0.0, 0.0, 1.0)', dim: 4 };
     }
     return null;
   };
@@ -854,6 +1058,16 @@ export function compileFbmslToGlsl(
           case 'sample_img':
             usesImageInput = true;
             return `fb_sample_img(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}).r`;
+          case 'sample_buf':
+          case 'sample_buf_uv': {
+            const bufArg = expr.args[0];
+            if (bufArg?.type === 'ident' && declaredBufferSet.has(bufArg.name)) {
+              const idx = registerBuf(bufArg.name);
+              const fn = expr.name === 'sample_buf_uv' ? `fb_sample_buf_uv_${idx}` : `fb_sample_buf_${idx}`;
+              return `${fn}(${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}).r`;
+            }
+            return '0.0';
+          }
           case 'vec2':
           case 'vec3':
           case 'rgb':
@@ -920,6 +1134,34 @@ export function compileFbmslToGlsl(
             return args.length >= 2 ? `fb_hash2(${args[0]}, ${args[1]})` : `fb_hash1(${args[0]})`;
           case 'noise': return `fb_noise(${args[0]}, ${args[1]})`;
           case 'fbm': return `fb_fbm(${args[0]}, ${args[1]}, ${args[2] ?? '4.0'})`;
+          case 'sd_sphere': return `fb_sd_sphere(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}, ${args[3] ?? '0.5'})`;
+          case 'sd_box': return `fb_sd_box(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}, ${args[3] ?? '0.5'}, ${args[4] ?? '0.5'}, ${args[5] ?? '0.5'})`;
+          case 'sd_round_box': return `fb_sd_round_box(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}, ${args[3] ?? '0.5'}, ${args[4] ?? '0.5'}, ${args[5] ?? '0.5'}, ${args[6] ?? '0.1'})`;
+          case 'sd_torus': return `fb_sd_torus(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}, ${args[3] ?? '0.6'}, ${args[4] ?? '0.2'})`;
+          case 'sd_cylinder': return `fb_sd_cylinder(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}, ${args[3] ?? '0.3'}, ${args[4] ?? '0.5'})`;
+          case 'sd_octahedron': return `fb_sd_octahedron(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}, ${args[3] ?? '0.6'})`;
+          case 'sd_capsule': return `fb_sd_capsule(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}, ${args[3] ?? '0.0'}, ${args[4] ?? '-0.3'}, ${args[5] ?? '0.0'}, ${args[6] ?? '0.0'}, ${args[7] ?? '0.3'}, ${args[8] ?? '0.0'}, ${args[9] ?? '0.15'})`;
+          case 'sd_plane': return `fb_sd_plane(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}, ${args[3] ?? '0.0'}, ${args[4] ?? '1.0'}, ${args[5] ?? '0.0'}, ${args[6] ?? '0.0'})`;
+          case 'smin': return `fb_smin(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.1'})`;
+          case 'smax': return `fb_smax(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.1'})`;
+          case 's_sub': return `fb_s_sub(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.1'})`;
+          case 'op_rep': return `fb_op_rep(${args[0] ?? '0.0'}, ${args[1] ?? '1.0'})`;
+          case 'rot2x': return `fb_rot2x(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'})`;
+          case 'rot2y': return `fb_rot2y(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'})`;
+          case 'midi_hz': return `fb_midi_hz(${args[0] ?? '69.0'})`;
+          case 'db_lin': return `fb_db_lin(${args[0] ?? '0.0'})`;
+          case 'lin_db': return `fb_lin_db(${args[0] ?? '1.0'})`;
+          case 'soft_clip': return `fb_soft_clip(${args[0] ?? '0.0'}, ${args[1] ?? '1.5'})`;
+          case 'fold': return `fb_fold(${args[0] ?? '0.0'}, ${args[1] ?? '1.0'})`;
+          case 'bitcrush': return `fb_bitcrush(${args[0] ?? '0.0'}, ${args[1] ?? '8.0'})`;
+          case 'quantize': return `fb_quantize(${args[0] ?? '0.0'}, ${args[1] ?? '8.0'})`;
+          case 'cheby': return `fb_cheby(${args[0] ?? '0.0'}, ${args[1] ?? '2.0'})`;
+          case 'phasor': return `fb_phasor(${args[0] ?? '1.0'}, ${args[1] ?? '0.0'})`;
+          case 'fm_osc': return `fb_fm_osc(${args[0] ?? '0.0'}, ${args[1] ?? '440.0'}, ${args[2] ?? '220.0'}, ${args[3] ?? '1.0'})`;
+          case 'env_ar': return `fb_env_ar(${args[0] ?? '0.0'}, ${args[1] ?? '0.01'}, ${args[2] ?? '0.25'})`;
+          case 'euclid': return `fb_euclid(${args[0] ?? '0.0'}, ${args[1] ?? '3.0'}, ${args[2] ?? '8.0'})`;
+          case 'pan_l': return `fb_pan_l(${args[0] ?? '0.0'})`;
+          case 'pan_r': return `fb_pan_r(${args[0] ?? '0.0'})`;
           default: return '0.0';
         }
       }
@@ -1005,7 +1247,7 @@ export function compileFbmslToGlsl(
     emitBinding(v.name, v.expr, declaredLocals, '  ');
   }
 
-  const ops = [...program.process.operations].sort((a, b) => a.orderIndex - b.orderIndex);
+  const ops = [...passOps].sort((a, b) => a.orderIndex - b.orderIndex);
   const COLOR_OUT_NAMES = new Set(['rgb', 'rgba', 'gray', 'hsv', 'hsl', 'yuv', 'cmyk', 'hex', 'palette', 'gradient']);
   const isColorOutputExpr = (e: FbmslExpr): boolean =>
     e.type === 'call' && COLOR_OUT_NAMES.has(e.name);
@@ -1230,15 +1472,46 @@ vec4 fb_sample_img(float u, float v) {
 }`
     : '';
 
-  const helpersBlock = [emitUsedHelpers(fullRefText), feedbackHeader, imageHeader, ...paletteHelperLines]
+  const bufferUniformLines: string[] = [];
+  const bufferHelperLines: string[] = [];
+  for (let bi = 0; bi < usedBuffers.length; bi++) {
+    bufferUniformLines.push(`uniform sampler2D u_buf_${bi};`);
+    bufferHelperLines.push(`vec4 fb_sample_buf_uv_${bi}(float u, float v) {
+  return texture(u_buf_${bi}, clamp(vec2(u, 1.0 - v), 0.0, 1.0));
+}
+vec4 fb_sample_buf_${bi}(float x, float y) {
+  float sx = u_res.x >= u_res.y ? u_res.x / max(u_res.y, 1.0) : 1.0;
+  float sy = u_res.y > u_res.x ? u_res.y / max(u_res.x, 1.0) : 1.0;
+  float z = max(u_viewZoom, 1e-4);
+  float uu = 0.5 + 0.5 * ((x - u_viewCenter.x - u_offsets.x) * z / sx);
+  float vv = 0.5 - 0.5 * ((y - u_viewCenter.y - u_offsets.y) * z / sy);
+  return fb_sample_buf_uv_${bi}(uu, vv);
+}`);
+  }
+
+  const helpersBlock = [emitUsedHelpers(fullRefText), feedbackHeader, imageHeader, ...bufferHelperLines, ...paletteHelperLines]
     .filter(Boolean)
     .join('\n');
   const uniformDecls = [
     ...audioUniformLines,
     ...pointerUniformLines,
+    ...bufferUniformLines,
     ...paramNames.map((_, idx) => `uniform float u_p${idx};`),
   ].join('\n');
   const clampFlag = program.render.clampOutput ? '1.0' : '0.0';
+  const fragOutputStmt = isMainPass
+    ? `fragColor = vec4(
+    fb_tone(raw.r),
+    fb_tone(raw.g),
+    fb_tone(raw.b),
+    fb_clamp01(raw.a)
+  );`
+    : `fragColor = vec4(
+    fb_clamp01(raw.r),
+    fb_clamp01(raw.g),
+    fb_clamp01(raw.b),
+    fb_clamp01(raw.a)
+  );`;
 
   const fragmentShader = `#version 300 es
 precision highp float;
@@ -1283,22 +1556,41 @@ void main() {
 ${bodyBlock}
 
   vec4 raw = ${outColorExpr};
-  fragColor = vec4(
-    fb_tone(raw.r),
-    fb_tone(raw.g),
-    fb_tone(raw.b),
-    fb_clamp01(raw.a)
-  );
+  ${fragOutputStmt}
 }
 `;
 
+    return {
+      name: passName,
+      isMain: isMainPass,
+      fragmentShader,
+      paramNames,
+      inputBuffers: usedBuffers,
+      usesFeedback: feedbackUsed,
+      usesAudioReactive: hasAudioUniforms,
+      usesPointer: hasPointerUniforms,
+      usesImageInput: imageInputUsed,
+    };
+  };
+
+  const bufferPasses = declaredBuffers.map((buf) => compilePass(buf.name, buf.operations, false));
+  const mainPass = compilePass('main', program.process.operations, true);
+  const allPasses = [...bufferPasses, mainPass];
+
+  const anyFeedback = allPasses.some((p) => p.usesFeedback);
+  const anyAudio = allPasses.some((p) => p.usesAudioReactive);
+  const anyPointer = allPasses.some((p) => p.usesPointer);
+  const anyImage = allPasses.some((p) => p.usesImageInput);
+
   return {
     success: true,
-    fragmentShader,
+    fragmentShader: mainPass.fragmentShader,
     paramNames,
-    usesFeedback: feedbackUsed,
-    usesAudioReactive: hasAudioUniforms,
-    usesPointer: hasPointerUniforms,
-    usesImageInput: imageInputUsed,
+    usesFeedback: anyFeedback,
+    usesAudioReactive: anyAudio,
+    usesPointer: anyPointer,
+    usesImageInput: anyImage,
+    usesMultiPass: bufferPasses.length > 0,
+    ...(bufferPasses.length > 0 ? { passes: allPasses } : {}),
   };
 }

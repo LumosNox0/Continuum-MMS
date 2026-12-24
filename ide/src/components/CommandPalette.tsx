@@ -220,12 +220,24 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: 'act-viewmode',
         group: 'Actions',
         label: prefs.viewMode === 'reference' ? 'Switch to Studio View' : 'Open Language Reference',
-        detail: prefs.viewMode === 'reference' ? 'Studio' : 'Docs',
-        keywords: 'docs reference manual studio view',
+        detail: prefs.viewMode === 'reference' ? 'Studio' : 'Reference',
+        keywords: 'ref reference docs manual emmet abbreviations studio view',
         icon: <FileCode2 className={iconCls} />,
         run: () =>
           onUpdatePrefs({
             viewMode: prefs.viewMode === 'reference' ? 'studio' : 'reference',
+          }),
+      },
+      {
+        id: 'act-gallery',
+        group: 'Actions',
+        label: prefs.viewMode === 'gallery' ? 'Back to Studio View' : 'Open Preset Gallery',
+        detail: prefs.viewMode === 'gallery' ? 'Studio' : 'Gallery',
+        keywords: 'gallery presets thumbnails browse visual showcase',
+        icon: <Sparkles className={iconCls} />,
+        run: () =>
+          onUpdatePrefs({
+            viewMode: prefs.viewMode === 'gallery' ? 'studio' : 'gallery',
           }),
       },
     ];

@@ -15,7 +15,7 @@ export interface WorkspaceProgram {
 
 export const PRESET_PROGRAMS: WorkspaceProgram[] = [
   // =========================================================================
-  // VISUAL FIELDS (.msls and .mslc)
+  // VISUAL FIELDS (14 — 11 .mslc, 3 .msls)
   // =========================================================================
   {
     id: 'preset-msls-harmonic',
@@ -204,1100 +204,70 @@ H=edge>0.44 ? 0x090d16 : swatches[idx]
 out=visual fmt=canvas clamp=on`,
   },
   {
-    id: 'preset-msls-implicit-rgb',
-    name: 'Implicit RGB Defaults',
-    filename: 'implicit-rgb.msls',
-    variant: 'msls',
-    domain: 'visual',
-    isPreset: true,
-    updatedAt: 0,
-    code: `// Minimal explicit init with RGB colour space and required video duration
-program ImplicitRgbDefaults "Minimal RGB Field"
-
-init {
-  identity {
-    colorspace: RGB;
-    fps: 60;
-    resolution: 256x256;
-    duration: 4.0;
-  }
-}
-
-process {
-  execute {
-    R(x, y, t) = 0.5 + 0.5 * sin(x * 5.0 + t * 1.4);
-    G(x, y, t) = 0.5 + 0.5 * cos(y * 5.0 - t * 1.2);
-    B(x, y, t) = 0.5 + 0.5 * sin((x + y) * 3.5 + t);
-  }
-}`,
-  },
-  {
-    id: 'preset-mslc-hsv-moire',
-    name: 'HSV Phase Moire',
-    filename: 'hsv-moire.mslc',
+    id: 'preset-mslc-hsl-silk',
+    name: 'HSL Iridescent Silk',
+    filename: 'hsl-iridescent-silk.mslc',
     variant: 'mslc',
     domain: 'visual',
     isPreset: true,
     updatedAt: 0,
-    code: `@init
-;; Compact MSLC (.mslc) — strict paragraph order: @init -> @process -> @render
-#HsvMoire "HSV Phase Moire"
-cs=HSV fps=60 res=256x256 dur=4.0
-@density=15.0[4.0..30.0:0.5]
-@shift=0.34[0.0..1.4:0.02]
+    code: `;; Native HSL colour space with flowing silk ribbons and specular highlights
+@init
+#HslIridescentSilk "HSL Iridescent Silk"
+cs=HSL fps=60 res=512x512 dur=6
+@folds=5[2..12:0.5]
+@sheen=0.78[0.2..1:0.02]
+@speed=0.65[0.1..2:0.05]
 
 @process
-wave(dx,dy)=sin(hypot(x+dx,y+dy)*density-t*1.8)
-m=(wave(-shift,0)+wave(shift,0))/2.0
-H(x,y,t)=fract(0.56+m*0.18+t*0.03)
-S(x,y,t)=0.62+0.28*abs(m)
-V(x,y,t)={x,y,t; m*0.5+0.5; ^1.4; +0.12}
+phase=t*speed
+warpX=x+0.24*sin(y*folds+phase*1.4)
+warpY=y+0.24*cos(x*folds-phase*1.1)
+ridge=sin(warpX*folds*0.9+warpY*folds*0.7-phase*1.8)
+ripple=sin(r*7-phase*2+theta*2)
+fabric=0.5+0.5*(ridge*0.65+ripple*0.35)
+highlight=pow(max(0,ridge),6)
+hueDrift=0.56+fabric*0.34+0.08*sin(phase+r*2)
+H(x,y,t)=fract(hueDrift)
+S(x,y,t)=clamp(sheen-highlight*0.32+0.12*(1-r),0.18,0.96)
+L(x,y,t)=clamp(0.11+fabric*0.44+highlight*0.3,0.05,0.92)
 
 @render
 out=visual fmt=png clamp=on`,
   },
   {
-    id: 'preset-msls-checker',
-    name: 'Calibration Checkerboard',
-    filename: 'calibration-checker.msls',
-    variant: 'msls',
-    domain: 'visual',
-    isPreset: true,
-    updatedAt: 0,
-    code: `// High-contrast spatial transform calibration checkerboard
-program CalibrationChecker "Calibration Checkerboard"
-
-init {
-  identity {
-    colorspace: RGB;
-    fps: 30;
-    resolution: 512x512;
-    duration: 4.0;
-  }
-
-  define {
-    param cells = 8.0 in [2.0, 24.0] step 1.0;
-    param speed = 0.0 in [0.0, 2.0] step 0.1;
-  }
-}
-
-process {
-  execute {
-    let cx = floor((u + t * speed * 0.25) * cells);
-    let cy = floor((v + t * speed * 0.25) * cells);
-    let on = mod(cx + cy, 2.0);
-    let lum = mix(0.09, 0.91, on);
-    R(x, y, t) = lum;
-    G(x, y, t) = lum;
-    B(x, y, t) = lum;
-  }
-}
-
-render {
-  mode: visual;
-  format: png;
-  clamp: true;
-}`,
-  },
-  {
-    id: 'preset-mslc-zone-plate',
-    name: 'Radial Zone Plate',
-    filename: 'radial-zone-plate.mslc',
-    variant: 'mslc',
-    domain: 'visual',
-    isPreset: true,
-    updatedAt: 0,
-    code: `@init
-#RadialZonePlate "Radial Zone Plate"
-cs=GRAY fps=30 res=512x512 dur=4.0
-@chirp=56.0[8.0..120.0:1.0]
-
-@process
-r2=x*x+y*y
-L(x,y,t)=0.5+0.5*cos(r2*chirp-t*1.2)
-
-@render
-out=visual fmt=png clamp=on`,
-  },
-  {
-    id: 'preset-mslc-color-bars',
-    name: 'Color Bars & Steps',
-    filename: 'color-bars.mslc',
-    variant: 'mslc',
-    domain: 'visual',
-    isPreset: true,
-    updatedAt: 0,
-    code: `@init
-#ColorBars "Color Bars & Gray Steps"
-cs=RGB fps=30 res=512x384
-
-@process
-bar=floor(u*7.0)
-in_bars=step(v,0.72)
-in_gray=step(0.72,v)*step(v,0.84)
-in_ramp=step(0.84,v)
-gs=floor(u*8.0)/7.0
-br=step(bar,0.5)+step(0.5,bar)*step(bar,1.5)+step(3.5,bar)*step(bar,4.5)+step(4.5,bar)*step(bar,5.5)
-bg=step(bar,0.5)+step(0.5,bar)*step(bar,1.5)+step(1.5,bar)*step(bar,2.5)+step(2.5,bar)*step(bar,3.5)
-bb=step(bar,0.5)+step(1.5,bar)*step(bar,2.5)+step(3.5,bar)*step(bar,4.5)+step(5.5,bar)
-R(x,y,t)=br*in_bars+gs*in_gray+u*in_ramp
-G(x,y,t)=bg*in_bars+gs*in_gray+(1.0-u)*0.8*in_ramp
-B(x,y,t)=bb*in_bars+gs*in_gray+0.47*in_ramp
-
-@render
-out=visual fmt=png clamp=on`,
-  },
-  {
-    id: 'preset-mslc-hsv-wheel',
-    name: 'Polar HSV Color Wheel',
-    filename: 'polar-hsv-wheel.mslc',
-    variant: 'mslc',
-    domain: 'visual',
-    isPreset: true,
-    updatedAt: 0,
-    code: `@init
-#PolarHsvWheel "Polar HSV Color Wheel"
-cs=HSV fps=24 res=384x384 frames=120
-@spin=0.25[0.0..1.5:0.05]
-
-@process
-mask=step(r,0.92)
-H(x,y,t)=fract(theta/TAU+t*spin)
-S(x,y,t)=clamp(r/0.92,0.0,1.0)*mask
-V(x,y,t)=mix(0.06,0.95,mask)
-
-@render
-out=visual fmt=png clamp=on`,
-  },
-
-  // =========================================================================
-  // AUDIO SIGNALS (.msls and .mslc)
-  // =========================================================================
-  {
-    id: 'preset-msls-audio',
-    name: 'FM Harmonic Bell',
-    filename: 'fm-bell.msls',
-    variant: 'msls',
-    domain: 'audio',
-    isPreset: true,
-    updatedAt: 0,
-    code: `// FBMSL Audio synthesis program
-program FmBell "FM Harmonic Bell"
-
-init {
-  identity {
-    colorspace: GRAY;
-    duration: 2.8;
-    sample_rate: 44100;
-  }
-
-  define {
-    param carrier = 220.0 in [80.0, 880.0] step 1.0;
-    param ratio = 2.0 in [0.5, 6.0] step 0.25;
-    param index = 3.0 in [0.0, 8.0] step 0.1;
-  }
-}
-
-process {
-  functions {
-    fn osc(freq, time, modAmt) = sin(TAU * freq * time + modAmt);
-  }
-
-  execute {
-    let mod = sin(TAU * carrier * ratio * t) * index * exp(-t * 2.1);
-    let e = env(t, 0.008, 0.35, 0.28, 0.85, dur);
-    let tone = osc(carrier, t, mod) * 0.78 + osc(carrier * 2.0, t, mod * 0.25) * 0.22;
-    output tanh(tone * 1.25) * e * 0.85;
-  }
-}
-
-render {
-  mode: audio;
-  format: wav;
-  clamp: true;
-}`,
-  },
-  {
-    id: 'preset-mslc-sine-440',
-    name: '440 Hz Sine Tone',
-    filename: 'sine-440hz.mslc',
-    variant: 'mslc',
-    domain: 'audio',
-    isPreset: true,
-    updatedAt: 0,
-    code: `@init
-#Sine440 "440 Hz Reference Sine Tone"
-cs=GRAY dur=2.0 sr=44100
-@freq=440.0[110.0..1760.0:1.0]
-
-@process
-e=env(t,0.03,0.05,1.0,0.08,dur)
-=> sin(TAU*freq*t)*e*0.55
-
-@render
-out=audio fmt=wav clamp=on`,
-  },
-  {
-    id: 'preset-msls-log-chirp',
-    name: 'Log Frequency Sweep',
-    filename: 'log-chirp.msls',
-    variant: 'msls',
-    domain: 'audio',
-    isPreset: true,
-    updatedAt: 0,
-    code: `// Exponential frequency sweep from f0 to f1
-program LogChirp "Log Frequency Sweep"
-
-init {
-  identity {
-    colorspace: GRAY;
-    duration: 2.5;
-    sample_rate: 44100;
-  }
-
-  define {
-    param f0 = 120.0 in [40.0, 600.0] step 10.0;
-    param f1 = 2400.0 in [400.0, 6000.0] step 50.0;
-  }
-}
-
-process {
-  execute {
-    let k = log(f1 / f0) / dur;
-    let phase = TAU * f0 * (exp(k * t) - 1.0) / k;
-    let e = env(t, 0.02, 0.05, 1.0, 0.08, dur);
-    output sin(phase) * e * 0.5;
-  }
-}
-
-render {
-  mode: audio;
-  format: wav;
-  clamp: true;
-}`,
-  },
-  {
-    id: 'preset-mslc-major-triad',
-    name: 'C Major Triad Pad',
-    filename: 'major-triad.mslc',
-    variant: 'mslc',
-    domain: 'audio',
-    isPreset: true,
-    updatedAt: 0,
-    code: `@init
-#MajorTriad "C Major Triad Pad"
-cs=GRAY dur=2.5 sr=44100
-@root=261.63[130.0..523.0:1.0]
-
-@process
-voice(f)=sin(TAU*f*t)+0.25*sin(TAU*f*2.0*t)
-e=min(1.0,t/0.12)*exp(-0.55*t)
-sig=(voice(root)+voice(root*1.2599)+voice(root*1.4983))/3.75
-=> sig*e*0.72
-
-@render
-out=audio fmt=wav clamp=on`,
-  },
-  {
-    id: 'preset-msls-shaped-noise',
-    name: 'Shaped Noise Burst',
-    filename: 'shaped-noise.msls',
-    variant: 'msls',
-    domain: 'audio',
-    isPreset: true,
-    updatedAt: 0,
-    code: `// Soft-envelope pseudo-random noise burst
-program ShapedNoise "Shaped Noise Burst"
-
-init {
-  identity {
-    colorspace: GRAY;
-    duration: 1.5;
-    sample_rate: 44100;
-  }
-
-  define {
-    param gain = 0.55 in [0.1, 1.0] step 0.05;
-  }
-}
-
-process {
-  execute {
-    let raw = hash(i * 0.73) * 2.0 - 1.0;
-    let e = env(t, 0.04, 0.1, 0.85, 0.18, dur);
-    output raw * e * gain;
-  }
-}
-
-render {
-  mode: audio;
-  format: wav;
-  clamp: true;
-}`,
-  },
-  {
-    id: 'preset-mslc-harmonic-morph',
-    name: 'Square–Saw Morph',
-    filename: 'harmonic-morph.mslc',
-    variant: 'mslc',
-    domain: 'audio',
-    isPreset: true,
-    updatedAt: 0,
-    code: `@init
-#HarmonicMorph "Square-Saw Harmonic Morph"
-cs=GRAY dur=2.0 sr=44100
-@freq=220.0[80.0..660.0:1.0]
-
-@process
-u=t/dur
-e=env(t,0.03,0.05,1.0,0.08,dur)
-sq=square(TAU*freq*t)*0.55
-sw=saw(TAU*freq*t)*0.55
-=> mix(sq,sw,u)*e
-
-@render
-out=audio fmt=wav clamp=on`,
-  },
-  {
-    id: 'preset-msls-metronome',
-    name: 'Metronome 120 BPM',
-    filename: 'metronome-120bpm.msls',
-    variant: 'msls',
-    domain: 'audio',
-    isPreset: true,
-    updatedAt: 0,
-    code: `// Four-beat rhythmic pulse train with accented downbeat
-program Metronome120 "Metronome 120 BPM"
-
-init {
-  identity {
-    colorspace: GRAY;
-    duration: 2.0;
-    sample_rate: 44100;
-  }
-
-  define {
-    param bpm = 120.0 in [60.0, 200.0] step 2.0;
-  }
-}
-
-process {
-  execute {
-    let beat_len = 60.0 / bpm;
-    let beat_t = mod(t, beat_len);
-    let beat_idx = mod(floor(t / beat_len), 4.0);
-    let accent = step(beat_idx, 0.5);
-    let click_f = mix(880.0, 1320.0, accent);
-    output sin(TAU * click_f * beat_t) * exp(-55.0 * beat_t) * 0.7;
-  }
-}
-
-render {
-  mode: audio;
-  format: wav;
-  clamp: true;
-}`,
-  },
-
-  // =========================================================================
-  // PARAMETRIC CURVES (.msls and .mslc)
-  // =========================================================================
-  {
-    id: 'preset-mslc-curve',
-    name: 'Lissajous Curve (Audio)',
-    filename: 'lissajous.mslc',
-    variant: 'mslc',
-    domain: 'curve',
-    isPreset: true,
-    updatedAt: 0,
-    code: `@init
-;; Oscilloscope Lissajous figure paired with its exact dual-tone harmonic audio
-#Lissajous "Lissajous Harmonic"
-cs=RGB fps=60 res=256x256 dur=6.0 sr=44100
-@kx=3.0[1.0..12.0:1.0]
-@ky=4.0[1.0..12.0:1.0]
-@phase=1.57[0.0..6.28:0.02]
-
-@process
-px=sin(kx*s+phase+t*0.45)*0.86
-py=sin(ky*s)*0.86
-=> vec2(px,py)
-;; Synchronized pure harmonic pair (base 110 Hz) matching the Lissajous X:Y ratio
-base_f=110.0
-tone_x=sin(TAU*base_f*kx*t+phase+t*0.45)
-tone_y=sin(TAU*base_f*ky*t)
-fade=smoothstep(0.0,0.05,t)*(1.0-smoothstep(dur-0.15,dur,t))
-=> (tone_x*0.48+tone_y*0.48)*fade*0.62
-
-@render
-out=curve fmt=png clamp=off`,
-  },
-  {
-    id: 'preset-msls-sine-wave',
-    name: 'Sine Wave Plot',
-    filename: 'sine-wave.msls',
-    variant: 'msls',
-    domain: 'curve',
-    isPreset: true,
-    updatedAt: 0,
-    code: `// Reference sinusoidal wave curve over one full period
-program SineWave "Unit Sine Wave"
-
-init {
-  identity {
-    colorspace: RGB;
-    fps: 60;
-    resolution: 512x384;
-    duration: 4.0;
-  }
-
-  define {
-    param cycles = 1.0 in [0.5, 6.0] step 0.5;
-    param amp = 0.8 in [0.1, 1.0] step 0.05;
-  }
-}
-
-process {
-  execute {
-    let px = u * 2.0 - 1.0;
-    let py = sin(u * TAU * cycles + t * 0.8) * amp;
-    output vec2(px, py);
-  }
-}
-
-render {
-  mode: curve;
-  format: png;
-  clamp: false;
-}`,
-  },
-  {
-    id: 'preset-mslc-spiral',
-    name: 'Archimedean Spiral',
-    filename: 'archimedean-spiral.mslc',
-    variant: 'mslc',
-    domain: 'curve',
-    isPreset: true,
-    updatedAt: 0,
-    code: `@init
-#ArchimedeanSpiral "Archimedean Spiral"
-cs=RGB fps=60 res=384x384 dur=4.0
-@turns=3.0[1.0..8.0:0.5]
-
-@process
-rad=u*0.88
-ang=u*TAU*turns+t*0.6
-=> polar(rad,ang)
-
-@render
-out=curve fmt=png clamp=off`,
-  },
-  {
-    id: 'preset-msls-rose',
-    name: 'Five-Petal Rose',
-    filename: 'rose-curve-k5.msls',
-    variant: 'msls',
-    domain: 'curve',
-    isPreset: true,
-    updatedAt: 0,
-    code: `// Polar rhodonea rose curve r = cos(k * theta)
-program RoseCurve "Five-Petal Rose Curve"
-
-init {
-  identity {
-    colorspace: RGB;
-    fps: 60;
-    resolution: 384x384;
-    duration: 6.0;
-  }
-
-  define {
-    param petals = 5.0 in [2.0, 12.0] step 1.0;
-  }
-}
-
-process {
-  execute {
-    let ang = s;
-    let rad = cos(petals * ang) * 0.88;
-    output polar(rad, ang + t * 0.3);
-  }
-}
-
-render {
-  mode: curve;
-  format: png;
-  clamp: false;
-}`,
-  },
-  {
-    id: 'preset-mslc-damped',
-    name: 'Damped Harmonic',
-    filename: 'damped-harmonic.mslc',
-    variant: 'mslc',
-    domain: 'curve',
-    isPreset: true,
-    updatedAt: 0,
-    code: `@init
-#DampedHarmonic "Damped Harmonic Oscillator"
-cs=RGB fps=60 res=512x384 dur=4.0
-@decay=3.0[0.5..6.0:0.25]
-@freq=28.0[6.0..60.0:1.0]
-
-@process
-px=u*2.0-1.0
-py=exp(-decay*u)*cos(freq*u-t*2.0)*0.88
-=> vec2(px,py)
-
-@render
-out=curve fmt=png clamp=off`,
-  },
-  {
-    id: 'preset-msls-epitrochoid',
-    name: 'Epitrochoid Curve',
-    filename: 'epitrochoid.msls',
-    variant: 'msls',
-    domain: 'curve',
-    isPreset: true,
-    updatedAt: 0,
-    code: `// Normalized parametric rolling-circle epitrochoid curve
-program Epitrochoid "Epitrochoid Curve"
-
-init {
-  identity {
-    colorspace: RGB;
-    fps: 60;
-    resolution: 384x384;
-    duration: 6.0;
-  }
-
-  define {
-    param big_r = 5.0 in [2.0, 9.0] step 1.0;
-    param small_r = 3.0 in [1.0, 6.0] step 1.0;
-    param d = 4.0 in [0.5, 7.0] step 0.25;
-  }
-}
-
-process {
-  execute {
-    let ang = u * TAU * 3.0;
-    let sum_r = big_r + small_r;
-    let inv_norm = 0.9 / (sum_r + d);
-    let inner = (sum_r / small_r) * ang + t * 0.4;
-    let px = (sum_r * cos(ang) - d * cos(inner)) * inv_norm;
-    let py = (sum_r * sin(ang) - d * sin(inner)) * inv_norm;
-    output vec2(px, py);
-  }
-}
-
-render {
-  mode: curve;
-  format: png;
-  clamp: false;
-}`,
-  },
-  {
-    id: 'preset-mslc-sinc',
-    name: 'Sinc Impulse Curve',
-    filename: 'sinc-cardinal.mslc',
-    variant: 'mslc',
-    domain: 'curve',
-    isPreset: true,
-    updatedAt: 0,
-    code: `@init
-#SincCardinal "Normalized Sinc Function"
-cs=RGB fps=60 res=512x384
-@span=6.0[2.0..12.0:0.5]
-
-@process
-xx=(u*2.0-1.0)*span
-denom=PI*xx
-yy=abs(xx)<0.001?1.0:sin(denom)/denom
-=> vec2(u*2.0-1.0,yy*0.86-0.05)
-
-@render
-out=curve fmt=png clamp=off`,
-  },
-  {
-    id: 'preset-msls-gaussian',
-    name: 'Gaussian Bell Curve',
-    filename: 'gaussian-bell.msls',
-    variant: 'msls',
-    domain: 'curve',
-    isPreset: true,
-    updatedAt: 0,
-    code: `// Standard normal probability density curve
-program GaussianBell "Gaussian Bell Curve"
-
-init {
-  identity {
-    colorspace: RGB;
-    fps: 60;
-    resolution: 512x384;
-  }
-
-  define {
-    param sigma = 1.0 in [0.3, 2.5] step 0.05;
-  }
-}
-
-process {
-  execute {
-    let xx = (u * 2.0 - 1.0) * 4.0;
-    let g = exp(-0.5 * pow(xx / sigma, 2.0));
-    output vec2(u * 2.0 - 1.0, g * 1.45 - 0.65);
-  }
-}
-
-render {
-  mode: curve;
-  format: png;
-  clamp: false;
-}`,
-  },
-  // =========================================================================
-  // AUDIOVISUAL (.msls and .mslc) — Synchronized Visual Field + Audio Signal
-  // =========================================================================
-  {
-    id: 'preset-msls-av-pulse-reactor',
-    name: 'Pulse Reactor (A/V)',
-    filename: 'pulse-reactor.msls',
-    variant: 'msls',
-    domain: 'av',
-    isPreset: true,
-    updatedAt: 0,
-    code: `// Synchronized RGB shockwave field + sub-bass pulse synth
-program PulseReactor "Pulse Reactor Audiovisual"
-
-init {
-  identity {
-    colorspace: RGB;
-    fps: 60;
-    resolution: 256x256;
-    duration: 2.0;
-    sample_rate: 44100;
-  }
-
-  define {
-    param pulse_hz = 2.0 in [1.0, 4.0] step 0.5;
-    param base_hz = 110.0 in [55.0, 220.0] step 5.0;
-  }
-}
-
-process {
-  execute {
-    let beat = fract(t * pulse_hz);
-    let flash = exp(-beat * 6.0);
-    let ring = exp(-abs(r - beat * 1.15) * 18.0) * (1.0 - beat);
-    let wave = 0.5 + 0.5 * sin(r * 14.0 - t * TAU * pulse_hz);
-
-    // Visual channels driven by the same beat envelope
-    R(x, y, t) = clamp(0.06 + ring * 0.95 + flash * 0.25 * wave, 0.0, 1.0);
-    G(x, y, t) = clamp(0.10 + ring * 0.55 + flash * 0.35 * (1.0 - r * 0.5), 0.0, 1.0);
-    B(x, y, t) = clamp(0.18 + wave * 0.28 + ring * 0.85, 0.0, 1.0);
-
-    // Audio output locked to the same beat phase & decay
-    let pitch = base_hz * (1.0 + 1.8 * exp(-beat * 18.0));
-    let sub = sin(TAU * pitch * beat / pulse_hz);
-    let overtone = 0.35 * sin(TAU * base_hz * 2.0 * t) * flash;
-    output tanh((sub * flash * 0.9 + overtone) * 1.3) * 0.72;
-  }
-}
-
-render {
-  mode: av;
-  format: png;
-  clamp: true;
-}`,
-  },
-  {
-    id: 'preset-mslc-av-harmonic-bell',
-    name: 'Harmonic Bell (A/V)',
-    filename: 'hsv-harmonic-bell.mslc',
-    variant: 'mslc',
-    domain: 'av',
-    isPreset: true,
-    updatedAt: 0,
-    code: `@init
-#HarmonicBell "HSV Interference & FM Bell"
-cs=HSV fps=60 res=256x256 dur=2.5 sr=44100
-@carrier=261.63[130.0..523.25:1.0]
-@ratio=2.76[1.0..5.0:0.02]
-
-@process
-amp=exp(-t*1.65)
-swirl=sin(r*11.0-theta*3.0-t*4.0)*0.5+0.5
-H=fract(0.56+swirl*0.18+t*0.04)
-S=clamp(0.45+0.5*(1.0-amp),0.0,1.0)
-V=clamp((0.22+0.78*swirl)*(0.35+0.65*amp)*(1.0-smoothstep(0.95,1.45,r)),0.0,1.0)
-mod=sin(TAU*carrier*ratio*t)*3.2*exp(-t*3.8)
-=> tanh(sin(TAU*carrier*t+mod)*1.2)*amp*0.65
-
-@render
-out=av fmt=png clamp=on`,
-  },
-  {
-    id: 'preset-msls-av-beat-grid',
-    name: 'Beat Grid Synth (A/V)',
-    filename: 'beat-grid-synth.msls',
-    variant: 'msls',
-    domain: 'av',
-    isPreset: true,
-    updatedAt: 0,
-    code: `// 120 BPM accented geometric grid synced to kick & click pulse
-program BeatGridSynth "Beat Grid Audiovisual"
-
-init {
-  identity {
-    colorspace: RGB;
-    fps: 60;
-    resolution: 320x240;
-    duration: 2.0;
-    sample_rate: 44100;
-  }
-
-  define {
-    param bpm = 120.0 in [80.0, 160.0] step 4.0;
-    param density = 4.0 in [2.0, 8.0] step 1.0;
-  }
-}
-
-process {
-  execute {
-    let bps = bpm / 60.0;
-    let tb = t * bps;
-    let step_idx = floor(tb);
-    let phase = fract(tb);
-    let accent = mod(step_idx, 4.0) == 0.0 ? 1.0 : 0.65;
-    let env_hit = exp(-phase * 10.0) * accent;
-
-    let half_d = density * 0.5;
-    let gx = abs(fract(x * half_d + 0.5) - 0.5);
-    let gy = abs(fract(y * half_d + 0.5) - 0.5);
-    let cell = 1.0 - smoothstep(0.06, 0.14 + env_hit * 0.16, min(gx, gy));
-    let bar = 1.0 - smoothstep(0.08, 0.16, abs(u - fract(tb * 0.25)));
-
-    R(x, y, t) = clamp(0.04 + cell * (0.25 + 0.75 * env_hit) + bar * 0.2, 0.0, 1.0);
-    G(x, y, t) = clamp(0.08 + cell * (0.55 * env_hit) + bar * 0.48, 0.0, 1.0);
-    B(x, y, t) = clamp(0.14 + cell * 0.65 + bar * 0.85, 0.0, 1.0);
-
-    let kick = sin(TAU * (52.0 + 95.0 * exp(-phase * 26.0)) * phase / bps) * exp(-phase * 9.0);
-    let tick = (hash(floor(t * 2400.0)) * 2.0 - 1.0) * exp(-phase * 38.0) * 0.28;
-    output clamp((kick * 0.85 + tick) * accent, -1.0, 1.0);
-  }
-}
-
-render {
-  mode: av;
-  format: png;
-  clamp: true;
-}`,
-  },
-  {
-    id: 'preset-mslc-av-chirp-zone',
-    name: 'Chirp Zone Plate (A/V)',
-    filename: 'chirp-zone-plate.mslc',
-    variant: 'mslc',
-    domain: 'av',
-    isPreset: true,
-    updatedAt: 0,
-    code: `@init
-#ChirpZonePlate "Expanding Zone Plate & Log Sweep"
-cs=YUV fps=60 res=256x256 dur=2.4 sr=44100
-@f0=180.0[80.0..440.0:10.0]
-@octaves=2.0[0.5..3.5:0.25]
-
-@process
-u_t=t/dur
-k=2.0+6.0*u_t
-zone=0.5+0.5*cos(r*r*TAU*k-t*8.0)
-Y=clamp(0.12+zone*0.84,0.0,1.0)
-U=sin(x*2.4+t*2.0)*0.24
-V=cos(y*2.4-t*2.0)*0.24
-phase=TAU*f0*dur/(octaves*log(2.0))*(pow(2.0,octaves*u_t)-1.0)
-e=env(t,0.04,0.1,0.85,0.12,dur)
-=> sin(phase)*e*0.62
-
-@render
-out=av fmt=png clamp=on`,
-  },
-  {
-    id: 'preset-msls-mandelbrot-static',
+    id: 'preset-mslc-mandelbrot-static',
     name: 'Mandelbrot (Static Loop)',
-    filename: 'mandelbrot-static.msls',
-    variant: 'msls',
-    domain: 'visual',
-    isPreset: true,
-    updatedAt: 0,
-    code: `// Static visual (no t parameter) demonstrating for loops and if/else
-program MandelbrotStatic "Mandelbrot Set (Static)"
-
-init {
-  identity {
-    colorspace: HSV;
-    resolution: 512x384;
-  }
-
-  define {
-    param max_iter = 64 in [12, 120] step 4;
-    param zoom = 0.85 in [0.5, 4.0] step 0.05;
-    param cx = -0.55 in [-1.5, 0.5] step 0.02;
-    param cy = 0.0 in [-0.8, 0.8] step 0.02;
-  }
-}
-
-process {
-  execute {
-    let inv_zoom = 1.0 / zoom;
-    let inv_max_iter = 1.0 / max_iter;
-    let cr = x * inv_zoom + cx;
-    let ci = y * inv_zoom + cy;
-    let zr = 0.0;
-    let zi = 0.0;
-    let zr2 = 0.0;
-    let zi2 = 0.0;
-    let escaped = 0.0;
-    let iters = 0.0;
-
-    for k = 0 to max_iter {
-      if escaped == 0.0 {
-        let nr = zr2 - zi2 + cr;
-        let ni = 2.0 * zr * zi + ci;
-        zr = nr;
-        zi = ni;
-        zr2 = zr * zr;
-        zi2 = zi * zi;
-        if zr2 + zi2 > 4.0 {
-          escaped = 1.0;
-          iters = k;
-        }
-      }
-    }
-
-    if escaped == 1.0 then {
-      let s = iters * inv_max_iter;
-      H(x, y) = fract(0.58 + s * 2.2);
-      S(x, y) = 0.78;
-      V(x, y) = clamp(0.25 + sqrt(s) * 0.85, 0.0, 1.0);
-    } else {
-      H(x, y) = 0.0;
-      S(x, y) = 0.0;
-      V(x, y) = 0.04;
-    }
-  }
-}
-
-render {
-  mode: visual;
-  format: png;
-  clamp: true;
-}`,
-  },
-  {
-    id: 'preset-mslc-bands-if',
-    name: 'Branch & Repeat Bands',
-    filename: 'harmonic-bands-if.mslc',
+    filename: 'mandelbrot-static.mslc',
     variant: 'mslc',
     domain: 'visual',
     isPreset: true,
     updatedAt: 0,
-    code: `@init
-#BranchRepeat "Static If/Else & Repeat"
-cs=RGB res=256x256
-@octaves=5[1..10:1]
+    code: `;; Static Mandelbrot escape-time loop with smooth HSV coloring
+@init
+#MandelbrotStatic "Mandelbrot Set (Static)"
+cs=HSV fps=60 res=512x384
+@max_iter=64[12..120:4]
+@zoom=0.85[0.5..4:0.05]
+@cx=-0.55[-1.5..0.5:0.02]
+@cy=0[-0.8..0.8:0.02]
 
 @process
-acc=0.0
-freq=2.0
-amp=0.55
-repeat(octaves){acc=acc+amp*sin(x*freq+cos(y*freq)*1.2);freq=freq*1.85;amp=amp*0.52}
-if acc>0.25 then {R=0.95;G=0.52;B=0.22} else if acc>-0.25 then {R=0.18;G=0.62;B=0.92} else {R=0.08;G=0.12;B=0.26}
+inv_zoom=1/zoom
+inv_max_iter=1/max_iter
+cr=x*inv_zoom+cx
+ci=y*inv_zoom+cy
+zr=0
+zi=0
+zr2=0
+zi2=0
+escaped=0
+iters=0
+for k=0 to max_iter{if escaped==0{nr=zr2-zi2+cr;ni=2*zr*zi+ci;zr=nr;zi=ni;zr2=zr*zr;zi2=zi*zi;if zr2+zi2>4{escaped=1;iters=k}}}
+if escaped==1{s=iters*inv_max_iter;H(x,y)=fract(0.58+s*2.2);S(x,y)=0.78;V(x,y)=clamp(0.25+sqrt(s)*0.85,0,1)} else{H(x,y)=0;S(x,y)=0;V(x,y)=0.04}
 
 @render
 out=visual fmt=png clamp=on`,
-  },
-  {
-    id: 'preset-msls-audio-organ-loop',
-    name: 'Additive Organ (Loop/If)',
-    filename: 'additive-organ.msls',
-    variant: 'msls',
-    domain: 'audio',
-    isPreset: true,
-    updatedAt: 0,
-    code: `// Audio synthesis using a for loop for harmonics and if/else for chord changes
-program AdditiveOrgan "Additive Harmonic Organ"
-
-init {
-  identity {
-    colorspace: GRAY;
-    duration: 2.4;
-    sample_rate: 44100;
-  }
-
-  define {
-    param base_hz = 220.0 in [110.0, 440.0] step 5.0;
-    param harmonics = 6 in [1, 16] step 1;
-  }
-}
-
-process {
-  execute {
-    let root = base_hz;
-    if t >= dur * 0.66 then {
-      root = base_hz * 1.4983;
-    } else if t >= dur * 0.33 then {
-      root = base_hz * 1.2599;
-    }
-
-    let seg_dur = dur / 3.0;
-    let omega_t = TAU * root * t;
-    let acc = 0.0;
-    let norm = 0.0;
-    for h = 1 to harmonics {
-      let amp = 1.0 / h;
-      acc = acc + sin(omega_t * h) * amp;
-      norm = norm + amp;
-    }
-
-    let step_t = mod(t, seg_dur);
-    let e = env(step_t, 0.015, 0.12, 0.68, 0.18, seg_dur);
-    output (acc / norm) * e * 0.72;
-  }
-}
-
-render {
-  mode: audio;
-  format: wav;
-  clamp: true;
-}`,
-  },
-  {
-    id: 'preset-mslc-curve-fourier',
-    name: 'Fourier Square (Audio)',
-    filename: 'fourier-wave.mslc',
-    variant: 'mslc',
-    domain: 'curve',
-    isPreset: true,
-    updatedAt: 0,
-    code: `@init
-;; Additive Fourier square-wave plot paired with its exact odd-harmonic synth tone
-#FourierWave "Fourier Series Square Wave"
-cs=RGB fps=60 res=512x384 dur=4.0 sr=44100
-@terms=6[1..20:1]
-
-@process
-ang=u*TAU+t*0.5
-four_pi=4.0/PI
-acc=0.0
-repeat(terms){
-  n=2.0*__loop+1.0
-  acc=acc+(four_pi/n)*sin(n*ang)
-}
-px=u*2.0-1.0
-py=clamp(acc*0.65,-0.92,0.92)
-if u<0.5 then => vec2(px,py) else => vec2(px,-py)
-;; Exact odd-harmonic additive audio matching the drawn Fourier term count
-a_ang=TAU*164.81*t
-a_sum=0.0
-repeat(terms){
-  nh=2.0*__loop+1.0
-  a_sum=a_sum+(four_pi/nh)*sin(nh*a_ang)
-}
-fade=smoothstep(0.0,0.04,t)*(1.0-smoothstep(dur-0.12,dur,t))
-=> clamp(a_sum*0.42,-1.0,1.0)*fade
-
-@render
-out=curve fmt=png clamp=off`,
-  },
-  {
-    id: 'preset-msls-av-sequencer',
-    name: 'Step Sequencer (A/V Loop)',
-    filename: 'sequencer-av.msls',
-    variant: 'msls',
-    domain: 'av',
-    isPreset: true,
-    updatedAt: 0,
-    code: `// 4-step audiovisual sequencer using if/else if/else and for loops
-program SequencerAV "Step Sequencer Audiovisual"
-
-init {
-  identity {
-    colorspace: RGB;
-    fps: 60;
-    resolution: 320x240;
-    duration: 2.0;
-    sample_rate: 44100;
-  }
-
-  define {
-    param tempo = 120.0 in [80.0, 180.0] step 4.0;
-    param rings = 4 in [2, 8] step 1;
-  }
-}
-
-process {
-  execute {
-    let bps = tempo / 60.0;
-    let tb = t * bps;
-    let step_idx = mod(floor(tb), 4.0);
-    let phase = fract(tb);
-    let decay = exp(-phase * 7.0);
-
-    let pitch = 220.0;
-    let cr = 0.2;
-    let cg = 0.6;
-    let cb = 0.95;
-
-    if step_idx == 0.0 then {
-      pitch = 220.0;
-      cr = 0.95;
-      cg = 0.35;
-      cb = 0.42;
-    } else if step_idx == 1.0 then {
-      pitch = 261.63;
-      cr = 0.96;
-      cg = 0.72;
-      cb = 0.22;
-    } else if step_idx == 2.0 then {
-      pitch = 329.63;
-      cr = 0.25;
-      cg = 0.88;
-      cb = 0.56;
-    } else {
-      pitch = 392.0;
-      cr = 0.36;
-      cg = 0.64;
-      cb = 0.98;
-    }
-
-    let glow = 0.0;
-    let ring_scale = (0.45 + phase * 0.65) / rings;
-    for k = 1 to rings {
-      let radius = k * ring_scale;
-      glow = glow + exp(-abs(r - radius) * 24.0) / k;
-    }
-    let mix_g = glow * 0.75 + decay * 0.25;
-
-    output rgb(
-      clamp(0.05 + cr * mix_g, 0.0, 1.0),
-      clamp(0.07 + cg * mix_g, 0.0, 1.0),
-      clamp(0.11 + cb * mix_g, 0.0, 1.0)
-    );
-
-    let omega_t = TAU * pitch * t;
-    let tone = 0.0;
-    for h = 1 to 4 {
-      tone = tone + sin(omega_t * h) / h;
-    }
-    output clamp(tone * 0.36 * decay, -1.0, 1.0);
-  }
-}
-
-render {
-  mode: av;
-  format: png;
-  clamp: true;
-}`,
   },
   {
     id: 'preset-mslc-art-rose-window',
@@ -1618,80 +588,291 @@ B=clamp(B*vig+gold_wire*0.05,0.0,1.0)
 out=visual fmt=png clamp=on`,
   },
   {
-    id: 'preset-msls-art-cathedral-fm',
+    id: 'preset-mslc-feedback-ink',
+    name: 'Feedback Ink Echo',
+    filename: 'feedback-ink.mslc',
+    variant: 'mslc',
+    domain: 'visual',
+    isPreset: true,
+    updatedAt: 0,
+    code: `;; Temporal prev_frame feedback ink trails with swirling advection
+@init
+#FeedbackInk "Feedback Ink Echo"
+cs=RGB fps=60 res=512x512 dur=8
+@decay=0.94[0.75..0.99:0.005]
+@swirl=0.035[0..0.12:0.002]
+@speed=1.6[0.3..4:0.05]
+
+@process
+c=cos(swirl)
+s=sin(swirl)
+px=(x*c-y*s)*0.985
+py=(x*s+y*c)*0.985
+prevCol=prev_frame(px,py)
+a1=t*speed
+a2=-t*speed*1.37+2
+b1x=cos(a1)*0.48+cos(a1*2)*0.14
+b1y=sin(a1)*0.42+sin(a1*3)*0.16
+b2x=cos(a2)*0.56
+b2y=sin(a2*2)*0.36
+d1=exp(-hypot(x-b1x,y-b1y)*26)
+d2=exp(-hypot(x-b2x,y-b2y)*24)
+R=clamp(prevCol.r*decay+d1*0.95+d2*0.18,0,1)
+G=clamp(prevCol.g*(decay-0.015)+d1*0.42+d2*0.78,0,1)
+B=clamp(prevCol.b*(decay+0.005)+d1*0.85+d2*1,0,1)
+
+@render
+out=visual fmt=png clamp=on`,
+  },
+  {
+    id: 'preset-mslc-pointer-ripple',
+    name: 'Interactive Pointer Vortex',
+    filename: 'pointer-ripple.mslc',
+    variant: 'mslc',
+    domain: 'visual',
+    isPreset: true,
+    updatedAt: 0,
+    code: `;; Interactive pointer vortex (mx/my/md) with persistent ripple feedback
+@init
+#PointerRipple "Interactive Pointer Vortex"
+cs=RGB fps=60 res=512x512 dur=10
+@trail=0.92[0.65..0.985:0.005]
+@reach=14[5..32:0.5]
+
+@process
+dx=x-mx
+dy=y-my
+dist=hypot(dx,dy)
+pull=exp(-dist*3.8)*(0.015+md*0.045)
+sx=x-dx*pull+dy*pull*0.9
+sy=y-dy*pull-dx*pull*0.9
+prevCol=prev_frame(sx,sy)
+ripple=sin(dist*reach*2-t*6.5)*0.5+0.5
+brush=exp(-dist*reach)*(0.45+md*0.95)
+ring=exp(-abs(dist-0.14-md*0.08)*28)*(0.35+ripple*0.65)
+R=clamp(prevCol.r*trail+brush*0.28+ring*(0.55+md*0.45),0,1)
+G=clamp(prevCol.g*trail+brush*0.78+ring*0.42,0,1)
+B=clamp(prevCol.b*(trail+0.01)+brush*1+ring*0.92,0,1)
+
+@render
+out=visual fmt=png clamp=on`,
+  },
+  {
+    id: 'preset-mslc-image-prism',
+    name: 'Image Kaleidoscope Prism',
+    filename: 'image-prism.mslc',
+    variant: 'mslc',
+    domain: 'visual',
+    isPreset: true,
+    updatedAt: 0,
+    code: `;; Kaleidoscopic prism sampling uploaded images via sample_img/has_img
+@init
+#ImagePrism "Image Kaleidoscope Prism"
+cs=RGB fps=60 res=512x512 dur=6
+@facets=6[2..16:1]
+@split=0.018[0..0.08:0.002]
+@twist=0.8[0..3:0.05]
+
+@process
+seg=TAU/facets
+ang=abs(mod(theta+t*0.25+r*twist,seg)-seg*0.5)
+ku=clamp(0.5+0.5*r*cos(ang),0,1)
+kv=clamp(0.5+0.5*r*sin(ang),0,1)
+sr=sample_img(clamp(ku+split,0,1),kv)
+sg=sample_img(ku,kv)
+sb=sample_img(clamp(ku-split,0,1),kv)
+wave=sin(ku*18-t*2)*0.5+0.5
+fb_r=0.5+0.5*cos(r*7-t*1.4+0+wave*0.6)
+fb_g=0.5+0.5*cos(r*7-t*1.4+2.1+ang*2)
+fb_b=0.5+0.5*cos(r*7-t*1.4+4.2+wave*0.8)
+R=has_img>0.5?sr.r:fb_r
+G=has_img>0.5?sg.g:fb_g
+B=has_img>0.5?sb.b:fb_b
+
+@render
+out=visual fmt=png clamp=on`,
+  },
+  {
+    id: 'preset-mslc-sdf-sculpture',
+    name: '3D SDF Raymarched Sculpture',
+    filename: 'sdf-sculpture.mslc',
+    variant: 'mslc',
+    domain: 'visual',
+    isPreset: true,
+    updatedAt: 0,
+    code: `;; 3D SDF raymarched sculpture with twist, smooth union, and studio shading
+@init
+#SdfSculpture "3D SDF Raymarched Sculpture"
+cs=RGB fps=60 res=512x512 dur=8
+@spin=0.65[0.1..2:0.05]
+@blend=0.28[0.05..0.55:0.01]
+@ringSize=0.62[0.35..0.85:0.01]
+
+@process
+map_sdf(px,py,pz)=smin(sd_torus(rot2x(px,pz,t*spin),rot2x(py,rot2y(px,pz,t*spin),t*spin*0.6),rot2y(py,rot2y(px,pz,t*spin),t*spin*0.6),ringSize,0.18),smin(sd_round_box(rot2x(px,pz,-t*spin*0.8),py,rot2y(px,pz,-t*spin*0.8),0.26,0.26,0.26,0.07),sd_sphere(px-sin(t*1.4)*0.55,py-cos(t*1.1)*0.36,pz-cos(t*1.4)*0.45,0.23),blend),blend)
+rlen=sqrt(x*x+y*y+2.56)
+dx=x/rlen
+dy=y/rlen
+dz=-1.6/rlen
+oz=2.45
+t0=0
+t1=t0+max(0,map_sdf(dx*t0,dy*t0,oz+dz*t0))
+t2=t1+max(0,map_sdf(dx*t1,dy*t1,oz+dz*t1))
+t3=t2+max(0,map_sdf(dx*t2,dy*t2,oz+dz*t2))
+t4=t3+max(0,map_sdf(dx*t3,dy*t3,oz+dz*t3))
+t5=t4+max(0,map_sdf(dx*t4,dy*t4,oz+dz*t4))
+t6=t5+max(0,map_sdf(dx*t5,dy*t5,oz+dz*t5))
+t7=t6+max(0,map_sdf(dx*t6,dy*t6,oz+dz*t6))
+t8=t7+max(0,map_sdf(dx*t7,dy*t7,oz+dz*t7))
+t9=t8+max(0,map_sdf(dx*t8,dy*t8,oz+dz*t8))
+t10=t9+max(0,map_sdf(dx*t9,dy*t9,oz+dz*t9))
+t11=t10+max(0,map_sdf(dx*t10,dy*t10,oz+dz*t10))
+t12=t11+max(0,map_sdf(dx*t11,dy*t11,oz+dz*t11))
+t13=t12+max(0,map_sdf(dx*t12,dy*t12,oz+dz*t12))
+th=min(t13,6)
+hx=dx*th
+hy=dy*th
+hz=oz+dz*th
+hd=map_sdf(hx,hy,hz)
+hit=hd<0.04?1:0
+e=0.008
+gnx=map_sdf(hx+e,hy,hz)-map_sdf(hx-e,hy,hz)
+gny=map_sdf(hx,hy+e,hz)-map_sdf(hx,hy-e,hz)
+gnz=map_sdf(hx,hy,hz+e)-map_sdf(hx,hy,hz-e)
+gn=max(sqrt(gnx*gnx+gny*gny+gnz*gnz),0.0001)
+nx=gnx/gn
+ny=gny/gn
+nz=gnz/gn
+diff1=max(0,nx*0.58+ny*0.62+nz*0.53)
+diff2=max(0,-nx*0.65-ny*0.28+nz*0.7)
+fres=pow(clamp(1-max(0,-(nx*dx+ny*dy+nz*dz)),0,1),2.8)
+hx1=0.58-dx
+hy1=0.62-dy
+hz1=0.53-dz
+hl1=max(sqrt(hx1*hx1+hy1*hy1+hz1*hz1),0.0001)
+spec=pow(max(0,(nx*hx1+ny*hy1+nz*hz1)/hl1),24)
+glow=exp(-hd*3.8)*0.28
+bg_r=0.03+0.05*(1-r)+glow*0.35
+bg_g=0.05+0.08*(1-r)+glow*0.65
+bg_b=0.11+0.12*(1-r)+glow*1.1
+mat_r=0.08+diff1*0.94+diff2*0.16+fres*0.25+spec*1
+mat_g=0.12+diff1*0.58+diff2*0.56+fres*0.68+spec*0.98
+mat_b=0.22+diff1*0.34+diff2*0.98+fres*1+spec*1
+R=hit>0.5?mat_r:bg_r
+G=hit>0.5?mat_g:bg_g
+B=hit>0.5?mat_b:bg_b
+
+@render
+out=visual fmt=png clamp=on`,
+  },
+  {
+    id: 'preset-mslc-multipass-bloom',
+    name: 'Multi-Pass Bloom Trails',
+    filename: 'multipass-bloom.mslc',
+    variant: 'mslc',
+    domain: 'visual',
+    isPreset: true,
+    updatedAt: 0,
+    code: `;; Multi-pass buffer pipeline: swirling trail buffer, blur halo, and bloom composite
+@init
+#MultiPassBloom "Multi-Pass Bloom Trails"
+cs=RGB fps=60 res=512x512 dur=8
+@decay=0.93[0.78..0.98:0.01]
+@speed=1.15[0.3..2.5:0.05]
+@bloom=0.85[0..2:0.05]
+
+@process
+buffer trail{
+swirlX=x*0.992-y*0.012
+swirlY=x*0.012+y*0.992
+prev=sample_buf(trail,swirlX,swirlY)
+a1=t*speed
+ox1=cos(a1*2)*0.56
+oy1=sin(a1*3)*0.52
+d1=hypot(x-ox1,y-oy1)
+c1=exp(-d1*d1*92)
+a2=a1+2.094
+ox2=cos(a2*3)*0.48
+oy2=sin(a2*2)*0.58
+d2=hypot(x-ox2,y-oy2)
+c2=exp(-d2*d2*88)
+a3=a1+4.188
+ox3=cos(a3)*0.34
+oy3=sin(a3*2)*0.34
+d3=hypot(x-ox3,y-oy3)
+c3=exp(-d3*d3*105)
+R=clamp(prev.r*decay+c1*0.22+c2*0.95+c3*0.95,0,1)
+G=clamp(prev.g*decay+c1*0.85+c2*0.28+c3*0.85,0,1)
+B=clamp(prev.b*decay+c1*1+c2*0.92+c3*0.25,0,1)
+}
+buffer blur{
+o=0.022
+p0=sample_buf(trail,x,y)
+px1=sample_buf(trail,x+o,y)
+px2=sample_buf(trail,x-o,y)
+py1=sample_buf(trail,x,y+o)
+py2=sample_buf(trail,x,y-o)
+pd1=sample_buf(trail,x+o*1.7,y+o*1.7)
+pd2=sample_buf(trail,x-o*1.7,y-o*1.7)
+pd3=sample_buf(trail,x+o*1.7,y-o*1.7)
+pd4=sample_buf(trail,x-o*1.7,y+o*1.7)
+R=(p0.r*2+px1.r+px2.r+py1.r+py2.r+pd1.r+pd2.r+pd3.r+pd4.r)*0.1
+G=(p0.g*2+px1.g+px2.g+py1.g+py2.g+pd1.g+pd2.g+pd3.g+pd4.g)*0.1
+B=(p0.b*2+px1.b+px2.b+py1.b+py2.b+pd1.b+pd2.b+pd3.b+pd4.b)*0.1
+}
+sharp=sample_buf(trail,x,y)
+halo=sample_buf(blur,x,y)
+R=0.02+sharp.r*0.95+halo.r*bloom
+G=0.03+sharp.g*0.95+halo.g*bloom
+B=0.06+sharp.b*0.95+halo.b*bloom
+
+@render
+out=visual fmt=png clamp=on`,
+  },
+  // =========================================================================
+  // AUDIO SIGNALS (3 — all .mslc)
+  // =========================================================================
+  {
+    id: 'preset-mslc-art-cathedral-fm',
     name: 'Cathedral FM Bell Choir',
-    filename: 'cathedral-fm-choir.msls',
-    variant: 'msls',
+    filename: 'cathedral-fm-choir.mslc',
+    variant: 'mslc',
     domain: 'audio',
     isPreset: true,
     updatedAt: 0,
-    code: `// Polyphonic D-Dorian FM bell choir with detuned shimmer pad and 3-tap cathedral echo
-program CathedralFmChoir "Cathedral FM Bell Choir"
+    code: `;; Polyphonic FM cathedral bell choir with harmonic overtones and stereo echo
+@init
+#CathedralFmChoir "Cathedral FM Bell Choir"
+cs=GRAY fps=60 res=256x256 dur=4.8 sr=44100
+@tempo=100[70..150:2]
+@brightness=2.6[0.6..5:0.1]
+@shimmer=0.48[0..0.9:0.02]
 
-init {
-  identity {
-    colorspace: GRAY;
-    duration: 4.8;
-    sample_rate: 44100;
-  }
+@process
+bell_voice(tau,freq,idx_amt)=(sin(TAU*freq*tau+idx_amt*exp(-tau*4.5)*sin(TAU*freq*2.756*tau))*0.65+sin(TAU*freq*3*tau)*0.22*exp(-tau*7.2)+sin(TAU*freq*0.5*tau)*0.35*exp(-tau*2.2))*(1-exp(-tau*180))*exp(-tau*2.3)
+melody=[293.66,349.23,392,440,523.25,440,392,329.63]
+basses=[146.83,146.83,196,196,174.61,174.61,130.81,164.81]
+bps=tempo/60
+step_dur=1/bps
+beat=t*bps
+step_idx=floor(mod(beat,8))
+local_t=mod(t,step_dur)
+f_now=melody[step_idx]
+prev_idx=floor(mod(step_idx+7,8))
+f_prev=melody[prev_idx]
+bell=bell_voice(local_t,f_now,brightness)+bell_voice(local_t+step_dur,f_prev,brightness*0.85)*0.55
+echo=0
+for tap=1 to 3{dt=tap*0.18;tap_t=max(t-dt,0);gate=t>dt?1:0;t_idx=floor(mod(tap_t*bps,8));t_loc=mod(tap_t,step_dur);tap_gain=pow(0.54,tap);echo=echo+bell_voice(t_loc,melody[t_idx]*(tap==2?1.5:1),brightness*0.7)*tap_gain*gate}
+root=basses[step_idx]
+lfo=0.5+0.5*sin(t*0.85)
+pad=(sin(TAU*root*1.003*t)+sin(TAU*root*0.997*t)+sin(TAU*root*1.4983*t)*0.65+sin(TAU*root*2.004*t)*(0.35+0.25*lfo))*0.11
+sub=sin(TAU*root*0.5*t)*0.16
+fade=smoothstep(0,0.06,t)*(1-smoothstep(dur-0.25,dur,t))
+mix_sig=(bell*0.56+echo*shimmer+pad+sub)*fade
+=> tanh(mix_sig*1.35)*0.86
 
-  define {
-    param tempo = 100.0 in [70.0, 150.0] step 2.0;
-    param brightness = 2.6 in [0.6, 5.0] step 0.1;
-    param shimmer = 0.48 in [0.0, 0.9] step 0.02;
-  }
-}
-
-process {
-  functions {
-    fn bell_voice(tau, freq, idx_amt) = (sin(TAU * freq * tau + idx_amt * exp(-tau * 4.5) * sin(TAU * freq * 2.756 * tau)) * 0.65 + sin(TAU * freq * 3.0 * tau) * 0.22 * exp(-tau * 7.2) + sin(TAU * freq * 0.5 * tau) * 0.35 * exp(-tau * 2.2)) * (1.0 - exp(-tau * 180.0)) * exp(-tau * 2.3);
-  }
-
-  execute {
-    let melody = [293.66, 349.23, 392.00, 440.00, 523.25, 440.00, 392.00, 329.63];
-    let basses = [146.83, 146.83, 196.00, 196.00, 174.61, 174.61, 130.81, 164.81];
-    let bps = tempo / 60.0;
-    let step_dur = 1.0 / bps;
-    let beat = t * bps;
-    let step_idx = floor(mod(beat, 8.0));
-    let local_t = mod(t, step_dur);
-
-    // Primary FM bell strike + soft harmonic tail from previous step
-    let f_now = melody[step_idx];
-    let prev_idx = floor(mod(step_idx + 7.0, 8.0));
-    let f_prev = melody[prev_idx];
-    let bell = bell_voice(local_t, f_now, brightness) + bell_voice(local_t + step_dur, f_prev, brightness * 0.85) * 0.55;
-
-    // 3-tap cathedral feedback delay shimmer
-    let echo = 0.0;
-    for tap = 1 to 3 {
-      let dt = tap * 0.18;
-      let tap_t = max(t - dt, 0.0);
-      let gate = t > dt ? 1.0 : 0.0;
-      let t_idx = floor(mod(tap_t * bps, 8.0));
-      let t_loc = mod(tap_t, step_dur);
-      let tap_gain = pow(0.54, tap);
-      echo = echo + bell_voice(t_loc, melody[t_idx] * (tap == 2 ? 1.5 : 1.0), brightness * 0.7) * tap_gain * gate;
-    }
-
-    // Lush detuned Dorian pad bed + sub anchor
-    let root = basses[step_idx];
-    let lfo = 0.5 + 0.5 * sin(t * 0.85);
-    let pad = (sin(TAU * root * 1.003 * t) + sin(TAU * root * 0.997 * t) + sin(TAU * root * 1.4983 * t) * 0.65 + sin(TAU * root * 2.004 * t) * (0.35 + 0.25 * lfo)) * 0.11;
-    let sub = sin(TAU * root * 0.5 * t) * 0.16;
-
-    // Smooth global phrase envelope to prevent loop clicks
-    let fade = smoothstep(0.0, 0.06, t) * (1.0 - smoothstep(dur - 0.25, dur, t));
-    let mix_sig = (bell * 0.56 + echo * shimmer + pad + sub) * fade;
-    output tanh(mix_sig * 1.35) * 0.86;
-  }
-}
-
-render {
-  mode: audio;
-  format: wav;
-  clamp: true;
-}`,
+@render
+out=audio fmt=wav clamp=on`,
   },
   {
     id: 'preset-mslc-art-acid-arp',
@@ -1754,6 +935,45 @@ fade=smoothstep(0.0,0.02,t)*(1.0-smoothstep(dur-0.08,dur,t))
 out=audio fmt=wav clamp=on`,
   },
   {
+    id: 'preset-mslc-euclid-wavefold',
+    name: 'Euclidean Wavefolder Synth',
+    filename: 'euclid-wavefold.mslc',
+    variant: 'mslc',
+    domain: 'audio',
+    isPreset: true,
+    updatedAt: 0,
+    code: `@init
+// Polyrhythmic Euclidean FM + wavefolder synthesizer using DSP primitives
+#EuclidWavefold "Euclidean Wavefolder Synth"
+cs=GRAY sr=44100 dur=4.0
+@bpm=128.0[80.0..170.0:1.0]
+@drive=2.6[1.0..6.0:0.1]
+@foldAmt=1.9[1.0..4.5:0.1]
+@crushBits=10.0[3.0..16.0:1.0]
+
+@process
+beat=t*(bpm/60.0)*2.0
+stepIdx=floor(beat)
+lt=fract(beat)/(bpm/30.0)
+gateLead=euclid(stepIdx,5.0,8.0)
+gateBass=euclid(stepIdx,3.0,8.0)
+semi=mod(stepIdx*3.0,12.0)
+leadHz=midi_hz(60.0+semi)
+bassHz=midi_hz(36.0+(mod(stepIdx,4.0)<2.0 ? 0.0 : 7.0))
+envL=env_ar(lt,0.008,0.16)*gateLead
+envB=env_ar(lt,0.01,0.22)*gateBass
+lead=fold(fm_osc(t,leadHz,leadHz*2.0,1.8*envL)*envL,foldAmt)
+bass=cheby(sin(TAU*bassHz*t),2.0)*0.65*envB
+mix=soft_clip(lead*0.58+bass*0.72,drive)
+A(t)=bitcrush(mix,crushBits)*0.82
+
+@render
+out=audio fmt=wav clamp=on`,
+  },
+  // =========================================================================
+  // AUDIOVISUAL (4 — all .mslc)
+  // =========================================================================
+  {
     id: 'preset-mslc-art-aurora-symphony',
     name: 'Aurora Harmonics (A/V)',
     filename: 'aurora-symphony.mslc',
@@ -1814,159 +1034,240 @@ fade=smoothstep(0.0,0.04,t)*(1.0-smoothstep(dur-0.12,dur,t))
 out=av fmt=png clamp=on`,
   },
   {
-    id: 'preset-msls-art-solar-orrery',
+    id: 'preset-mslc-art-solar-orrery',
     name: 'Solar Orrery (A/V)',
-    filename: 'solar-orrery.msls',
-    variant: 'msls',
+    filename: 'solar-orrery.mslc',
+    variant: 'mslc',
     domain: 'av',
     isPreset: true,
     updatedAt: 0,
-    code: `// Mechanical celestial clockwork orrery with meridian-locked pentatonic planet chimes
-program SolarOrrery "Solar Orrery Audiovisual"
+    code: `;; Clockwork orbital orrery (A/V) with planetary chime synthesis
+@init
+#SolarOrrery "Solar Orrery Audiovisual"
+cs=RGB fps=60 res=480x360 dur=4 sr=44100
+@speed=1[0.4..2:0.1]
+@harmony=1[0.5..2:0.1]
+@glow=1.15[0.5..2:0.05]
 
-init {
-  identity {
-    colorspace: RGB;
-    fps: 60;
-    resolution: 480x360;
-    duration: 4.0;
-    sample_rate: 44100;
-  }
+@process
+radii=[0.28,0.46,0.64,0.82]
+speeds=[1,2,3,5]
+pitches=[261.63,329.63,392,523.25]
+colors_hex=[3718648,16498468,3462041,16020150]
+tt=t*speed
+sun_gran=fbm(x*8+t*0.35,y*8-t*0.28,3)
+sun_core=exp(-r*r*68)*(1.2+sun_gran*0.45)
+corona=exp(-r*6.5)*(0.45+0.15*sin(theta*8+t*1.4))*glow
+cr=0.025+sun_core*1.1+corona*0.95
+cg=0.032+sun_core*0.82+corona*0.52
+cb=0.068+sun_core*0.35+corona*0.14
+cross=exp(-abs(x)*180)*smoothstep(0.95,0.16,r)*0.14
+cr=cr+cross*0.85
+cg=cg+cross*0.72
+cb=cb+cross*0.42
+audio_acc=0
+for k=0 to 3{orbit_r=radii[k];w_k=speeds[k];ang=tt*(TAU/dur)*w_k+k*0.785;px=cos(ang)*orbit_r;py=sin(ang)*orbit_r;ring=exp(-abs(r-orbit_r)*140)*0.28;d_pl=dist2(x,y,px,py);hit=pow(max(0,cos(ang)),12);p_glow=exp(-d_pl*d_pl*(900-hit*320))*(0.9+hit*0.6)*glow;trail_ang=mod(ang-theta+TAU*4,TAU);trail=exp(-abs(r-orbit_r)*65)*exp(-trail_ang*2.8)*0.35;pcol=hex(colors_hex[k]);cr=cr+ring*0.62+(p_glow+trail)*pcol.r;cg=cg+ring*0.54+(p_glow+trail)*pcol.g;cb=cb+ring*0.34+(p_glow+trail)*pcol.b;f_k=pitches[k]*harmony;env_k=pow(0.5+0.5*cos(ang),10);audio_acc=audio_acc+(sin(TAU*f_k*t)+sin(TAU*f_k*2*t)*0.28*env_k)*(0.14+env_k*0.26)}
+drone=sin(TAU*65.41*harmony*t)*(0.16+0.06*sin(t*2))+sin(TAU*130.81*harmony*t)*0.08
+vig=clamp(1-r*r*0.25,0.35,1)
+R=clamp(cr*vig,0,1)
+G=clamp(cg*vig,0,1)
+B=clamp(cb*vig,0,1)
+fade=smoothstep(0,0.04,t)*(1-smoothstep(dur-0.1,dur,t))
+=> tanh((audio_acc+drone)*0.85)*fade*0.82
 
-  define {
-    param speed = 1.0 in [0.4, 2.0] step 0.1;
-    param harmony = 1.0 in [0.5, 2.0] step 0.1;
-    param glow = 1.15 in [0.5, 2.0] step 0.05;
-  }
-}
-
-process {
-  execute {
-    let radii = [0.28, 0.46, 0.64, 0.82];
-    let speeds = [1.0, 2.0, 3.0, 5.0];
-    let pitches = [261.63, 329.63, 392.00, 523.25];
-    let colors_hex = [0x38bdf8, 0xfbbf24, 0x34d399, 0xf472b6];
-
-    let tt = t * speed;
-    let sun_gran = fbm(x * 8.0 + t * 0.35, y * 8.0 - t * 0.28, 3);
-    let sun_core = exp(-r * r * 68.0) * (1.2 + sun_gran * 0.45);
-    let corona = exp(-r * 6.5) * (0.45 + 0.15 * sin(theta * 8.0 + t * 1.4)) * glow;
-
-    let cr = 0.025 + sun_core * 1.1 + corona * 0.95;
-    let cg = 0.032 + sun_core * 0.82 + corona * 0.52;
-    let cb = 0.068 + sun_core * 0.35 + corona * 0.14;
-
-    // Brass orbital rings, meridian crosshair, planets & trailing comet arcs
-    let cross = exp(-abs(x) * 180.0) * smoothstep(0.95, 0.16, r) * 0.14;
-    cr = cr + cross * 0.85;
-    cg = cg + cross * 0.72;
-    cb = cb + cross * 0.42;
-
-    let audio_acc = 0.0;
-    for k = 0 to 3 {
-      let orbit_r = radii[k];
-      let w_k = speeds[k];
-      let ang = tt * (TAU / dur) * w_k + k * 0.785;
-      let px = cos(ang) * orbit_r;
-      let py = sin(ang) * orbit_r;
-      let ring = exp(-abs(r - orbit_r) * 140.0) * 0.28;
-      let d_pl = dist2(x, y, px, py);
-      let hit = pow(max(0.0, cos(ang)), 12.0);
-      let p_glow = exp(-d_pl * d_pl * (900.0 - hit * 320.0)) * (0.9 + hit * 0.6) * glow;
-      let trail_ang = mod(ang - theta + TAU * 4.0, TAU);
-      let trail = exp(-abs(r - orbit_r) * 65.0) * exp(-trail_ang * 2.8) * 0.35;
-
-      let pcol = hex(colors_hex[k]);
-      cr = cr + ring * 0.62 + (p_glow + trail) * pcol.r;
-      cg = cg + ring * 0.54 + (p_glow + trail) * pcol.g;
-      cb = cb + ring * 0.34 + (p_glow + trail) * pcol.b;
-
-      // Audio chime locked tightly to planet meridian crossing (cos(ang) -> 1)
-      let f_k = pitches[k] * harmony;
-      let env_k = pow(0.5 + 0.5 * cos(ang), 10.0);
-      audio_acc = audio_acc + (sin(TAU * f_k * t) + sin(TAU * f_k * 2.0 * t) * 0.28 * env_k) * (0.14 + env_k * 0.26);
-    }
-
-    // Distant warm cosmic drone synchronized to solar pulse
-    let drone = sin(TAU * 65.41 * harmony * t) * (0.16 + 0.06 * sin(t * 2.0)) + sin(TAU * 130.81 * harmony * t) * 0.08;
-    let vig = clamp(1.0 - r * r * 0.25, 0.35, 1.0);
-    R = clamp(cr * vig, 0.0, 1.0);
-    G = clamp(cg * vig, 0.0, 1.0);
-    B = clamp(cb * vig, 0.0, 1.0);
-
-    let fade = smoothstep(0.0, 0.04, t) * (1.0 - smoothstep(dur - 0.1, dur, t));
-    output tanh((audio_acc + drone) * 0.85) * fade * 0.82;
-  }
-}
-
-render {
-  mode: av;
-  format: png;
-  clamp: true;
-}`,
+@render
+out=av fmt=png clamp=on`,
   },
   {
-    id: 'preset-msls-art-harmonograph',
-    name: 'Victorian Harmonograph (Audio)',
-    filename: 'victorian-harmonograph.msls',
-    variant: 'msls',
+    id: 'preset-mslc-audio-reactor',
+    name: 'Audio Reactor Prism',
+    filename: 'audio-reactor.mslc',
+    variant: 'mslc',
+    domain: 'av',
+    isPreset: true,
+    updatedAt: 0,
+    code: `@init
+;; Live audio-reactive radial prism driven by FFT uniforms: rms, bass, mid, high
+#AudioReactor "Audio Reactor Prism"
+cs=HSV fps=60 res=480x480 dur=6.0 sr=44100
+@pulse_hz=110.0[55.0..220.0:1.0]
+@glow=1.35[0.4..2.5:0.05]
+
+@process
+;; Visual half responds in real time to live audio energy (or uploaded track / mic!)
+warp=0.14+bass*0.38
+petals=cos(theta*6.0+t*1.2)*0.12*(0.4+mid*2.2)
+ring_r=0.34+bass*0.24+petals
+ring=exp(-abs(r-ring_r)*(16.0-min(bass*8.0,8.0)))
+spark=pow(max(0.0,cos(theta*12.0-t*4.0)),8.0)*exp(-abs(r-0.62)*14.0)*(0.2+high*3.0)
+core=exp(-r*r*(5.5-rms*2.5))*(0.25+rms*1.8)
+H=fract(0.56+r*0.28+mid*0.22+t*0.04)
+S=clamp(0.72-spark*0.35+bass*0.2,0.0,1.0)
+V=clamp((ring*0.95+core*0.85+spark*1.25)*glow,0.0,1.0)
+;; Built-in bass kick + arp synth so it pulses immediately on play
+beat=mod(t,0.5)
+kick_env=exp(-beat*9.0)
+kick=sin(TAU*(48.0+110.0*exp(-beat*26.0))*beat)*kick_env*0.65
+arp_n=floor(mod(t*4.0,4.0))
+arp_mul=arp_n==0 ? 1.0 : (arp_n==1 ? 1.25 : (arp_n==2 ? 1.5 : 1.875))
+arp_env=exp(-mod(t,0.25)*10.0)
+arp=sin(TAU*pulse_hz*2.0*arp_mul*t)*arp_env*0.24
+hat=(hash(floor(t*sr*0.5),1.0)*2.0-1.0)*exp(-mod(t+0.25,0.5)*34.0)*0.16
+fade=smoothstep(0.0,0.04,t)*(1.0-smoothstep(dur-0.12,dur,t))
+=> tanh((kick+arp+hat)*1.25)*fade*0.85
+
+@render
+out=av fmt=png clamp=on`,
+  },
+  {
+    id: 'preset-mslc-av-sequencer',
+    name: 'Step Sequencer (A/V Loop)',
+    filename: 'sequencer-av.mslc',
+    variant: 'mslc',
+    domain: 'av',
+    isPreset: true,
+    updatedAt: 0,
+    code: `;; 8-step audiovisual sequencer loop driving both geometry and melody
+@init
+#SequencerAV "Step Sequencer Audiovisual"
+cs=RGB fps=60 res=320x240 dur=2 sr=44100
+@tempo=120[80..180:4]
+@rings=4[2..8:1]
+
+@process
+bps=tempo/60
+tb=t*bps
+step_idx=mod(floor(tb),4)
+phase=fract(tb)
+decay=exp(-phase*7)
+pitch=220
+cr=0.2
+cg=0.6
+cb=0.95
+if step_idx==0{pitch=220;cr=0.95;cg=0.35;cb=0.42} else if step_idx==1{pitch=261.63;cr=0.96;cg=0.72;cb=0.22} else if step_idx==2{pitch=329.63;cr=0.25;cg=0.88;cb=0.56} else{pitch=392;cr=0.36;cg=0.64;cb=0.98}
+glow=0
+ring_scale=(0.45+phase*0.65)/rings
+for k=1 to rings{radius=k*ring_scale;glow=glow+exp(-abs(r-radius)*24)/k}
+mix_g=glow*0.75+decay*0.25
+=> rgb(clamp(0.05+cr*mix_g,0,1),clamp(0.07+cg*mix_g,0,1),clamp(0.11+cb*mix_g,0,1))
+omega_t=TAU*pitch*t
+tone=0
+for h=1 to 4{tone=tone+sin(omega_t*h)/h}
+=> clamp(tone*0.36*decay,-1,1)
+
+@render
+out=av fmt=png clamp=on`,
+  },
+  // =========================================================================
+  // PARAMETRIC CURVES (5 — all .mslc)
+  // =========================================================================
+  {
+    id: 'preset-mslc-curve',
+    name: 'Lissajous Curve (Audio)',
+    filename: 'lissajous.mslc',
+    variant: 'mslc',
     domain: 'curve',
     isPreset: true,
     updatedAt: 0,
-    code: `// 4-pendulum damped rotary harmonograph with coupled bowed-brass harmonic audio
-program VictorianHarmonograph "Victorian Harmonograph"
+    code: `@init
+;; Oscilloscope Lissajous figure paired with its exact dual-tone harmonic audio
+#Lissajous "Lissajous Harmonic"
+cs=RGB fps=60 res=256x256 dur=6.0 sr=44100
+@kx=3.0[1.0..12.0:1.0]
+@ky=4.0[1.0..12.0:1.0]
+@phase=1.57[0.0..6.28:0.02]
 
-init {
-  identity {
-    colorspace: RGB;
-    fps: 60;
-    resolution: 560x560;
-    duration: 6.0;
-    sample_rate: 44100;
-  }
+@process
+px=sin(kx*s+phase+t*0.45)*0.86
+py=sin(ky*s)*0.86
+=> vec2(px,py)
+;; Synchronized pure harmonic pair (base 110 Hz) matching the Lissajous X:Y ratio
+base_f=110.0
+tone_x=sin(TAU*base_f*kx*t+phase+t*0.45)
+tone_y=sin(TAU*base_f*ky*t)
+fade=smoothstep(0.0,0.05,t)*(1.0-smoothstep(dur-0.15,dur,t))
+=> (tone_x*0.48+tone_y*0.48)*fade*0.62
 
-  define {
-    param ratio_x = 3.0 in [1.0, 7.0] step 0.25;
-    param ratio_y = 2.0 in [1.0, 7.0] step 0.25;
-    param damping = 1.45 in [0.1, 3.5] step 0.05;
-  }
+@render
+out=curve fmt=png clamp=off`,
+  },
+  {
+    id: 'preset-mslc-curve-fourier',
+    name: 'Fourier Square (Audio)',
+    filename: 'fourier-wave.mslc',
+    variant: 'mslc',
+    domain: 'curve',
+    isPreset: true,
+    updatedAt: 0,
+    code: `@init
+;; Additive Fourier square-wave plot paired with its exact odd-harmonic synth tone
+#FourierWave "Fourier Series Square Wave"
+cs=RGB fps=60 res=512x384 dur=4.0 sr=44100
+@terms=6[1..20:1]
+
+@process
+ang=u*TAU+t*0.5
+four_pi=4.0/PI
+acc=0.0
+repeat(terms){
+  n=2.0*__loop+1.0
+  acc=acc+(four_pi/n)*sin(n*ang)
 }
-
-process {
-  execute {
-    let sweep = u * 18.0 * TAU;
-    let env_d = exp(-u * damping);
-    let env_r = exp(-u * damping * 0.72);
-    let drift = t * 0.42;
-
-    // Two coupled X pendulums + two coupled Y pendulums with gentle detune
-    let px = (sin(sweep * ratio_x + drift) * 0.56 + sin(sweep * (ratio_x + 0.015) - drift * 0.65 + 1.1) * 0.44) * env_d;
-    let py = (sin(sweep * ratio_y + PI * 0.5 + drift * 0.8) * 0.55 + sin(sweep * (ratio_y + 1.008) + 0.45 - drift * 0.45) * 0.45) * env_r;
-
-    // Subtle rotary table drift
-    let ct = cos(sweep * 0.055 + t * 0.15);
-    let st = sin(sweep * 0.055 + t * 0.15);
-    let rx = (px * ct - py * st) * 0.92;
-    let ry = (px * st + py * ct) * 0.92;
-    output vec2(rx, ry);
-
-    // Coupled 4-pendulum harmonic resonance audio following the same ratios & damping
-    let root = 98.0;
-    let a_env = exp(-mod(t, 3.0) * damping * 0.42) * (0.45 + 0.55 * smoothstep(0.0, 0.04, mod(t, 3.0)));
-    let a_lfo = 0.5 + 0.5 * sin(t * 0.42);
-    let voice_x = sin(TAU * root * ratio_x * t + drift) * 0.5 + sin(TAU * root * (ratio_x + 0.015) * t - drift * 0.65) * 0.4;
-    let voice_y = sin(TAU * root * ratio_y * t + PI * 0.5) * 0.5 + sin(TAU * root * (ratio_y + 1.008) * t) * (0.28 + 0.16 * a_lfo);
-    let sub = sin(TAU * root * t) * 0.35;
-    let fade = smoothstep(0.0, 0.05, t) * (1.0 - smoothstep(dur - 0.18, dur, t));
-    output tanh((voice_x * 0.34 + voice_y * 0.36 + sub) * a_env * 1.1) * fade * 0.82;
-  }
+px=u*2.0-1.0
+py=clamp(acc*0.65,-0.92,0.92)
+if u<0.5 then => vec2(px,py) else => vec2(px,-py)
+;; Exact odd-harmonic additive audio matching the drawn Fourier term count
+a_ang=TAU*164.81*t
+a_sum=0.0
+repeat(terms){
+  nh=2.0*__loop+1.0
+  a_sum=a_sum+(four_pi/nh)*sin(nh*a_ang)
 }
+fade=smoothstep(0.0,0.04,t)*(1.0-smoothstep(dur-0.12,dur,t))
+=> clamp(a_sum*0.42,-1.0,1.0)*fade
 
-render {
-  mode: curve;
-  format: svg;
-  clamp: false;
-}`,
+@render
+out=curve fmt=png clamp=off`,
+  },
+  {
+    id: 'preset-mslc-art-harmonograph',
+    name: 'Victorian Harmonograph (Audio)',
+    filename: 'victorian-harmonograph.mslc',
+    variant: 'mslc',
+    domain: 'curve',
+    isPreset: true,
+    updatedAt: 0,
+    code: `;; Four-pendulum damped Victorian harmonograph with resonant audio output
+@init
+#VictorianHarmonograph "Victorian Harmonograph"
+cs=RGB fps=60 res=560x560 dur=6
+@ratio_x=3[1..7:0.25]
+@ratio_y=2[1..7:0.25]
+@damping=1.45[0.1..3.5:0.05]
+
+@process
+sweep=u*18*TAU
+env_d=exp(-u*damping)
+env_r=exp(-u*damping*0.72)
+drift=t*0.42
+px=(sin(sweep*ratio_x+drift)*0.56+sin(sweep*(ratio_x+0.015)-drift*0.65+1.1)*0.44)*env_d
+py=(sin(sweep*ratio_y+PI*0.5+drift*0.8)*0.55+sin(sweep*(ratio_y+1.008)+0.45-drift*0.45)*0.45)*env_r
+ct=cos(sweep*0.055+t*0.15)
+st=sin(sweep*0.055+t*0.15)
+rx=(px*ct-py*st)*0.92
+ry=(px*st+py*ct)*0.92
+=> vec2(rx,ry)
+root=98
+a_env=exp(-mod(t,3)*damping*0.42)*(0.45+0.55*smoothstep(0,0.04,mod(t,3)))
+a_lfo=0.5+0.5*sin(t*0.42)
+voice_x=sin(TAU*root*ratio_x*t+drift)*0.5+sin(TAU*root*(ratio_x+0.015)*t-drift*0.65)*0.4
+voice_y=sin(TAU*root*ratio_y*t+PI*0.5)*0.5+sin(TAU*root*(ratio_y+1.008)*t)*(0.28+0.16*a_lfo)
+sub=sin(TAU*root*t)*0.35
+fade=smoothstep(0,0.05,t)*(1-smoothstep(dur-0.18,dur,t))
+=> tanh((voice_x*0.34+voice_y*0.36+sub)*a_env*1.1)*fade*0.82
+
+@render
+out=curve fmt=svg clamp=off`,
   },
   {
     id: 'preset-mslc-art-lorenz-knot',
@@ -2022,257 +1323,36 @@ fade=smoothstep(0.0,0.05,t)*(1.0-smoothstep(dur-0.18,dur,t))
 @render
 out=curve fmt=svg clamp=off`,
   },
-
-  // =========================================================================
-  // INTERACTIVE, FEEDBACK, AUDIO-REACTIVE, IMAGE & FOURIER SHOWCASE SAMPLES
-  // =========================================================================
   {
-    id: 'preset-msls-feedback-ink',
-    name: 'Feedback Ink Echo',
-    filename: 'feedback-ink.msls',
-    variant: 'msls',
-    domain: 'visual',
-    isPreset: true,
-    updatedAt: 0,
-    code: `// Multi-pass GPU feedback trails using prev_frame(x, y)
-program FeedbackInk "Feedback Ink Echo"
-
-init {
-  identity {
-    colorspace: RGB;
-    fps: 60;
-    resolution: 512x512;
-    duration: 8.0;
-  }
-
-  define {
-    param decay = 0.94 in [0.75, 0.99] step 0.005;
-    param swirl = 0.035 in [0.0, 0.12] step 0.002;
-    param speed = 1.6 in [0.3, 4.0] step 0.05;
-  }
-}
-
-process {
-  execute {
-    // Rotate & gently zoom previous frame outward for hypnotic ink trails
-    let c = cos(swirl);
-    let s = sin(swirl);
-    let px = (x * c - y * s) * 0.985;
-    let py = (x * s + y * c) * 0.985;
-    let prevCol = prev_frame(px, py);
-
-    // Orbiting luminous brush nibs
-    let a1 = t * speed;
-    let a2 = -t * speed * 1.37 + 2.0;
-    let b1x = cos(a1) * 0.48 + cos(a1 * 2.0) * 0.14;
-    let b1y = sin(a1) * 0.42 + sin(a1 * 3.0) * 0.16;
-    let b2x = cos(a2) * 0.56;
-    let b2y = sin(a2 * 2.0) * 0.36;
-    let d1 = exp(-hypot(x - b1x, y - b1y) * 26.0);
-    let d2 = exp(-hypot(x - b2x, y - b2y) * 24.0);
-
-    R = clamp(prevCol.r * decay + d1 * 0.95 + d2 * 0.18, 0.0, 1.0);
-    G = clamp(prevCol.g * (decay - 0.015) + d1 * 0.42 + d2 * 0.78, 0.0, 1.0);
-    B = clamp(prevCol.b * (decay + 0.005) + d1 * 0.85 + d2 * 1.0, 0.0, 1.0);
-  }
-}
-
-render {
-  mode: visual;
-  format: png;
-  clamp: true;
-}`,
-  },
-  {
-    id: 'preset-mslc-audio-reactor',
-    name: 'Audio Reactor Prism',
-    filename: 'audio-reactor.mslc',
+    id: 'preset-mslc-prismatic-spirograph',
+    name: 'Prismatic Harmonic Spirograph',
+    filename: 'prismatic-spirograph.mslc',
     variant: 'mslc',
-    domain: 'av',
-    isPreset: true,
-    updatedAt: 0,
-    code: `@init
-;; Live audio-reactive radial prism driven by FFT uniforms: rms, bass, mid, high
-#AudioReactor "Audio Reactor Prism"
-cs=HSV fps=60 res=480x480 dur=6.0 sr=44100
-@pulse_hz=110.0[55.0..220.0:1.0]
-@glow=1.35[0.4..2.5:0.05]
-
-@process
-;; Visual half responds in real time to live audio energy (or uploaded track / mic!)
-warp=0.14+bass*0.38
-petals=cos(theta*6.0+t*1.2)*0.12*(0.4+mid*2.2)
-ring_r=0.34+bass*0.24+petals
-ring=exp(-abs(r-ring_r)*(16.0-min(bass*8.0,8.0)))
-spark=pow(max(0.0,cos(theta*12.0-t*4.0)),8.0)*exp(-abs(r-0.62)*14.0)*(0.2+high*3.0)
-core=exp(-r*r*(5.5-rms*2.5))*(0.25+rms*1.8)
-H=fract(0.56+r*0.28+mid*0.22+t*0.04)
-S=clamp(0.72-spark*0.35+bass*0.2,0.0,1.0)
-V=clamp((ring*0.95+core*0.85+spark*1.25)*glow,0.0,1.0)
-;; Built-in bass kick + arp synth so it pulses immediately on play
-beat=mod(t,0.5)
-kick_env=exp(-beat*9.0)
-kick=sin(TAU*(48.0+110.0*exp(-beat*26.0))*beat)*kick_env*0.65
-arp_n=floor(mod(t*4.0,4.0))
-arp_mul=arp_n==0 ? 1.0 : (arp_n==1 ? 1.25 : (arp_n==2 ? 1.5 : 1.875))
-arp_env=exp(-mod(t,0.25)*10.0)
-arp=sin(TAU*pulse_hz*2.0*arp_mul*t)*arp_env*0.24
-hat=(hash(floor(t*sr*0.5),1.0)*2.0-1.0)*exp(-mod(t+0.25,0.5)*34.0)*0.16
-fade=smoothstep(0.0,0.04,t)*(1.0-smoothstep(dur-0.12,dur,t))
-=> tanh((kick+arp+hat)*1.25)*fade*0.85
-
-@render
-out=av fmt=png clamp=on`,
-  },
-  {
-    id: 'preset-msls-pointer-ripple',
-    name: 'Interactive Pointer Vortex',
-    filename: 'pointer-ripple.msls',
-    variant: 'msls',
-    domain: 'visual',
-    isPreset: true,
-    updatedAt: 0,
-    code: `// Interactive shader using pointer uniforms (mx, my, md) + prev_frame trails
-// Move your cursor across the canvas, and click-drag to energize the vortex!
-program PointerRipple "Interactive Pointer Vortex"
-
-init {
-  identity {
-    colorspace: RGB;
-    fps: 60;
-    resolution: 512x512;
-    duration: 10.0;
-  }
-
-  define {
-    param trail = 0.92 in [0.65, 0.985] step 0.005;
-    param reach = 14.0 in [5.0, 32.0] step 0.5;
-  }
-}
-
-process {
-  execute {
-    let dx = x - mx;
-    let dy = y - my;
-    let dist = hypot(dx, dy);
-    let pull = exp(-dist * 3.8) * (0.015 + md * 0.045);
-    let sx = x - dx * pull + dy * pull * 0.9;
-    let sy = y - dy * pull - dx * pull * 0.9;
-    let prevCol = prev_frame(sx, sy);
-
-    let ripple = sin(dist * reach * 2.0 - t * 6.5) * 0.5 + 0.5;
-    let brush = exp(-dist * reach) * (0.45 + md * 0.95);
-    let ring = exp(-abs(dist - 0.14 - md * 0.08) * 28.0) * (0.35 + ripple * 0.65);
-
-    R = clamp(prevCol.r * trail + brush * 0.28 + ring * (0.55 + md * 0.45), 0.0, 1.0);
-    G = clamp(prevCol.g * trail + brush * 0.78 + ring * 0.42, 0.0, 1.0);
-    B = clamp(prevCol.b * (trail + 0.01) + brush * 1.0 + ring * 0.92, 0.0, 1.0);
-  }
-}
-
-render {
-  mode: visual;
-  format: png;
-  clamp: true;
-}`,
-  },
-  {
-    id: 'preset-msls-image-prism',
-    name: 'Image Kaleidoscope Prism',
-    filename: 'image-prism.msls',
-    variant: 'msls',
-    domain: 'visual',
-    isPreset: true,
-    updatedAt: 0,
-    code: `// Samples an uploaded image via sample_img(u, v) (use the Image button in the viewport).
-// Gracefully renders a vibrant procedural prism when no image is loaded (has_img == 0).
-program ImagePrism "Image Kaleidoscope Prism"
-
-init {
-  identity {
-    colorspace: RGB;
-    fps: 60;
-    resolution: 512x512;
-    duration: 6.0;
-  }
-
-  define {
-    param facets = 6.0 in [2.0, 16.0] step 1.0;
-    param split = 0.018 in [0.0, 0.08] step 0.002;
-    param twist = 0.8 in [0.0, 3.0] step 0.05;
-  }
-}
-
-process {
-  execute {
-    let seg = TAU / facets;
-    let ang = abs(mod(theta + t * 0.25 + r * twist, seg) - seg * 0.5);
-    let ku = clamp(0.5 + 0.5 * r * cos(ang), 0.0, 1.0);
-    let kv = clamp(0.5 + 0.5 * r * sin(ang), 0.0, 1.0);
-
-    let sr = sample_img(clamp(ku + split, 0.0, 1.0), kv);
-    let sg = sample_img(ku, kv);
-    let sb = sample_img(clamp(ku - split, 0.0, 1.0), kv);
-
-    // Procedural prism fallback when no image is uploaded
-    let wave = sin(ku * 18.0 - t * 2.0) * 0.5 + 0.5;
-    let fb_r = 0.5 + 0.5 * cos(r * 7.0 - t * 1.4 + 0.0 + wave * 0.6);
-    let fb_g = 0.5 + 0.5 * cos(r * 7.0 - t * 1.4 + 2.1 + ang * 2.0);
-    let fb_b = 0.5 + 0.5 * cos(r * 7.0 - t * 1.4 + 4.2 + wave * 0.8);
-
-    R = has_img > 0.5 ? sr.r : fb_r;
-    G = has_img > 0.5 ? sg.g : fb_g;
-    B = has_img > 0.5 ? sb.b : fb_b;
-  }
-}
-
-render {
-  mode: visual;
-  format: png;
-  clamp: true;
-}`,
-  },
-  {
-    id: 'preset-msls-fourier-star',
-    name: 'Fourier Star Rose',
-    filename: 'fourier-star.msls',
-    variant: 'msls',
     domain: 'curve',
     isPreset: true,
     updatedAt: 0,
-    code: `// Parametric star-rose curve modulated by harmonic lobes
-program FourierStarRose "Fourier Star Rose"
+    code: `@init
+// Multi-stroke colored parametric curve with crisp per-stroke SVG export
+#PrismaticSpirograph "Prismatic Harmonic Spirograph"
+cs=RGB fps=60 res=560x560 dur=6.0
+@petals=5.0[3.0..9.0:1.0]
+@twist=0.35[0.0..1.5:0.05]
 
-init {
-  identity {
-    colorspace: RGB;
-    fps: 60;
-    resolution: 560x560;
-    duration: 6.0;
-  }
+@process
+uNorm=s/TAU
+sid=floor(uNorm*3.0)
+localA=fract(uNorm*3.0)*TAU
+phase=t*0.45+sid*twist
+rr=sid<0.5 ? 0.56+0.26*cos(petals*localA) : (sid<1.5 ? 0.44+0.24*sin((petals+1.0)*localA) : 0.32+0.18*cos((petals-1.0)*localA))
+px=rr*cos(localA+phase)
+py=rr*sin(localA+phase)
+cr=sid<0.5 ? 0.18 : (sid<1.5 ? 0.96 : 0.98)
+cg=sid<0.5 ? 0.85 : (sid<1.5 ? 0.32 : 0.78)
+cb=sid<0.5 ? 1.0 : (sid<1.5 ? 0.74 : 0.18)
+sw=sid<0.5 ? 2.4 : (sid<1.5 ? 2.0 : 1.7)
+=> stroke(px,py,sid,cr,cg,cb,sw)
 
-  define {
-    param lobes = 5.0 in [3.0, 11.0] step 1.0;
-    param pinch = 0.34 in [0.05, 0.55] step 0.01;
-    param harmonic = 0.14 in [0.0, 0.35] step 0.01;
-  }
-}
-
-process {
-  execute {
-    let a = s;
-    let rr = 0.52 + pinch * cos(lobes * a) + harmonic * sin((lobes * 2.0 - 1.0) * a);
-    let rot = t * 0.15;
-    let px = rr * cos(a + rot);
-    let py = rr * sin(a + rot);
-    output vec2(px, py);
-  }
-}
-
-render {
-  mode: curve;
-  format: svg;
-  clamp: false;
-}`,
+@render
+out=curve fmt=svg clamp=off`,
   },
 ];

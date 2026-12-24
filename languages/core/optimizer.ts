@@ -18,13 +18,13 @@ export interface OptimizedProgramResult {
 }
 
 const ZERO_SPAN: FbmslSpan = { line: 1, column: 1, offset: 0, length: 0 };
-const SPATIAL_PSEUDO_FUNCS = new Set(['sample', 'neighbor', 'gradx', 'grady', 'laplace']);
-const TEMPORAL_PSEUDO_FUNCS = new Set(['prev', 'history', 'frame_prev']);
+const SPATIAL_PSEUDO_FUNCS = new Set(['sample', 'neighbor', 'gradx', 'grady', 'laplace', 'sample_img', 'sample_buf', 'sample_buf_uv']);
+const TEMPORAL_PSEUDO_FUNCS = new Set(['prev', 'history', 'frame_prev', 'prev_frame', 'prev_frame_uv']);
 const NON_DETERMINISTIC_OR_STATEFUL = new Set([...SPATIAL_PSEUDO_FUNCS, ...TEMPORAL_PSEUDO_FUNCS]);
 const SPATIAL_VARS = new Set(['x', 'y', 'u', 'v', 'r', 'theta', 's', 'i', 'sr']);
 const TEMPORAL_VARS = new Set(['t', 'time', 'frame']);
 const COLOR_OUT_NAMES = new Set(['rgb', 'rgba', 'gray', 'hsv', 'hsl', 'yuv', 'cmyk', 'hex']);
-const CURVE_OUT_NAMES = new Set(['vec2', 'polar']);
+const CURVE_OUT_NAMES = new Set(['vec2', 'polar', 'stroke']);
 const OUTPUT_CTORS = new Set([...COLOR_OUT_NAMES, ...CURVE_OUT_NAMES]);
 
 function cloneExpr(expr: FbmslExpr): FbmslExpr {
@@ -134,6 +134,10 @@ function cloneProgram(program: FbmslProgram): FbmslProgram {
         ...f,
         params: [...f.params],
         body: cloneExpr(f.body),
+      })),
+      buffers: program.process.buffers?.map((b) => ({
+        ...b,
+        operations: b.operations.map(cloneOp),
       })),
       operations: program.process.operations.map(cloneOp),
     },

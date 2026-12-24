@@ -1,7 +1,7 @@
 export interface StdlibFnDoc {
   name: string;
   signature: string;
-  category: 'Trigonometry' | 'Algebra' | 'Vector' | 'Shaping' | 'Synthesis' | 'Noise' | 'Output' | 'Palette';
+  category: 'Trigonometry' | 'Algebra' | 'Vector' | 'SDF' | 'Shaping' | 'Synthesis' | 'Noise' | 'Output' | 'Palette';
   description: string;
 }
 
@@ -230,6 +230,211 @@ export const SCALAR_FUNCTIONS: Record<string, { minArgs: number; maxArgs: number
   hash: { minArgs: 1, maxArgs: 2, fn: (x, y) => (y === undefined ? hash1(x) : hash2(x, y)) },
   noise: { minArgs: 2, maxArgs: 2, fn: valueNoise },
   fbm: { minArgs: 2, maxArgs: 3, fn: fbm },
+  // 3D SDF & domain primitives
+  sd_sphere: { minArgs: 4, maxArgs: 4, fn: (x, y, z, r) => Math.hypot(x, y, z) - r },
+  sd_box: {
+    minArgs: 6,
+    maxArgs: 6,
+    fn: (x, y, z, bx, by, bz) => {
+      const qx = Math.abs(x) - bx;
+      const qy = Math.abs(y) - by;
+      const qz = Math.abs(z) - bz;
+      const outD = Math.hypot(Math.max(qx, 0), Math.max(qy, 0), Math.max(qz, 0));
+      const inD = Math.min(Math.max(qx, qy, qz), 0);
+      return outD + inD;
+    },
+  },
+  sd_round_box: {
+    minArgs: 7,
+    maxArgs: 7,
+    fn: (x, y, z, bx, by, bz, r) => {
+      const qx = Math.abs(x) - bx;
+      const qy = Math.abs(y) - by;
+      const qz = Math.abs(z) - bz;
+      const outD = Math.hypot(Math.max(qx, 0), Math.max(qy, 0), Math.max(qz, 0));
+      const inD = Math.min(Math.max(qx, qy, qz), 0);
+      return outD + inD - r;
+    },
+  },
+  sd_torus: {
+    minArgs: 5,
+    maxArgs: 5,
+    fn: (x, y, z, maj, min) => {
+      const qx = Math.hypot(x, z) - maj;
+      return Math.hypot(qx, y) - min;
+    },
+  },
+  sd_cylinder: {
+    minArgs: 5,
+    maxArgs: 5,
+    fn: (x, y, z, r, h) => {
+      const dx = Math.abs(Math.hypot(x, z)) - r;
+      const dy = Math.abs(y) - h;
+      return Math.min(Math.max(dx, dy), 0) + Math.hypot(Math.max(dx, 0), Math.max(dy, 0));
+    },
+  },
+  sd_octahedron: {
+    minArgs: 4,
+    maxArgs: 4,
+    fn: (x, y, z, s) => {
+      const ax = Math.abs(x);
+      const ay = Math.abs(y);
+      const az = Math.abs(z);
+      const m = ax + ay + az - s;
+      let qx: number;
+      let qy: number;
+      let qz: number;
+      if (3 * ax < m) {
+        qx = ax;
+        qy = ay;
+        qz = az;
+      } else if (3 * ay < m) {
+        qx = ay;
+        qy = az;
+        qz = ax;
+      } else if (3 * az < m) {
+        qx = az;
+        qy = ax;
+        qz = ay;
+      } else {
+        return m * 0.57735027;
+      }
+      const k = clamp(0.5 * (qz - qy + s), 0, s);
+      return Math.hypot(qx, qy - s + k, qz - k);
+    },
+  },
+  sd_capsule: {
+    minArgs: 10,
+    maxArgs: 10,
+    fn: (px, py, pz, ax, ay, az, bx, by, bz, r) => {
+      const pax = px - ax;
+      const pay = py - ay;
+      const paz = pz - az;
+      const bax = bx - ax;
+      const bay = by - ay;
+      const baz = bz - az;
+      const baba = bax * bax + bay * bay + baz * baz;
+      const h = baba > 1e-12 ? clamp((pax * bax + pay * bay + paz * baz) / baba, 0, 1) : 0;
+      return Math.hypot(pax - bax * h, pay - bay * h, paz - baz * h) - r;
+    },
+  },
+  sd_plane: {
+    minArgs: 7,
+    maxArgs: 7,
+    fn: (px, py, pz, nx, ny, nz, h) => {
+      const l = Math.hypot(nx, ny, nz);
+      if (l < 1e-12) return py + h;
+      return (px * nx + py * ny + pz * nz) / l + h;
+    },
+  },
+  smin: {
+    minArgs: 3,
+    maxArgs: 3,
+    fn: (a, b, k) => {
+      const kk = Math.max(k, 1e-5);
+      const h = clamp(0.5 + (0.5 * (b - a)) / kk, 0, 1);
+      return b * (1 - h) + a * h - kk * h * (1 - h);
+    },
+  },
+  smax: {
+    minArgs: 3,
+    maxArgs: 3,
+    fn: (a, b, k) => {
+      const kk = Math.max(k, 1e-5);
+      const h = clamp(0.5 - (0.5 * (b - a)) / kk, 0, 1);
+      return b * (1 - h) + a * h + kk * h * (1 - h);
+    },
+  },
+  s_sub: {
+    minArgs: 3,
+    maxArgs: 3,
+    fn: (d1, d2, k) => {
+      const kk = Math.max(k, 1e-5);
+      const h = clamp(0.5 - (0.5 * (d1 + d2)) / kk, 0, 1);
+      return d1 * (1 - h) + -d2 * h + kk * h * (1 - h);
+    },
+  },
+  op_rep: {
+    minArgs: 2,
+    maxArgs: 2,
+    fn: (x, c) => {
+      const ac = Math.abs(c);
+      if (ac < 1e-6) return x;
+      return safeMod(x + 0.5 * ac, ac) - 0.5 * ac;
+    },
+  },
+  rot2x: { minArgs: 3, maxArgs: 3, fn: (x, y, a) => x * Math.cos(a) - y * Math.sin(a) },
+  rot2y: { minArgs: 3, maxArgs: 3, fn: (x, y, a) => x * Math.sin(a) + y * Math.cos(a) },
+  // Audio DSP & synthesis primitives
+  midi_hz: { minArgs: 1, maxArgs: 1, fn: (note) => 440 * Math.pow(2, (clamp(note, -24, 148) - 69) / 12) },
+  db_lin: { minArgs: 1, maxArgs: 1, fn: (db) => Math.pow(10, clamp(db, -120, 48) / 20) },
+  lin_db: { minArgs: 1, maxArgs: 1, fn: (amp) => 20 * Math.log10(Math.max(Math.abs(amp), 1e-6)) },
+  soft_clip: {
+    minArgs: 1,
+    maxArgs: 2,
+    fn: (x, drive = 1.5) => {
+      const d = Math.max(Math.abs(drive), 1e-4);
+      const norm = Math.tanh(d);
+      return Math.tanh(x * d) / (norm > 1e-4 ? norm : 1);
+    },
+  },
+  fold: {
+    minArgs: 1,
+    maxArgs: 2,
+    fn: (x, gain = 1.0) => {
+      const v = x * gain;
+      const t = safeMod(v + 1, 4);
+      return t <= 2 ? t - 1 : 3 - t;
+    },
+  },
+  bitcrush: {
+    minArgs: 1,
+    maxArgs: 2,
+    fn: (x, bits = 8) => {
+      const levels = Math.pow(2, clamp(bits, 1, 16) - 1);
+      return Math.round(clamp(x, -1, 1) * levels) / levels;
+    },
+  },
+  quantize: {
+    minArgs: 2,
+    maxArgs: 2,
+    fn: (x, steps) => {
+      const s = Math.max(Math.abs(steps), 1e-6);
+      return Math.round(x * s) / s;
+    },
+  },
+  cheby: { minArgs: 2, maxArgs: 2, fn: (x, n) => Math.cos(n * Math.acos(clamp(x, -1, 1))) },
+  phasor: { minArgs: 2, maxArgs: 2, fn: (freq, t) => fract(freq * t) },
+  fm_osc: {
+    minArgs: 3,
+    maxArgs: 4,
+    fn: (t, fc, fm, idx = 1.0) => Math.sin(Math.PI * 2 * fc * t + idx * Math.sin(Math.PI * 2 * fm * t)),
+  },
+  env_ar: {
+    minArgs: 1,
+    maxArgs: 3,
+    fn: (t, a = 0.01, r = 0.25) => {
+      if (t < 0) return 0;
+      const atk = Math.max(a, 1e-4);
+      const rel = Math.max(r, 1e-4);
+      if (t < atk) return t / atk;
+      return Math.exp(-(t - atk) / rel);
+    },
+  },
+  euclid: {
+    minArgs: 3,
+    maxArgs: 3,
+    fn: (stepIdx, pulses, steps) => {
+      const n = Math.max(1, Math.floor(Math.abs(steps)));
+      const k = clamp(Math.floor(Math.abs(pulses)), 0, n);
+      if (k === 0) return 0;
+      if (k >= n) return 1;
+      const s = Math.floor(safeMod(stepIdx, n));
+      return Math.floor((s * k) / n) !== Math.floor(((s - 1) * k) / n) ? 1 : 0;
+    },
+  },
+  pan_l: { minArgs: 1, maxArgs: 1, fn: (p) => Math.cos((clamp(p, -1, 1) * 0.5 + 0.5) * Math.PI * 0.5) },
+  pan_r: { minArgs: 1, maxArgs: 1, fn: (p) => Math.sin((clamp(p, -1, 1) * 0.5 + 0.5) * Math.PI * 0.5) },
 };
 
 export const OUTPUT_CONSTRUCTORS: Record<string, { arity: number[]; domain: 'field' | 'curve' | 'vector' }> = {
@@ -244,6 +449,7 @@ export const OUTPUT_CONSTRUCTORS: Record<string, { arity: number[]; domain: 'fie
   vec2: { arity: [2], domain: 'curve' },
   vec3: { arity: [3], domain: 'vector' },
   polar: { arity: [2], domain: 'curve' },
+  stroke: { arity: [3, 6, 7], domain: 'curve' },
 };
 
 export const DOMAIN_BUILTINS: Record<'field' | 'audio' | 'curve' | 'av', string[]> = {
@@ -299,6 +505,36 @@ export const STDLIB_DOCS: StdlibFnDoc[] = [
   { name: 'prev_frame', signature: 'prev_frame(x, y)', category: 'Output', description: 'Sample previous GPU frame at world coordinates (x, y) for feedback trails.' },
   { name: 'prev_frame_uv', signature: 'prev_frame_uv(u, v)', category: 'Output', description: 'Sample previous GPU frame at normalized UV coordinates (u, v).' },
   { name: 'sample_img', signature: 'sample_img(u, v)', category: 'Output', description: 'Sample uploaded image texture at UV coordinates (u, v) (.r/.g/.b/.a).' },
+  { name: 'sample_buf', signature: 'sample_buf(buf, x, y)', category: 'Output', description: 'Sample a named multi-pass GPU buffer at world coordinates (x, y).' },
+  { name: 'sample_buf_uv', signature: 'sample_buf_uv(buf, u, v)', category: 'Output', description: 'Sample a named multi-pass GPU buffer at normalized UV coordinates (u, v).' },
+  { name: 'sd_sphere', signature: 'sd_sphere(x, y, z, r)', category: 'SDF', description: 'Signed distance to a sphere of radius r centered at origin.' },
+  { name: 'sd_box', signature: 'sd_box(x, y, z, bx, by, bz)', category: 'SDF', description: 'Exact signed distance to an axis-aligned box with half-extents (bx, by, bz).' },
+  { name: 'sd_round_box', signature: 'sd_round_box(x, y, z, bx, by, bz, r)', category: 'SDF', description: 'Signed distance to a rounded box with corner radius r.' },
+  { name: 'sd_torus', signature: 'sd_torus(x, y, z, maj, min)', category: 'SDF', description: 'Signed distance to a torus in the XZ plane.' },
+  { name: 'sd_cylinder', signature: 'sd_cylinder(x, y, z, r, h)', category: 'SDF', description: 'Signed distance to a capped vertical cylinder.' },
+  { name: 'sd_octahedron', signature: 'sd_octahedron(x, y, z, s)', category: 'SDF', description: 'Exact signed distance to a regular octahedron of size s.' },
+  { name: 'sd_capsule', signature: 'sd_capsule(x, y, z, ax, ay, az, bx, by, bz, r)', category: 'SDF', description: 'Signed distance to a 3D capsule segment from A to B.' },
+  { name: 'sd_plane', signature: 'sd_plane(x, y, z, nx, ny, nz, h)', category: 'SDF', description: 'Signed distance to a plane with normal (nx, ny, nz) and offset h.' },
+  { name: 'smin', signature: 'smin(a, b, k)', category: 'SDF', description: 'Polynomial smooth minimum (soft union) with blend radius k.' },
+  { name: 'smax', signature: 'smax(a, b, k)', category: 'SDF', description: 'Polynomial smooth maximum (soft intersection) with blend radius k.' },
+  { name: 's_sub', signature: 's_sub(d1, d2, k)', category: 'SDF', description: 'Smooth CSG subtraction of d2 from d1.' },
+  { name: 'op_rep', signature: 'op_rep(x, c)', category: 'SDF', description: 'Infinite domain repetition with cell period c.' },
+  { name: 'rot2x', signature: 'rot2x(x, y, a)', category: 'SDF', description: '2D rotation X component by angle a radians (pair with rot2y).' },
+  { name: 'rot2y', signature: 'rot2y(x, y, a)', category: 'SDF', description: '2D rotation Y component by angle a radians (pair with rot2x).' },
+  { name: 'midi_hz', signature: 'midi_hz(note)', category: 'Synthesis', description: 'Convert MIDI note number (69 = A4) to frequency in Hz.' },
+  { name: 'db_lin', signature: 'db_lin(db)', category: 'Synthesis', description: 'Convert decibels to linear amplitude gain.' },
+  { name: 'lin_db', signature: 'lin_db(amp)', category: 'Synthesis', description: 'Convert linear amplitude to decibels.' },
+  { name: 'soft_clip', signature: 'soft_clip(x, drive)', category: 'Synthesis', description: 'Normalized tanh soft-clipper waveshaper.' },
+  { name: 'fold', signature: 'fold(x, gain)', category: 'Synthesis', description: 'Symmetric triangle wavefolder in [-1, 1].' },
+  { name: 'bitcrush', signature: 'bitcrush(x, bits)', category: 'Synthesis', description: 'Bit-depth quantizer for lo-fi synthesis.' },
+  { name: 'quantize', signature: 'quantize(x, steps)', category: 'Synthesis', description: 'Snap scalar x to discrete grid steps.' },
+  { name: 'cheby', signature: 'cheby(x, n)', category: 'Synthesis', description: 'Chebyshev harmonic waveshaper of order n.' },
+  { name: 'phasor', signature: 'phasor(freq, t)', category: 'Synthesis', description: 'Normalized [0, 1) phase ramp oscillator.' },
+  { name: 'fm_osc', signature: 'fm_osc(t, fc, fm, idx)', category: 'Synthesis', description: '2-operator FM sine oscillator.' },
+  { name: 'env_ar', signature: 'env_ar(t, attack, release)', category: 'Synthesis', description: 'Percussive linear-attack exponential-release envelope.' },
+  { name: 'euclid', signature: 'euclid(step, pulses, steps)', category: 'Synthesis', description: 'Euclidean rhythm gate (0 or 1).' },
+  { name: 'pan_l', signature: 'pan_l(pan)', category: 'Synthesis', description: 'Constant-power left stereo pan gain for pan in [-1, 1].' },
+  { name: 'pan_r', signature: 'pan_r(pan)', category: 'Synthesis', description: 'Constant-power right stereo pan gain for pan in [-1, 1].' },
 ];
 
 export function hslToRgb(h: number, s: number, l: number): [number, number, number] {

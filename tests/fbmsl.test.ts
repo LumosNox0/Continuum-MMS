@@ -23,6 +23,16 @@ import { PRESET_PROGRAMS } from '../ide/src/data/presets.ts';
 import { SAMPLE_CATEGORIES, defaultSampleLibrary } from '../ide/src/library/samples.ts';
 import { encodeCurveSvg, encodeMp3 } from '../ide/src/engine/mediaExport.ts';
 import {
+  EMMET_CATALOG,
+  expandEmmetAbbreviation,
+  getEmmetSuggestions,
+  getEmmetTokenBeforeCaret,
+} from '../ide/src/editor/emmet.ts';
+import {
+  isFbmslFilename,
+  sortFolderEntries,
+} from '../ide/src/platform/folderAccess.ts';
+import {
   canMoveNode,
   computeWorkspaceFilter,
   deleteFolderCascade,
@@ -885,8 +895,8 @@ render {
   const av = compileFbmsl('@init\ncs=RGB dur=1\n@process\nR=0.5\nG=0.5\nB=0.5\n=> 0.2\n@render\nout=av', 'mslc');
   assert.equal(isFbmslProgramStatic(av.parseResult.program), false);
 
-  // Verify static presets (mandelbrot-static.msls, harmonic-bands-if.mslc)
-  for (const id of ['preset-msls-mandelbrot-static', 'preset-mslc-bands-if']) {
+  // Verify static preset (mandelbrot-static.mslc)
+  for (const id of ['preset-mslc-mandelbrot-static']) {
     const p = PRESET_PROGRAMS.find((x) => x.id === id);
     assert.ok(p, `Missing preset ${id}`);
     const cp = compileFbmsl(p!.code, p!.variant);
@@ -894,7 +904,7 @@ render {
     assert.equal(isFbmslProgramStatic(cp.parseResult.program), true, `${id} should be static`);
     const g = compileFbmslToGlsl(cp.parseResult.program!);
     assert.equal(g.success, true);
-    if (id === 'preset-msls-mandelbrot-static') {
+    if (id === 'preset-mslc-mandelbrot-static') {
       // Ensure local let/loop variables resolve properly in GLSL (never silently replaced with 0.0)
       for (const ident of ['v_cr', 'v_ci', 'v_zr', 'v_zi', 'v_escaped', 'v_iters', 'v_nr', 'v_ni', 'v_k', 'v_s']) {
         assert.ok(g.fragmentShader!.includes(ident), `Expected ${ident} in Mandelbrot GLSL shader`);
@@ -933,11 +943,11 @@ render {
 });
 
 test('22. Loops and if/then/else (including nested output) work in audio, curve, and audiovisual modes', () => {
-  // 1) All three new showcase presets compile cleanly and produce active output
+  // 1) All showcase loop/if presets compile cleanly and produce active output
   for (const id of [
-    'preset-msls-audio-organ-loop',
+    'preset-mslc-art-cathedral-fm',
     'preset-mslc-curve-fourier',
-    'preset-msls-av-sequencer',
+    'preset-mslc-av-sequencer',
   ]) {
     const p = PRESET_PROGRAMS.find((x) => x.id === id);
     assert.ok(p, `Missing preset ${id}`);
@@ -1039,7 +1049,7 @@ test('22. Loops and if/then/else (including nested output) work in audio, curve,
   assert.ok(Math.abs(xy[0] - 0.5) < 1e-6 && Math.abs(xy[1] - 0.5) < 1e-6);
 
   // 6) Verify AV sequencer audio output matches expected non-zero amplitude
-  const seqPreset = PRESET_PROGRAMS.find((x) => x.id === 'preset-msls-av-sequencer')!;
+  const seqPreset = PRESET_PROGRAMS.find((x) => x.id === 'preset-mslc-av-sequencer')!;
   const seqCompiled = compileFbmsl(seqPreset.code, seqPreset.variant);
   const seqAudio = seqCompiled.executor!.renderAudioBuffer(1000, 44100, {});
   const maxAmp = seqAudio.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
@@ -1172,13 +1182,13 @@ test('24. Mandatory video duration in init, exact IR optimizer parity, dead-help
   // 4) Exact numerical parity: unoptimized vs optimized executor across key presets
   const parityIds = [
     'preset-msls-harmonic',
-    'preset-msls-mandelbrot-static',
+    'preset-mslc-mandelbrot-static',
     'preset-mslc-art-rose-window',
     'preset-mslc-art-domain-nebula',
     'preset-mslc-art-kifs-relic',
-    'preset-msls-audio',
-    'preset-msls-audio-organ-loop',
-    'preset-msls-av-sequencer',
+    'preset-mslc-art-cathedral-fm',
+    'preset-mslc-art-acid-arp',
+    'preset-mslc-av-sequencer',
     'preset-mslc-curve-fourier',
   ];
 
@@ -1228,8 +1238,8 @@ test('24. Mandatory video duration in init, exact IR optimizer parity, dead-help
   assert.ok(totalReduction > 0, `Expected optimizer to reduce AST node counts across presets, got totalReduction=${totalReduction}`);
 
   // 5) GLSL dead-helper elimination + Mandelbrot early exit
-  const mandel = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-mandelbrot-static')!;
-  const mandelProg = parseMsls(mandel.code).program!;
+  const mandel = PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-mandelbrot-static')!;
+  const mandelProg = parseMslc(mandel.code).program!;
   const mandelGlsl = compileFbmslToGlsl(mandelProg);
   assert.equal(mandelGlsl.success, true);
   assert.equal(mandelGlsl.fragmentShader!.includes('fb_fbm'), false, 'Unused fb_fbm should be pruned from Mandelbrot shader');
@@ -1753,7 +1763,7 @@ render { mode: curve; }`,
   const hybridIds = [
     'preset-mslc-curve',
     'preset-mslc-curve-fourier',
-    'preset-msls-art-harmonograph',
+    'preset-mslc-art-harmonograph',
     'preset-mslc-art-lorenz-knot',
   ];
   for (const id of hybridIds) {
@@ -2049,13 +2059,12 @@ out=visual`;
   assert.equal(compileFbmsl(formattedMslc, 'mslc').success, true);
 });
 
-test('40. All 5 new showcase presets compile, round-trip, expose expected uniforms, and render non-blank output', () => {
+test('40. All 4 interactive/reactive showcase presets compile, round-trip, expose expected uniforms, and render non-blank output', () => {
   const expected = [
-    { id: 'preset-msls-feedback-ink', flag: 'usesFeedback' as const },
+    { id: 'preset-mslc-feedback-ink', flag: 'usesFeedback' as const },
     { id: 'preset-mslc-audio-reactor', flag: 'usesAudioReactive' as const },
-    { id: 'preset-msls-pointer-ripple', flag: 'usesPointer' as const },
-    { id: 'preset-msls-image-prism', flag: 'usesImageInput' as const },
-    { id: 'preset-msls-fourier-star', flag: null },
+    { id: 'preset-mslc-pointer-ripple', flag: 'usesPointer' as const },
+    { id: 'preset-mslc-image-prism', flag: 'usesImageInput' as const },
   ];
 
   for (const spec of expected) {
@@ -2095,3 +2104,294 @@ test('40. All 5 new showcase presets compile, round-trip, expose expected unifor
     }
   }
 });
+
+test('41. 3D SDF and audio DSP stdlib primitives evaluate accurately and emit GLSL helpers', () => {
+  const sdfProg = `program SdfCheck "SDF Check"
+init { identity { colorspace: RGB; res: 64x64; duration: 1.0; } }
+process {
+  execute {
+    let sp = sd_sphere(x, y, 0.0, 0.5);
+    let bx = sd_round_box(x, y, 0.0, 0.3, 0.3, 0.3, 0.05);
+    let tr = sd_torus(rot2x(x, y, 0.5), rot2y(x, y, 0.5), 0.0, 0.45, 0.15);
+    let d = smin(sp, smin(bx, tr, 0.1), 0.1);
+    let g = smoothstep(0.05, -0.05, d);
+    R = g; G = clamp(op_rep(x, 0.5) + 0.5, 0.0, 1.0); B = max(0.0, sd_octahedron(x, y, 0.0, 0.4));
+  }
+}
+render { mode: visual; format: png; clamp: true; }`;
+  const sdfCompiled = compileFbmsl(sdfProg, 'msls');
+  assert.equal(sdfCompiled.success, true, JSON.stringify(sdfCompiled.diagnostics));
+  const out = new Float64Array(3);
+  sdfCompiled.executor!.evaluateField(0, 0, 0.5, 0.5, 0, {}, out);
+  assert.ok(out[0] > 0.9, 'Center of SDF sphere should be inside (R > 0.9)');
+  const sdfGlsl = compileFbmslToGlsl(sdfCompiled.parseResult.program!);
+  assert.equal(sdfGlsl.success, true, sdfGlsl.error);
+  assert.ok(sdfGlsl.fragmentShader!.includes('fb_sd_sphere('));
+  assert.ok(sdfGlsl.fragmentShader!.includes('fb_sd_torus('));
+  assert.ok(sdfGlsl.fragmentShader!.includes('fb_smin('));
+
+  const dspProg = `@init
+#DspCheck "DSP Check"
+cs=GRAY sr=44100 dur=0.5
+@process
+hz=midi_hz(69.0)
+gate=euclid(0.0,3.0,8.0)
+s1=fold(fm_osc(t,hz,hz*2.0,1.2),1.5)*env_ar(t,0.005,0.2)*gate
+A(t)=bitcrush(soft_clip(cheby(s1,2.0),2.0),8.0)
+@render
+out=audio fmt=wav clamp=on`;
+  const dspCompiled = compileFbmsl(dspProg, 'mslc');
+  assert.equal(dspCompiled.success, true, JSON.stringify(dspCompiled.diagnostics));
+  const buf = dspCompiled.executor!.renderAudioBuffer(1024, 44100, {});
+  let peak = 0;
+  for (let i = 0; i < buf.length; i++) peak = Math.max(peak, Math.abs(buf[i]));
+  assert.ok(peak > 0.05 && peak <= 1.001, `Unexpected DSP peak=${peak}`);
+});
+
+test('42. Multi-pass buffer blocks parse, round-trip, validate errors, and compile to ordered GLSL passes', () => {
+  const mpMsls = `program MpTest "MP Test"
+init { identity { colorspace: RGB; res: 64x64; duration: 2.0; } }
+process {
+  buffer trail {
+    let p = sample_buf(trail, x, y);
+    R = p.r * 0.9 + exp(-r * r * 10.0);
+    G = p.g * 0.9;
+    B = p.b * 0.9 + 0.1;
+  }
+  execute {
+    let c = sample_buf(trail, x, y);
+    R = c.r; G = c.g; B = c.b;
+  }
+}
+render { mode: visual; format: png; clamp: true; }`;
+  const compiled = compileFbmsl(mpMsls, 'msls');
+  assert.equal(compiled.success, true, JSON.stringify(compiled.diagnostics));
+  const prog = compiled.parseResult.program!;
+  assert.equal(prog.process.buffers?.length, 1);
+  assert.equal(isFbmslProgramStatic(prog), false, 'Multi-pass buffer program must be dynamic');
+
+  const rt = parseMsls(serializeMsls(prog));
+  assert.equal(rt.diagnostics.filter((d) => d.severity === 'error').length, 0, JSON.stringify(rt.diagnostics));
+  assert.equal(rt.program?.process.buffers?.length, 1);
+
+  const glsl = compileFbmslToGlsl(prog);
+  assert.equal(glsl.success, true, glsl.error);
+  assert.equal(glsl.usesMultiPass, true);
+  assert.equal(glsl.passes?.length, 2);
+  assert.equal(glsl.passes![0].name, 'trail');
+  assert.equal(glsl.passes![1].isMain, true);
+  assert.ok(glsl.passes![1].fragmentShader.includes('u_buf_0'));
+
+  // Duplicate buffer error
+  const dupProg = mpMsls.replace(
+    '  execute {',
+    '  buffer trail {\n    R = 0.0; G = 0.0; B = 0.0;\n  }\n  execute {'
+  );
+  const dupRes = compileFbmsl(dupProg, 'msls');
+  assert.equal(dupRes.success, false);
+  assert.ok(dupRes.diagnostics.some((d) => d.code === 'FBMSL_DUPLICATE_BUFFER'));
+
+  // Unknown buffer error
+  const unkProg = mpMsls.replace('sample_buf(trail, x, y);', 'sample_buf(missingBuf, x, y);');
+  const unkRes = compileFbmsl(unkProg, 'msls');
+  assert.equal(unkRes.success, false);
+  assert.ok(unkRes.diagnostics.some((d) => d.code === 'FBMSL_UNKNOWN_BUFFER'));
+});
+
+test('43. Colored multi-stroke curves render distinct strokes and encode colored SVG paths', async () => {
+  const { encodeCurveStrokesSvg } = await import('../ide/src/engine/mediaExport');
+  const curveProg = `@init
+#MultiStroke "Multi Stroke"
+cs=RGB res=400x400 dur=2.0
+@process
+sid=s<3.14159 ? 0.0 : 1.0
+ang=s*2.0
+px=cos(ang)*(sid<0.5 ? 0.7 : 0.4)
+py=sin(ang)*(sid<0.5 ? 0.7 : 0.4)
+=> stroke(px,py,sid,sid<0.5 ? 1.0 : 0.0,sid<0.5 ? 0.2 : 0.9,sid<0.5 ? 0.3 : 1.0,2.2)
+@render
+out=curve fmt=svg clamp=off`;
+  const compiled = compileFbmsl(curveProg, 'mslc');
+  assert.equal(compiled.success, true, JSON.stringify(compiled.diagnostics));
+  assert.equal(compiled.executor!.hasColoredStrokes, true);
+  const strokes = compiled.executor!.renderCurveStrokes!(120, 0, {});
+  assert.ok(strokes.length >= 2, `Expected >= 2 strokes, got ${strokes.length}`);
+
+  const svg = encodeCurveStrokesSvg(strokes, 400, 400, 'Multi Stroke');
+  const text = await svg.blob.text();
+  const pathCount = (text.match(/<path\b/g) ?? []).length;
+  assert.ok(pathCount >= 2, `Expected >= 2 <path> elements in SVG, got ${pathCount}`);
+  assert.ok(text.includes('#ff334d') || text.includes('#00e6ff'), 'Expected stroke hex colors in SVG');
+});
+
+test('44. computeExportDimensions supports source, 2x, 1080p, 4K, even alignment, and GPU clamping', async () => {
+  const { computeExportDimensions } = await import('../ide/src/engine/mediaExport');
+  const src = computeExportDimensions(512, 512, { preset: 'source', supersample: 1 }, 4096, false);
+  assert.equal(src.targetWidth, 512);
+  assert.equal(src.renderWidth, 512);
+
+  const twoX = computeExportDimensions(512, 512, { preset: '2x', supersample: 2 }, 4096, false);
+  assert.equal(twoX.targetWidth, 1024);
+  assert.equal(twoX.renderWidth, 2048);
+  assert.equal(twoX.effectiveSupersample, 2);
+
+  const hd = computeExportDimensions(640, 360, { preset: '1080p', supersample: 1 }, 4096, true);
+  assert.equal(hd.targetWidth, 1920);
+  assert.equal(hd.targetHeight, 1080);
+
+  const fourK = computeExportDimensions(513, 513, { preset: '4k', supersample: 4 }, 4096, true);
+  assert.equal(fourK.targetWidth % 2, 0);
+  assert.equal(fourK.targetHeight % 2, 0);
+  assert.equal(fourK.effectiveSupersample, 1);
+  assert.equal(fourK.clampedByGpu, true);
+});
+
+test('45. All 4 new showcase presets (SDF, Euclidean DSP, Multi-Pass Bloom, Prismatic Spirograph) compile and round-trip', () => {
+  const showcaseIds = [
+    'preset-mslc-sdf-sculpture',
+    'preset-mslc-euclid-wavefold',
+    'preset-mslc-multipass-bloom',
+    'preset-mslc-prismatic-spirograph',
+  ];
+  for (const id of showcaseIds) {
+    const preset = PRESET_PROGRAMS.find((p) => p.id === id);
+    assert.ok(preset, `Missing showcase preset ${id}`);
+    const compiled = compileFbmsl(preset.code, preset.variant);
+    assert.equal(compiled.success, true, `${id} failed: ${JSON.stringify(compiled.diagnostics)}`);
+
+    const rt =
+      preset.variant === 'msls'
+        ? parseMsls(serializeMsls(compiled.parseResult.program!))
+        : parseMslc(serializeMslc(compiled.parseResult.program!));
+    assert.equal(
+      rt.diagnostics.filter((d) => d.severity === 'error').length,
+      0,
+      `${id} round-trip failed: ${JSON.stringify(rt.diagnostics)}`
+    );
+
+    if (preset.domain === 'visual') {
+      const glsl = compileFbmslToGlsl(compiled.parseResult.program!);
+      assert.equal(glsl.success, true, `${id} GLSL failed: ${glsl.error}`);
+      if (id === 'preset-mslc-multipass-bloom') {
+        assert.equal(glsl.usesMultiPass, true);
+        assert.equal(glsl.passes?.length, 3);
+      }
+    } else if (preset.domain === 'curve') {
+      assert.equal(compiled.executor!.hasColoredStrokes, true);
+      const strokes = compiled.executor!.renderCurveStrokes!(240, 0.25, {});
+      assert.ok(strokes.length >= 3, `${id} expected >= 3 colored strokes, got ${strokes.length}`);
+    } else if (preset.domain === 'audio') {
+      const samples = compiled.executor!.renderAudioBuffer(4096, 44100, {});
+      let energy = 0;
+      for (let i = 0; i < samples.length; i++) energy += Math.abs(samples[i]);
+      assert.ok(energy > 5, `${id} audio rendered near-silent (energy=${energy})`);
+    }
+  }
+});
+
+test('46. Emmet boilerplates expand to valid zero-error programs in both MSLS and MSLC', () => {
+  const boilerplates = ['!', 'fbmsl', 'vis', 'vis:hsv:640x360', 'vis:gray:256x256', 'aud', 'aud:48000', 'av', 'av:rgb:320x240', 'curve', 'curve:stroke', 'sdf', 'mp', 'fb'];
+  for (const variant of ['msls', 'mslc'] as const) {
+    for (const abbr of boilerplates) {
+      const exp = expandEmmetAbbreviation(abbr, variant);
+      assert.ok(exp, `Expected expansion for ${abbr} (${variant})`);
+      assert.ok(exp!.selStart >= 0 && exp!.selEnd >= exp!.selStart && exp!.selEnd <= exp!.text.length, `Invalid tabstop range for ${abbr} (${variant})`);
+      const compiled = compileFbmsl(exp!.text, variant);
+      const errors = compiled.diagnostics.filter((d) => d.severity === 'error');
+      assert.equal(
+        errors.length,
+        0,
+        `Emmet ${abbr} (${variant}) failed to compile: ${JSON.stringify(errors)}\n${exp!.text}`
+      );
+    }
+  }
+});
+
+test('47. Emmet block/output/DSP abbreviations, modifiers, and autocomplete suggestions work cleanly', () => {
+  const mslsBuf = expandEmmetAbbreviation('buf:glow', 'msls');
+  assert.ok(mslsBuf && mslsBuf.text.includes('buffer glow {') && mslsBuf.text.includes('sample_buf(glow'));
+
+  const mslcFn = expandEmmetAbbreviation('fn:wave(x,t)', 'mslc');
+  assert.ok(mslcFn && mslcFn.text.startsWith('wave(x,t)='));
+
+  const mslsParam = expandEmmetAbbreviation('param:speed=1.5[0..5:0.1]', 'msls');
+  assert.equal(mslsParam?.text, 'param speed = 1.5 in [0, 5] step 0.1;');
+
+  const mslcParam = expandEmmetAbbreviation('p:gain=0.8[0..2:0.05]', 'mslc');
+  assert.equal(mslcParam?.text, '@gain=0.8[0..2:0.05]');
+
+  const tok = getEmmetTokenBeforeCaret('  vis:hsv:512x512', 17);
+  assert.equal(tok.token, 'vis:hsv:512x512');
+  assert.equal(tok.indent, '  ');
+
+  const suggestions = getEmmetSuggestions('vis:hsv', 'msls');
+  assert.ok(suggestions.length > 0 && suggestions[0].abbr === 'vis:hsv');
+
+  const allSuggestions = getEmmetSuggestions('', 'mslc');
+  assert.ok(allSuggestions.length === EMMET_CATALOG.length);
+
+  assert.equal(expandEmmetAbbreviation('not_an_emmet_token_xyz', 'msls'), null);
+  assert.ok(expandEmmetAbbreviation('out:stroke', 'mslc')?.text.includes('stroke('));
+  assert.ok(expandEmmetAbbreviation('euclid', 'msls')?.text.includes('euclid('));
+  assert.ok(expandEmmetAbbreviation('fm', 'mslc')?.text.includes('fm_osc('));
+});
+
+test('48. Folder helper sorts directories first and detects FBMSL source files', () => {
+  const sorted = sortFolderEntries([
+    { name: 'zeta.msls', kind: 'file', relativePath: 'zeta.msls' },
+    { name: 'sketches', kind: 'directory', relativePath: 'sketches', children: [] },
+    { name: 'alpha.mslc', kind: 'file', relativePath: 'alpha.mslc' },
+    { name: 'Audio', kind: 'directory', relativePath: 'Audio', children: [] },
+  ]);
+  assert.deepEqual(
+    sorted.map((e) => e.name),
+    ['Audio', 'sketches', 'alpha.mslc', 'zeta.msls']
+  );
+  assert.equal(isFbmslFilename('wave.msls'), true);
+  assert.equal(isFbmslFilename('synth.MSLC'), true);
+  assert.equal(isFbmslFilename('notes.txt'), false);
+});
+
+test('49. HSL Emmet abbreviations (vis:hsl, av:hsl, out:hsl, hsl) and HSL Iridescent Silk preset work cleanly', () => {
+  for (const variant of ['msls', 'mslc'] as const) {
+    for (const abbr of ['vis:hsl', 'vis:hsl:512x512', 'hsl:vis', 'av:hsl']) {
+      const exp = expandEmmetAbbreviation(abbr, variant);
+      assert.ok(exp, `Expected expansion for ${abbr} (${variant})`);
+      assert.ok(exp!.text.includes('L'), `Expected L channel in ${abbr} (${variant}):\n${exp!.text}`);
+      assert.ok(!/\bV\s*[\(=]/.test(exp!.text), `Unexpected V channel in HSL template ${abbr} (${variant}):\n${exp!.text}`);
+      const compiled = compileFbmsl(exp!.text, variant);
+      const errors = compiled.diagnostics.filter((d) => d.severity === 'error');
+      assert.equal(errors.length, 0, `${abbr} (${variant}) failed: ${JSON.stringify(errors)}`);
+    }
+    const outHsl = expandEmmetAbbreviation('out:hsl', variant);
+    assert.ok(outHsl && outHsl.text.includes('H') && outHsl.text.includes('S') && outHsl.text.includes('L'));
+    const hslCtor = expandEmmetAbbreviation('hsl', variant);
+    assert.ok(hslCtor && hslCtor.text.includes('hsl('));
+  }
+
+  const preset = PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-hsl-silk');
+  assert.ok(preset, 'Missing preset-mslc-hsl-silk');
+  const compiled = compileFbmsl(preset!.code, preset!.variant);
+  assert.equal(compiled.success, true, JSON.stringify(compiled.diagnostics));
+  assert.equal(compiled.parseResult.program!.init.identity.colorSpace, 'HSL');
+
+  const rt = parseMslc(serializeMslc(compiled.parseResult.program!));
+  assert.equal(rt.diagnostics.filter((d) => d.severity === 'error').length, 0);
+
+  const glsl = compileFbmslToGlsl(compiled.parseResult.program!);
+  assert.equal(glsl.success, true, glsl.error);
+  assert.ok(glsl.fragmentShader!.includes('fb_hsl_to_rgb('), 'Expected fb_hsl_to_rgb in GLSL output');
+
+  const px = new Uint8ClampedArray(32 * 32 * 4);
+  compiled.executor!.renderFieldBuffer(32, 32, 0.5, {}, px);
+  let minLum = 255;
+  let maxLum = 0;
+  for (let i = 0; i < px.length; i += 4) {
+    const lum = (px[i] + px[i + 1] + px[i + 2]) / 3;
+    if (lum < minLum) minLum = lum;
+    if (lum > maxLum) maxLum = lum;
+  }
+  assert.ok(maxLum - minLum > 80, `Expected vivid HSL Silk contrast, got ${minLum}..${maxLum}`);
+});
+
+

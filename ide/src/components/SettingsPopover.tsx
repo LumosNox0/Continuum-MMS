@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   Code2,
+  LayoutGrid,
   RotateCcw,
   Search,
   Settings,
@@ -547,7 +548,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                 Workspace View
               </div>
               <div
-                className="grid grid-cols-2 gap-1 p-1 rounded-md border"
+                className="grid grid-cols-3 gap-1 p-1 rounded-md border"
                 style={{
                   backgroundColor: 'var(--bg-canvas)',
                   borderColor: 'var(--border-subtle)',
@@ -556,7 +557,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                 <button
                   type="button"
                   onClick={() => onUpdate({ viewMode: 'studio' })}
-                  className="flex items-center justify-center gap-1.5 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer"
+                  className="flex items-center justify-center gap-1 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer"
                   style={{
                     backgroundColor: prefs.viewMode === 'studio' ? 'var(--bg-elevated)' : 'transparent',
                     color: prefs.viewMode === 'studio' ? 'var(--text-primary)' : 'var(--text-muted)',
@@ -567,15 +568,29 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                 </button>
                 <button
                   type="button"
+                  onClick={() => onUpdate({ viewMode: 'gallery' })}
+                  className="flex items-center justify-center gap-1 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer"
+                  style={{
+                    backgroundColor: prefs.viewMode === 'gallery' ? 'var(--bg-elevated)' : 'transparent',
+                    color: prefs.viewMode === 'gallery' ? 'var(--text-primary)' : 'var(--text-muted)',
+                  }}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  Gallery
+                </button>
+                <button
+                  type="button"
                   onClick={() => onUpdate({ viewMode: 'reference' })}
-                  className="flex items-center justify-center gap-1.5 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer"
+                  title="Language Reference"
+                  aria-label="Language Reference"
+                  className="flex items-center justify-center gap-1 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer"
                   style={{
                     backgroundColor: prefs.viewMode === 'reference' ? 'var(--bg-elevated)' : 'transparent',
                     color: prefs.viewMode === 'reference' ? 'var(--text-primary)' : 'var(--text-muted)',
                   }}
                 >
                   <BookOpen className="w-3.5 h-3.5" />
-                  Reference
+                  Ref
                 </button>
               </div>
             </section>

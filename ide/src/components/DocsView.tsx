@@ -2,6 +2,8 @@ import React, { useMemo, useState } from 'react';
 import { Check, Copy, Search } from 'lucide-react';
 import { MATH_CONSTANTS, STDLIB_DOCS } from '@languages/core/stdlib';
 import { defaultColorSpaceRegistry } from '@languages/core/colorSpaces';
+import { FbmslVariant } from '@languages/core/types';
+import { EMMET_CATALOG, EmmetCategory, expandEmmetAbbreviation } from '../editor/emmet';
 
 const CopyCodeBlock: React.FC<{ title?: string; accent?: string; code: string }> = ({
   title,
@@ -48,6 +50,7 @@ const SECTIONS = [
   { id: 'tips', label: '05 Tips & Recipes' },
   { id: 'diagnostics', label: '06 Diagnostics' },
   { id: 'stdlib', label: '07 Stdlib' },
+  { id: 'emmet', label: '08 Emmet' },
 ];
 
 const TIPS_RECIPES = [
@@ -216,8 +219,13 @@ const DIAGNOSTICS_REF = [
 export const DocsView: React.FC<{ samplesAvailable?: boolean }> = ({ samplesAvailable = true }) => {
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<string>('All');
+  const [emmetQuery, setEmmetQuery] = useState('');
+  const [emmetCategory, setEmmetCategory] = useState<'All' | EmmetCategory>('All');
+  const [emmetVariant, setEmmetVariant] = useState<FbmslVariant>('msls');
+  const [selectedEmmetAbbr, setSelectedEmmetAbbr] = useState<string>('vis');
 
   const categories = ['All', 'Trigonometry', 'Algebra', 'Vector', 'Shaping', 'Synthesis', 'Noise', 'Palette', 'Output'];
+  const emmetCategories: Array<'All' | EmmetCategory> = ['All', 'Boilerplate', 'Blocks', 'Output', 'DSP & SDF'];
   const colorSpaces = defaultColorSpaceRegistry.list();
 
   const filtered = useMemo(() => {
@@ -232,6 +240,28 @@ export const DocsView: React.FC<{ samplesAvailable?: boolean }> = ({ samplesAvai
       );
     });
   }, [query, category]);
+
+  const filteredEmmet = useMemo(() => {
+    const q = emmetQuery.trim().toLowerCase();
+    return EMMET_CATALOG.filter((item) => {
+      if (emmetCategory !== 'All' && item.category !== emmetCategory) return false;
+      if (!q) return true;
+      return (
+        item.abbr.toLowerCase().includes(q) ||
+        (item.aliases ?? []).some((a) => a.toLowerCase().includes(q)) ||
+        item.title.toLowerCase().includes(q) ||
+        item.description.toLowerCase().includes(q) ||
+        item.syntaxExample.toLowerCase().includes(q)
+      );
+    });
+  }, [emmetQuery, emmetCategory]);
+
+  const previewExpansion = useMemo(
+    () =>
+      expandEmmetAbbreviation(selectedEmmetAbbr, emmetVariant) ??
+      expandEmmetAbbreviation('vis', emmetVariant),
+    [selectedEmmetAbbr, emmetVariant]
+  );
 
   return (
     <div className="h-full overflow-auto bg-[var(--bg-canvas)] p-6 md:p-10">
@@ -715,6 +745,140 @@ out=visual fmt=png clamp=on`}
                 ))}
               </tbody>
             </table>
+          </div>
+        </section>
+
+        {/* 08. Emmet Abbreviations & Boilerplate Generator */}
+        <section id="emmet" className="space-y-4 scroll-mt-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                08. Emmet Abbreviations & Boilerplate Expansion
+              </h2>
+              <p className="mt-1 text-xs text-[var(--text-secondary)] max-w-3xl">
+                Type any abbreviation in the editor and press <kbd className="px-1.5 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] font-mono-code text-[10px]">Tab</kbd> (or accept the <code className="font-mono-code text-[var(--syntax-directive)]">emmet</code> entry in autocomplete) to expand full runnable boilerplates or shorthand blocks matching the active <code className="font-mono-code">.msls</code> / <code className="font-mono-code">.mslc</code> variant.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="flex items-center rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-0.5">
+                {(['msls', 'mslc'] as FbmslVariant[]).map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => setEmmetVariant(v)}
+                    className={`px-2 py-1 rounded text-[11px] font-mono-code uppercase cursor-pointer transition-colors ${
+                      emmetVariant === v
+                        ? 'bg-[var(--accent-primary)]/20 text-[var(--syntax-keyword)]'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    .{v}
+                  </button>
+                ))}
+              </div>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={emmetQuery}
+                  onChange={(e) => setEmmetQuery(e.target.value)}
+                  placeholder="Filter abbreviations..."
+                  className="h-8 pl-8 pr-3 rounded bg-[var(--bg-panel)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-primary)]"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {emmetCategories.map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setEmmetCategory(cat)}
+                className={`px-2.5 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+                  emmetCategory === cat
+                    ? 'bg-[var(--accent-primary)]/20 text-[var(--syntax-directive)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)]'
+                }`}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-5 gap-4 items-start">
+            <div className="lg:col-span-3 border border-[var(--border-subtle)] rounded-lg overflow-hidden">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="bg-[var(--bg-panel)] border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                  <tr>
+                    <th className="py-2 px-3 font-medium">Abbr</th>
+                    <th className="py-2 px-3 font-medium">Category</th>
+                    <th className="py-2 px-3 font-medium">Description</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-subtle)]">
+                  {filteredEmmet.map((entry) => {
+                    const active = selectedEmmetAbbr === entry.abbr;
+                    return (
+                      <tr
+                        key={entry.abbr}
+                        onClick={() => setSelectedEmmetAbbr(entry.abbr)}
+                        className={`cursor-pointer transition-colors ${
+                          active ? 'bg-[var(--accent-primary)]/10' : 'hover:bg-[var(--bg-panel)]/70'
+                        }`}
+                      >
+                        <td className="py-2 px-3 whitespace-nowrap">
+                          <code className="font-mono-code text-[var(--syntax-directive)] font-medium">
+                            {entry.abbr}
+                          </code>
+                          {entry.aliases && entry.aliases.length > 0 && (
+                            <span className="ml-1.5 text-[10px] font-mono-code text-[var(--text-muted)]">
+                              ({entry.aliases.join(', ')})
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2 px-3 text-[var(--text-muted)] whitespace-nowrap text-[11px]">
+                          {entry.category}
+                        </td>
+                        <td className="py-2 px-3 text-[var(--text-secondary)]">
+                          <div className="font-medium text-[var(--text-primary)]">{entry.title}</div>
+                          <div className="text-[11px]">{entry.description}</div>
+                          <div className="mt-0.5 font-mono-code text-[10px] text-[var(--text-muted)]">
+                            e.g. {entry.syntaxExample}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="lg:col-span-2 lg:sticky lg:top-6 space-y-2">
+              <div className="text-xs font-medium text-[var(--text-secondary)]">
+                Expanded Preview —{' '}
+                <code className="font-mono-code text-[var(--syntax-directive)]">{selectedEmmetAbbr}</code>{' '}
+                ({emmetVariant.toUpperCase()})
+              </div>
+              <div className="max-h-[62vh] overflow-y-auto rounded-lg">
+                <CopyCodeBlock
+                  title={previewExpansion?.label ?? 'Expansion'}
+                  accent={
+                    emmetVariant === 'msls'
+                      ? 'text-[var(--syntax-keyword)]'
+                      : 'text-[var(--syntax-directive)]'
+                  }
+                  code={previewExpansion?.text ?? ''}
+                />
+              </div>
+              <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                Click any row on the left to preview its expanded code. Modifiers work dynamically — try{' '}
+                <code className="font-mono-code text-[var(--text-secondary)]">vis:hsv:512x512</code>,{' '}
+                <code className="font-mono-code text-[var(--text-secondary)]">buf:glow</code>,{' '}
+                <code className="font-mono-code text-[var(--text-secondary)]">fn:wave(x,t)</code>, or{' '}
+                <code className="font-mono-code text-[var(--text-secondary)]">param:speed=1.5[0..5:0.1]</code>.
+              </p>
+            </div>
           </div>
         </section>
       </div>
