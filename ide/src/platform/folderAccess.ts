@@ -107,6 +107,46 @@ export async function ensureReadWritePermission(
   }
 }
 
+async function assertWritePermission(handle: FileSystemDirectoryHandle): Promise<void> {
+  const ok = await ensureReadWritePermission(handle, true);
+  if (!ok) {
+    throw new Error(
+      `Write permission was denied for "${handle.name}". Re-open the folder and allow editing to save files to your computer.`
+    );
+  }
+}
+
+export function filterFolderEntries(
+  entries: FolderEntry[],
+  query: string
+): { entries: FolderEntry[]; autoExpandPaths: Set<string> } {
+  const q = query.trim().toLowerCase();
+  if (!q) return { entries, autoExpandPaths: new Set() };
+  const autoExpandPaths = new Set<string>();
+
+  const walk = (list: FolderEntry[]): FolderEntry[] => {
+    const out: FolderEntry[] = [];
+    for (const item of list) {
+      if (item.kind === 'directory') {
+        const filteredChildren = walk(item.children ?? []);
+        const dirMatch = item.name.toLowerCase().includes(q);
+        if (dirMatch || filteredChildren.length > 0) {
+          if (filteredChildren.length > 0) autoExpandPaths.add(item.relativePath);
+          out.push({
+            ...item,
+            children: dirMatch && filteredChildren.length === 0 ? item.children : filteredChildren,
+          });
+        }
+      } else if (item.name.toLowerCase().includes(q) || item.relativePath.toLowerCase().includes(q)) {
+        out.push(item);
+      }
+    }
+    return out;
+  };
+
+  return { entries: walk(entries), autoExpandPaths };
+}
+
 function openHandleDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
@@ -222,6 +262,7 @@ export async function createDirectoryInDirectory(
 ): Promise<void> {
   const clean = relativeDirPath.split('/').filter(Boolean).join('/');
   if (!clean) return;
+  await assertWritePermission(rootHandle);
   await resolveDirectoryHandle(rootHandle, clean, true);
 }
 
@@ -305,6 +346,7 @@ export async function writeFileToDirectory(
 ): Promise<number> {
   const { parentPath, name } = splitParentAndName(relativePath);
   if (!name) throw new Error('Invalid file path.');
+  await assertWritePermission(rootHandle);
   const dir = await resolveDirectoryHandle(rootHandle, parentPath, true);
   const fileHandle = await dir.getFileHandle(name, { create: true });
   const writable = await fileHandle.createWritable();
@@ -324,6 +366,7 @@ export async function removeEntryFromDirectory(
 ): Promise<void> {
   const { parentPath, name } = splitParentAndName(relativePath);
   if (!name) throw new Error('Invalid path.');
+  await assertWritePermission(rootHandle);
   const dir = await resolveDirectoryHandle(rootHandle, parentPath, false);
   await dir.removeEntry(name, { recursive: kind === 'directory' });
 }
@@ -369,6 +412,7 @@ export async function moveEntryInDirectory(
   const oldNorm = oldRelativePath.split('/').filter(Boolean).join('/');
   const newNorm = newRelativePath.split('/').filter(Boolean).join('/');
   if (!oldNorm || !newNorm || oldNorm === newNorm) return;
+  await assertWritePermission(rootHandle);
 
   const { parentPath: oldParent, name: oldName } = splitParentAndName(oldNorm);
   const { parentPath: newParent, name: newName } = splitParentAndName(newNorm);

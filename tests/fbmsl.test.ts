@@ -30,6 +30,7 @@ import {
 } from '../ide/src/editor/emmet.ts';
 import {
   createDirectoryInDirectory,
+  filterFolderEntries,
   isFbmslFilename,
   joinRelativePath,
   moveEntryInDirectory,
@@ -2523,4 +2524,23 @@ test('50. Nested folder/file path resolution and full disk CRUD + workspace sync
     (await readDirectoryTree(root)).map((e) => e.name),
     ['shaders']
   );
+
+  // Filter disk tree matches nested files and auto-expands ancestors
+  const filtered = filterFolderEntries(
+    [
+      {
+        name: 'fractals',
+        kind: 'directory',
+        relativePath: 'fractals',
+        children: [{ name: 'kifs.mslc', kind: 'file', relativePath: 'fractals/kifs.mslc' }],
+      },
+      { name: 'wave.msls', kind: 'file', relativePath: 'wave.msls' },
+    ],
+    'kifs'
+  );
+  assert.equal(filtered.entries.length, 1);
+  assert.equal(filtered.entries[0].name, 'fractals');
+  assert.equal(filtered.entries[0].children?.length, 1);
+  assert.equal(filtered.entries[0].children![0].name, 'kifs.mslc');
+  assert.equal(filtered.autoExpandPaths.has('fractals'), true);
 });

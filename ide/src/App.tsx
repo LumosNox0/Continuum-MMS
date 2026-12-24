@@ -103,6 +103,17 @@ const WORKSPACE_STORAGE_KEY = 'continuum-workspace-tree-v2';
 const LAYOUT_STORAGE_KEY = 'continuum-layout-v1';
 const SNAPSHOTS_STORAGE_KEY = 'continuum-param-snapshots-v1';
 const KEYFRAMES_STORAGE_KEY = 'continuum-keyframes-v1';
+const AUTO_SAVE_STORAGE_KEY = 'continuum-autosave-v1';
+
+function loadAutoSavePref(): boolean {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(AUTO_SAVE_STORAGE_KEY) : null;
+    if (raw === 'false') return false;
+  } catch {
+    // ignore
+  }
+  return true;
+}
 
 const DEFAULT_SIDEBAR_WIDTH = 256;
 const DEFAULT_EDITOR_RATIO = 0.54;
@@ -275,6 +286,8 @@ export default function App() {
   const [openedFolder, setOpenedFolder] = useState<OpenedFolder | null>(null);
   const [pendingFolderHandle, setPendingFolderHandle] = useState<FileSystemDirectoryHandle | null>(null);
   const [savedSnapshots, setSavedSnapshots] = useState<Record<string, string>>({});
+  const [autoSaveEnabled, setAutoSaveEnabled] = useState<boolean>(() => loadAutoSavePref());
+  const [diskSaveState, setDiskSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [folderError, setFolderError] = useState<string | null>(null);
   const [layout, setLayout] = useState<LayoutPrefs>(() => loadLayoutPrefs());
   const [snapshotsByProgram, setSnapshotsByProgram] = useState<SnapshotStore>(() =>
@@ -298,6 +311,15 @@ export default function App() {
       // ignore
     }
   }, [layout]);
+
+  // Persist auto-save preference
+  useEffect(() => {
+    try {
+      localStorage.setItem(AUTO_SAVE_STORAGE_KEY, autoSaveEnabled ? 'true' : 'false');
+    } catch {
+      // ignore
+    }
+  }, [autoSaveEnabled]);
 
   // Persist parameter snapshots
   useEffect(() => {
@@ -466,7 +488,7 @@ export default function App() {
     for (const f of customPrograms) {
       const snap = savedSnapshots[f.id];
       const current = f.id === activeProgram.id ? code : f.code;
-      if (snap !== undefined ? current !== snap : Boolean(openedFolder)) {
+      if (snap !== undefined ? current !== snap : !f.diskPath) {
         dirty.add(f.id);
       }
     }
@@ -474,7 +496,17 @@ export default function App() {
       dirty.add(activeProgram.id);
     }
     return dirty;
-  }, [customPrograms, savedSnapshots, activeProgram, code, openedFolder]);
+  }, [customPrograms, savedSnapshots, activeProgram, code]);
+
+  const dirtyDiskPaths = useMemo(() => {
+    const set = new Set<string>();
+    for (const f of customPrograms) {
+      if (f.diskPath && dirtyFileIds.has(f.id)) {
+        set.add(f.diskPath);
+      }
+    }
+    return set;
+  }, [customPrograms, dirtyFileIds]);
 
   // Switch active document immediately without debounce lag
   useEffect(() => {
@@ -500,15 +532,57 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [code, debouncedCode]);
 
+  // Persist only unlinked scratch files so real computer files are never duplicated in localStorage
   useEffect(() => {
+    const scratchFiles = customPrograms.filter((p) => !p.diskPath);
     const payload: PersistedWorkspaceState = {
       version: 2,
-      folders,
-      files: customPrograms,
-      expandedFolderIds,
+      folders: openedFolder ? [] : folders,
+      files: scratchFiles,
+      expandedFolderIds: openedFolder ? [] : expandedFolderIds,
     };
     platform.preferences.write(WORKSPACE_STORAGE_KEY, payload);
-  }, [folders, customPrograms, expandedFolderIds]);
+  }, [folders, customPrograms, expandedFolderIds, openedFolder]);
+
+  // Debounced auto-save directly to disk for files linked to the opened computer folder
+  useEffect(() => {
+    if (!openedFolder || !autoSaveEnabled) return;
+    if (activeProgram.isPreset || !activeProgram.diskPath) return;
+    const snap = savedSnapshots[activeProgram.id];
+    if (snap === undefined || code === snap) return;
+
+    const rootHandle = openedFolder.handle;
+    const progId = activeProgram.id;
+    const targetPath = activeProgram.diskPath;
+    const contentToSave = code;
+    let cancelled = false;
+
+    const timer = window.setTimeout(() => {
+      setDiskSaveState('saving');
+      void (async () => {
+        try {
+          await writeFileToDirectory(rootHandle, targetPath, contentToSave);
+          if (cancelled) return;
+          setSavedSnapshots((prev) => ({ ...prev, [progId]: contentToSave }));
+          setDiskSaveState('saved');
+          setFolderError(null);
+        } catch (err) {
+          if (cancelled) return;
+          setDiskSaveState('error');
+          setFolderError(
+            err instanceof Error
+              ? err.message
+              : `Auto-save failed for ${targetPath}.`
+          );
+        }
+      })();
+    }, 600);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [openedFolder, autoSaveEnabled, activeProgram.id, activeProgram.isPreset, activeProgram.diskPath, code, savedSnapshots]);
 
   const activePackStatus = packStatus[activeProgram.variant];
   const activePack = packRegistry.get(activeProgram.variant);
@@ -857,8 +931,12 @@ export default function App() {
           await renameEntryInDirectory(openedFolder.handle, oldDirPath, name, 'directory');
           const entries = await readDirectoryTree(openedFolder.handle);
           setOpenedFolder((prev) => (prev ? { ...prev, entries } : prev));
-        } catch {
-          // Folder may only exist virtually until saved; keep UI rename intact
+          setDiskSaveState('saved');
+        } catch (err) {
+          setDiskSaveState('error');
+          setFolderError(
+            err instanceof Error ? err.message : `Could not rename folder ${oldDirPath} on disk.`
+          );
         }
       })();
     }
@@ -904,8 +982,12 @@ export default function App() {
           await renameEntryInDirectory(openedFolder.handle, oldRelPath, filename, 'file');
           const entries = await readDirectoryTree(openedFolder.handle);
           setOpenedFolder((prev) => (prev ? { ...prev, entries } : prev));
-        } catch {
-          // File may not have been saved to disk yet
+          setDiskSaveState('saved');
+        } catch (err) {
+          setDiskSaveState('error');
+          setFolderError(
+            err instanceof Error ? err.message : `Could not rename ${oldRelPath} on disk.`
+          );
         }
       })();
     }
@@ -937,8 +1019,12 @@ export default function App() {
             await moveEntryInDirectory(openedFolder.handle, oldDirPath, newDirPath, 'directory');
             const entries = await readDirectoryTree(openedFolder.handle);
             setOpenedFolder((prev) => (prev ? { ...prev, entries } : prev));
-          } catch {
-            // Virtual-only folder
+            setDiskSaveState('saved');
+          } catch (err) {
+            setDiskSaveState('error');
+            setFolderError(
+              err instanceof Error ? err.message : `Could not move folder ${oldDirPath} on disk.`
+            );
           }
         })();
       }
@@ -960,8 +1046,12 @@ export default function App() {
             await moveEntryInDirectory(openedFolder.handle, oldRelPath, newRelPath, 'file');
             const entries = await readDirectoryTree(openedFolder.handle);
             setOpenedFolder((prev) => (prev ? { ...prev, entries } : prev));
-          } catch {
-            // Virtual-only file
+            setDiskSaveState('saved');
+          } catch (err) {
+            setDiskSaveState('error');
+            setFolderError(
+              err instanceof Error ? err.message : `Could not move ${oldRelPath} on disk.`
+            );
           }
         })();
       }
@@ -980,7 +1070,11 @@ export default function App() {
         ? null
         : source.parentId ?? null;
     const filename = generateUniqueCopyFilename(source.filename, parentId, customPrograms);
-    const relPath = getFileRelativePath({ filename, parentId, isPreset: false }, folders);
+    const parentDiskDir =
+      openedFolder && source.diskPath ? splitParentAndName(source.diskPath).parentPath : '';
+    const relPath = openedFolder
+      ? joinRelativePath(parentDiskDir, filename)
+      : getFileRelativePath({ filename, parentId, isPreset: false }, folders);
     const newId = makeFileId();
     const next: WorkspaceProgram = {
       id: newId,
@@ -1000,13 +1094,17 @@ export default function App() {
     updatePrefs({ viewMode: 'studio' });
 
     if (openedFolder) {
+      setDiskSaveState('saving');
       void (async () => {
         try {
           await writeFileToDirectory(openedFolder.handle, relPath, source.code);
           setSavedSnapshots((prev) => ({ ...prev, [newId]: source.code }));
           const entries = await readDirectoryTree(openedFolder.handle);
           setOpenedFolder((prev) => (prev ? { ...prev, entries } : prev));
+          setDiskSaveState('saved');
+          setFolderError(null);
         } catch (err) {
+          setDiskSaveState('error');
           setFolderError(err instanceof Error ? err.message : `Could not save ${relPath} on disk.`);
         }
       })();
@@ -1021,12 +1119,16 @@ export default function App() {
       idx++;
       filename = `program-${idx}.${variant}`;
     }
+    if (openedFolder) {
+      void handleCreateDiskFile('', filename);
+      return;
+    }
     handleCreateFileInFolder(filename, null);
   };
 
   const handleDeleteFile = (id: string) => {
     const target = customPrograms.find((p) => p.id === id);
-    const relPath = target ? target.diskPath ?? getFileRelativePath(target, folders) : '';
+    const relPath = target?.diskPath ?? '';
     setCustomPrograms((prev) => prev.filter((p) => p.id !== id));
     setSavedSnapshots((prev) => {
       if (!(id in prev)) return prev;
@@ -1047,8 +1149,12 @@ export default function App() {
           await removeEntryFromDirectory(openedFolder.handle, relPath, 'file');
           const entries = await readDirectoryTree(openedFolder.handle);
           setOpenedFolder((prev) => (prev ? { ...prev, entries } : prev));
-        } catch {
-          // File may not have been persisted to disk
+          setDiskSaveState('saved');
+        } catch (err) {
+          setDiskSaveState('error');
+          setFolderError(
+            err instanceof Error ? err.message : `Could not delete ${relPath} from disk.`
+          );
         }
       })();
     }
@@ -1073,8 +1179,12 @@ export default function App() {
           await removeEntryFromDirectory(openedFolder.handle, relDir, 'directory');
           const entries = await readDirectoryTree(openedFolder.handle);
           setOpenedFolder((prev) => (prev ? { ...prev, entries } : prev));
-        } catch {
-          // Folder may only exist virtually
+          setDiskSaveState('saved');
+        } catch (err) {
+          setDiskSaveState('error');
+          setFolderError(
+            err instanceof Error ? err.message : `Could not delete folder ${relDir} from disk.`
+          );
         }
       })();
     }
@@ -1319,9 +1429,90 @@ export default function App() {
       );
       const entries = await readDirectoryTree(openedFolder.handle);
       setOpenedFolder((prev) => (prev ? { ...prev, entries } : prev));
+      setDiskSaveState('saved');
       return { ok: true };
     } catch (err) {
+      setDiskSaveState('error');
       return { ok: false, error: err instanceof Error ? err.message : 'Unable to rename.' };
+    }
+  };
+
+  const handleMoveDiskEntry = async (
+    oldRelPath: string,
+    targetDirPath: string,
+    kind: 'file' | 'directory'
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!openedFolder) return { ok: false, error: 'No folder linked.' };
+    const { parentPath: oldParent, name } = splitParentAndName(oldRelPath);
+    if (!name) return { ok: false, error: 'Invalid path.' };
+    if (oldParent === targetDirPath) return { ok: true };
+    if (kind === 'directory' && (targetDirPath === oldRelPath || targetDirPath.startsWith(`${oldRelPath}/`))) {
+      return { ok: false, error: 'Cannot move a folder into itself.' };
+    }
+    const newRelPath = joinRelativePath(targetDirPath, name);
+    setDiskSaveState('saving');
+    try {
+      await moveEntryInDirectory(openedFolder.handle, oldRelPath, newRelPath, kind);
+      setCustomPrograms((prev) =>
+        prev.map((p) => {
+          if (kind === 'file' && p.diskPath === oldRelPath) {
+            return { ...p, diskPath: newRelPath, updatedAt: Date.now() };
+          }
+          if (kind === 'directory' && p.diskPath && p.diskPath.startsWith(`${oldRelPath}/`)) {
+            return { ...p, diskPath: newRelPath + p.diskPath.slice(oldRelPath.length) };
+          }
+          return p;
+        })
+      );
+      const entries = await readDirectoryTree(openedFolder.handle);
+      setOpenedFolder((prev) => (prev ? { ...prev, entries } : prev));
+      setDiskSaveState('saved');
+      setFolderError(null);
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to move item on disk.';
+      setDiskSaveState('error');
+      setFolderError(msg);
+      return { ok: false, error: msg };
+    }
+  };
+
+  const handleSaveScratchFile = async (id: string) => {
+    const file = customPrograms.find((p) => p.id === id);
+    if (!file) return;
+    const currentCode = file.id === activeProgram.id ? code : file.code;
+    const payload = buildNativeExportPayload(file.filename, file.variant, currentCode);
+
+    if (!openedFolder) {
+      try {
+        const result = await saveSingleFileFallback(payload.filename, payload.content);
+        if (result.saved) {
+          setSavedSnapshots((prev) => ({ ...prev, [file.id]: currentCode }));
+        }
+      } catch (err) {
+        setFolderError(err instanceof Error ? err.message : `Could not save ${file.filename}.`);
+      }
+      return;
+    }
+
+    setDiskSaveState('saving');
+    try {
+      await writeFileToDirectory(openedFolder.handle, payload.filename, payload.content);
+      const entries = await readDirectoryTree(openedFolder.handle);
+      setOpenedFolder((prev) => (prev ? { ...prev, entries } : prev));
+      setCustomPrograms((prev) =>
+        prev.map((p) =>
+          p.id === file.id
+            ? { ...p, code: currentCode, diskPath: payload.filename, parentId: null, updatedAt: Date.now() }
+            : p
+        )
+      );
+      setSavedSnapshots((prev) => ({ ...prev, [file.id]: currentCode }));
+      setDiskSaveState('saved');
+      setFolderError(null);
+    } catch (err) {
+      setDiskSaveState('error');
+      setFolderError(err instanceof Error ? err.message : `Could not save ${payload.filename} to disk.`);
     }
   };
 
@@ -1341,8 +1532,10 @@ export default function App() {
           return p.diskPath !== relativePath && !p.diskPath.startsWith(`${relativePath}/`);
         })
       );
+      setDiskSaveState('saved');
       return { ok: true };
     } catch (err) {
+      setDiskSaveState('error');
       setFolderError(err instanceof Error ? err.message : 'Unable to delete from disk.');
       return { ok: false, error: err instanceof Error ? err.message : 'Unable to delete.' };
     }
@@ -1388,6 +1581,7 @@ export default function App() {
       cancellable: false,
     });
     try {
+      setDiskSaveState('saving');
       job.update({ status: 'saving', progress: 65 });
       const byteSize = await writeFileToDirectory(
         openedFolder.handle,
@@ -1397,6 +1591,7 @@ export default function App() {
       const entries = await readDirectoryTree(openedFolder.handle);
       setOpenedFolder((prev) => (prev ? { ...prev, entries } : prev));
       setFolderError(null);
+      setDiskSaveState('saved');
 
       if (activeProgram.isPreset) {
         // Promote saved preset copy into editable workspace linked to diskPath
@@ -1438,6 +1633,8 @@ export default function App() {
       }
       job.complete(`${openedFolder.name}/${targetRelPath}`, byteSize);
     } catch (err) {
+      setDiskSaveState('error');
+      setFolderError(err instanceof Error ? err.message : `Could not save ${targetRelPath} to disk.`);
       job.fail(err);
     }
   };
@@ -1462,6 +1659,7 @@ export default function App() {
       cancellable: false,
     });
     try {
+      setDiskSaveState('saving');
       job.update({ status: 'saving', progress: 50 });
       const summary = await syncWorkspaceToDirectory(openedFolder.handle, folders, filesToSave);
       const entries = await readDirectoryTree(openedFolder.handle);
@@ -1482,11 +1680,14 @@ export default function App() {
         return next;
       });
       setFolderError(null);
+      setDiskSaveState('saved');
       job.complete(
         `${openedFolder.name}: ${summary.folderCount} folder(s), ${summary.fileCount} file(s)`,
         summary.bytes
       );
     } catch (err) {
+      setDiskSaveState('error');
+      setFolderError(err instanceof Error ? err.message : 'Unable to save all files to disk.');
       job.fail(err);
     }
   };
@@ -1526,6 +1727,12 @@ export default function App() {
     const finalName = validateNodeName(filename, 'file', targetParent, folders, customPrograms).valid
       ? filename
       : generateUniqueCopyFilename(filename, targetParent, customPrograms);
+    const parentDiskDir =
+      openedFolder && activeProgram.diskPath
+        ? splitParentAndName(activeProgram.diskPath).parentPath
+        : '';
+    const relPath = openedFolder ? joinRelativePath(parentDiskDir, finalName) : undefined;
+    const outputCode = result.output;
     const next: WorkspaceProgram = {
       id,
       name: `${activeProgram.name} (${target.toUpperCase()})`,
@@ -1533,12 +1740,32 @@ export default function App() {
       variant: target,
       domain: effectiveMediaKind,
       parentId: targetParent,
-      code: result.output,
+      diskPath: relPath,
+      code: outputCode,
       updatedAt: Date.now(),
     };
     setCustomPrograms((prev) => [...prev, next]);
     setActiveId(id);
     setConvertNotice(warnings);
+
+    if (openedFolder && relPath) {
+      setDiskSaveState('saving');
+      void (async () => {
+        try {
+          await writeFileToDirectory(openedFolder.handle, relPath, outputCode);
+          setSavedSnapshots((prev) => ({ ...prev, [id]: outputCode }));
+          const entries = await readDirectoryTree(openedFolder.handle);
+          setOpenedFolder((prev) => (prev ? { ...prev, entries } : prev));
+          setDiskSaveState('saved');
+          setFolderError(null);
+        } catch (err) {
+          setDiskSaveState('error');
+          setFolderError(
+            err instanceof Error ? err.message : `Could not save converted file ${relPath} to disk.`
+          );
+        }
+      })();
+    }
   };
 
   const handleInsertSnippet = (snippet: string) => {
@@ -1810,6 +2037,10 @@ export default function App() {
               openedFolder={openedFolder ? { name: openedFolder.name, entries: openedFolder.entries } : null}
               pendingFolderName={pendingFolderHandle?.name ?? null}
               dirtyFileIds={dirtyFileIds}
+              dirtyDiskPaths={dirtyDiskPaths}
+              autoSaveEnabled={autoSaveEnabled}
+              onToggleAutoSave={() => setAutoSaveEnabled((v) => !v)}
+              diskSaveState={diskSaveState}
               folderError={folderError}
               onOpenFolder={() => void handleOpenFolder()}
               onReconnectFolder={() => void handleReconnectFolder()}
@@ -1822,7 +2053,9 @@ export default function App() {
               onCreateDiskFile={handleCreateDiskFile}
               onCreateDiskFolder={handleCreateDiskFolder}
               onRenameDiskEntry={handleRenameDiskEntry}
+              onMoveDiskEntry={handleMoveDiskEntry}
               onDeleteDiskEntry={handleDeleteDiskEntry}
+              onSaveScratchFile={(id) => void handleSaveScratchFile(id)}
             />
             <div
               role="separator"
