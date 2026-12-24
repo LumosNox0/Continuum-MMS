@@ -1,4 +1,8 @@
 {
   "name": "Continuum-MMS",
-  "description": "Mathematical Media System IDE featuring MSLS (Standard) and MSLC (Compact) languages, bidirectional transpilation, IR compilation, and live visual, audio, and parametric synthesis."
+  "description": "Mathematical Media System IDE featuring MSLS (Standard) and MSLC (Compact) languages, bidirectional transpilation, IR compilation, and live visual, audio, and parametric synthesis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }
