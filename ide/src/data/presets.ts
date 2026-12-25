@@ -74,6 +74,19 @@ process {
   }
 }
 
+post {
+  kernel glow_k = k_gauss(2, 1.1);
+  mask crest = smoothstep(0.56, 0.94, luma(in));
+
+  stage bloom mask crest blend {
+    out = in + convolve(in, glow_k) * 0.28;
+  }
+
+  stage edge_crisp channels R, G, B blend {
+    out = mix(in, convolve(in, k_sharpen(0.45)), 0.25);
+  }
+}
+
 render {
   mode: visual;
   format: png;
@@ -115,6 +128,16 @@ process {
     luma(x, y, t) = clamp(n * 0.92 + 0.06, 0.0, 1.0);
     chroma_u(x, y, t) = sin(x * 2.5 + t * 0.7) * 0.28;
     chroma_v(x, y, t) = cos(y * 2.5 - t * 0.5) * 0.28;
+  }
+}
+
+post {
+  kernel luma_sharp = k_sharpen(0.35);
+  stage soften_chroma channels U, V blend {
+    out = blur(in, 2, 1.0);
+  }
+  stage crisp_luma channels Y blend {
+    out = mix(in, convolve(in, luma_sharp), 0.45);
   }
 }
 
@@ -169,6 +192,13 @@ process {
   }
 }
 
+post {
+  mask print_edge = smoothstep(0.08, 0.42, edge_mag(in));
+  stage ink_bleed mask print_edge blend {
+    out = mix(in, convolve(in, k_box(3)), 0.16);
+  }
+}
+
 render {
   mode: visual;
   format: canvas;
@@ -202,6 +232,12 @@ idx=floor(clamp(wave*5.99,0.0,5.0))
 edge=max(abs(fx),abs(fy))
 H=edge>0.44 ? 0x090d16 : swatches[idx]
 
+@post
+mask grout=smoothstep(0.18,0.52,edge_mag(in))
+stage tile_crisp mask=grout blend {
+  out=mix(in,convolve(in,k_sharpen(0.45)),0.35)
+}
+
 @render
 out=visual fmt=canvas clamp=on`,
   },
@@ -233,6 +269,15 @@ hueDrift=0.56+fabric*0.34+0.08*sin(phase+r*2)
 H(x,y,t)=fract(hueDrift)
 S(x,y,t)=clamp(sheen-highlight*0.32+0.12*(1-r),0.18,0.96)
 L(x,y,t)=clamp(0.11+fabric*0.44+highlight*0.3,0.05,0.92)
+
+@post
+mask silk_sheen=smoothstep(0.48,0.88,luma(in))
+stage glow_blur mask=silk_sheen blend {
+  out=in+blur(in,2,1.1)*0.24
+}
+stage sat_lift ch=S blend {
+  out=hsl(H,clamp(S*1.12,0,1),L)
+}
 
 @render
 out=visual fmt=png clamp=on`,
@@ -320,6 +365,15 @@ if escaped==1{
   R(x,y)=clamp(mix(0.012,ice_r,in_glow)+aqua*0.14,0,1)
   G(x,y)=clamp(mix(0.024,ice_g,in_glow)+aqua*0.64,0,1)
   B(x,y)=clamp(mix(0.046,ice_b,in_glow)+aqua*0.74,0,1)
+}
+
+@post
+mask shore_hi=smoothstep(0.76,0.98,luma(in))
+stage shoreline_halo mask=shore_hi blend {
+  out=mix(in,in+blur(in,2,1.15)*0.22,0.75)
+}
+stage tonal_polish blend {
+  out=clamp(pow(in,0.98)*1.02,0,1)
 }
 
 @render
@@ -468,6 +522,12 @@ if r<0.875 then {
   B=clamp(gb+rim_glow*0.45,0.0,1.0)
 }
 
+@post
+mask stained_hi=smoothstep(0.55,0.92,luma(in))
+stage backlit_halo mask=stained_hi blend {
+  out=in+blur(in,3,1.4)*0.26
+}
+
 @render
 out=visual fmt=png clamp=on`,
   },
@@ -547,6 +607,15 @@ rb=cb+sg
 R=clamp(pow(max(rr,0.0),0.92),0.0,1.0)
 G=clamp(pow(max(rg,0.0),0.92),0.0,1.0)
 B=clamp(pow(max(rb,0.0),0.92),0.0,1.0)
+
+@post
+mask nebula_bright=smoothstep(0.45,0.92,luma(in))
+stage cosmic_bloom mask=nebula_bright blend {
+  out=in+blur(in,3,1.45)*0.30
+}
+stage edge_relief blend {
+  out=mix(in,convolve(in,k_sharpen(0.32)),0.22)
+}
 
 @render
 out=visual fmt=png clamp=on`,
@@ -640,6 +709,15 @@ R=clamp(R*vig+gold_wire*0.22,0.0,1.0)
 G=clamp(G*vig+gold_wire*0.16,0.0,1.0)
 B=clamp(B*vig+gold_wire*0.05,0.0,1.0)
 
+@post
+mask gilt_glint=smoothstep(0.62,0.96,luma(in))
+stage gold_halo mask=gilt_glint blend {
+  out=in+blur(in,2,1.1)*0.25
+}
+stage micro_bevel blend {
+  out=mix(in,convolve(in,k_sharpen(0.45)),0.28)
+}
+
 @render
 out=visual fmt=png clamp=on`,
   },
@@ -677,6 +755,11 @@ R=clamp(prevCol.r*decay+d1*0.95+d2*0.18,0,1)
 G=clamp(prevCol.g*(decay-0.015)+d1*0.42+d2*0.78,0,1)
 B=clamp(prevCol.b*(decay+0.005)+d1*0.85+d2*1,0,1)
 
+@post
+stage ink_smear blend {
+  out=mix(in,motion_blur(in,5,0.65),0.34)
+}
+
 @render
 out=visual fmt=png clamp=on`,
   },
@@ -709,6 +792,12 @@ ring=exp(-abs(dist-0.14-md*0.08)*28)*(0.35+ripple*0.65)
 R=clamp(prevCol.r*trail+brush*0.28+ring*(0.55+md*0.45),0,1)
 G=clamp(prevCol.g*trail+brush*0.78+ring*0.42,0,1)
 B=clamp(prevCol.b*(trail+0.01)+brush*1+ring*0.92,0,1)
+
+@post
+mask ripple_hi=smoothstep(0.28,0.82,luma(in))
+stage soft_bloom mask=ripple_hi blend {
+  out=in+blur(in,2,1.1)*0.24
+}
 
 @render
 out=visual fmt=png clamp=on`,
@@ -744,6 +833,12 @@ fb_b=0.5+0.5*cos(r*7-t*1.4+4.2+wave*0.8)
 R=has_img>0.5?sr.r:fb_r
 G=has_img>0.5?sg.g:fb_g
 B=has_img>0.5?sb.b:fb_b
+
+@post
+mask facet_edge=smoothstep(0.08,0.45,edge_mag(in))
+stage prism_sharpen mask=facet_edge blend {
+  out=mix(in,convolve(in,k_sharpen(0.65)),0.38)
+}
 
 @render
 out=visual fmt=png clamp=on`,
@@ -818,6 +913,15 @@ R=hit>0.5?mat_r:bg_r
 G=hit>0.5?mat_g:bg_g
 B=hit>0.5?mat_b:bg_b
 
+@post
+mask spec_hi=smoothstep(0.68,0.98,luma(in))
+stage studio_bloom mask=spec_hi blend {
+  out=in+blur(in,3,1.35)*0.28
+}
+stage rim_crisp blend {
+  out=mix(in,convolve(in,k_sharpen(0.35)),0.22)
+}
+
 @render
 out=visual fmt=png clamp=on`,
   },
@@ -882,6 +986,12 @@ R=0.02+sharp.r*0.95+halo.r*bloom
 G=0.03+sharp.g*0.95+halo.g*bloom
 B=0.06+sharp.b*0.95+halo.b*bloom
 
+@post
+mask peak_glow=smoothstep(0.52,0.95,luma(in))
+stage gauss_halo mask=peak_glow blend {
+  out=in+blur(in,3,1.5)*0.28
+}
+
 @render
 out=visual fmt=png clamp=on`,
   },
@@ -926,6 +1036,17 @@ sub=sin(TAU*root*0.5*t)*0.16
 fade=smoothstep(0,0.06,t)*(1-smoothstep(dur-0.25,dur,t))
 mix_sig=(bell*0.56+echo*shimmer+pad+sub)*fade
 => tanh(mix_sig*1.35)*0.86
+
+@post
+stage reverb_tail blend {
+  out=delay_echo(sig,0.19,0.42,0.28)
+}
+stage warm_air blend {
+  out=lowpass(sig,4600)
+}
+stage master_lim blend {
+  out=limiter(sig,0.9)
+}
 
 @render
 out=audio fmt=wav clamp=on`,
@@ -987,6 +1108,17 @@ delay=t>sixteenth*3.0 ? sin(TAU*notes[d_idx]*2.0*d_t)*exp(-d_st*14.0)*0.16*gates
 fade=smoothstep(0.0,0.02,t)*(1.0-smoothstep(dur-0.08,dur,t))
 => tanh((bass+kick+hat+delay)*drive)*fade*0.85
 
+@post
+stage acid_drive blend {
+  out=saturate(sig,1.55)
+}
+stage tight_low blend {
+  out=lowpass(sig,5200)
+}
+stage master_lim blend {
+  out=limiter(sig,0.92)
+}
+
 @render
 out=audio fmt=wav clamp=on`,
   },
@@ -1022,6 +1154,18 @@ lead=fold(fm_osc(t,leadHz,leadHz*2.0,1.8*envL)*envL,foldAmt)
 bass=cheby(sin(TAU*bassHz*t),2.0)*0.65*envB
 mix=soft_clip(lead*0.58+bass*0.72,drive)
 A(t)=bitcrush(mix,crushBits)*0.82
+
+@post
+kernel fir_smooth=norm([1,2,3,2,1])
+stage fir_tame blend {
+  out=convolve_audio(sig,fir_smooth)
+}
+stage slap_echo blend {
+  out=delay_echo(sig,0.14,0.34,0.22)
+}
+stage master_lim blend {
+  out=limiter(sig,0.9)
+}
 
 @render
 out=audio fmt=wav clamp=on`,
@@ -1086,6 +1230,15 @@ sub=sin(TAU*root*0.5*t)*(0.18+0.12*pulse)
 fade=smoothstep(0.0,0.04,t)*(1.0-smoothstep(dur-0.12,dur,t))
 => tanh((pad+bell+sub)*1.15)*fade*0.85
 
+@post
+mask aurora_glow=smoothstep(0.42,0.88,luma(in))
+stage shimmer_bloom mask=aurora_glow blend {
+  out=in+blur(in,3,1.35)*0.26
+}
+stage sky_air blend {
+  out=delay_echo(sig,0.22,0.38,0.24)
+}
+
 @render
 out=av fmt=png clamp=on`,
   },
@@ -1131,6 +1284,15 @@ B=clamp(cb*vig,0,1)
 fade=smoothstep(0,0.04,t)*(1-smoothstep(dur-0.1,dur,t))
 => tanh((audio_acc+drone)*0.85)*fade*0.82
 
+@post
+mask corona_hi=smoothstep(0.55,0.96,luma(in))
+stage solar_bloom mask=corona_hi blend {
+  out=in+blur(in,2,1.2)*0.30
+}
+stage chime_echo blend {
+  out=delay_echo(sig,0.24,0.36,0.22)
+}
+
 @render
 out=av fmt=png clamp=on`,
   },
@@ -1172,6 +1334,15 @@ hat=(hash(floor(t*sr*0.5),1.0)*2.0-1.0)*exp(-mod(t+0.25,0.5)*34.0)*0.16
 fade=smoothstep(0.0,0.04,t)*(1.0-smoothstep(dur-0.12,dur,t))
 => tanh((kick+arp+hat)*1.25)*fade*0.85
 
+@post
+mask prism_hi=smoothstep(0.50,0.92,luma(in))
+stage prism_glow mask=prism_hi blend {
+  out=in+blur(in,2,1.1)*0.26
+}
+stage bass_glue blend {
+  out=saturate(sig,1.35)
+}
+
 @render
 out=av fmt=png clamp=on`,
   },
@@ -1211,6 +1382,15 @@ tone=0
 for h=1 to 4{tone=tone+sin(omega_t*h)/h}
 => clamp(tone*0.36*decay,-1,1)
 
+@post
+mask pulse_ring=smoothstep(0.35,0.85,luma(in))
+stage pulse_halo mask=pulse_ring blend {
+  out=in+blur(in,2,1.05)*0.24
+}
+stage synth_echo blend {
+  out=delay_echo(sig,0.16,0.36,0.24)
+}
+
 @render
 out=av fmt=png clamp=on`,
   },
@@ -1243,6 +1423,14 @@ tone_x=sin(TAU*base_f*kx*t+phase+t*0.45)
 tone_y=sin(TAU*base_f*ky*t)
 fade=smoothstep(0.0,0.05,t)*(1.0-smoothstep(dur-0.15,dur,t))
 => (tone_x*0.48+tone_y*0.48)*fade*0.62
+
+@post
+stage warm_lp blend {
+  out=lowpass(sig,2800)
+}
+stage master_lim blend {
+  out=limiter(sig,0.88)
+}
 
 @render
 out=curve fmt=png clamp=off`,
@@ -1281,6 +1469,14 @@ repeat(terms){
 }
 fade=smoothstep(0.0,0.04,t)*(1.0-smoothstep(dur-0.12,dur,t))
 => clamp(a_sum*0.42,-1.0,1.0)*fade
+
+@post
+stage analog_warm blend {
+  out=lowpass(sig,3400)
+}
+stage soft_lim blend {
+  out=limiter(sig,0.9)
+}
 
 @render
 out=curve fmt=png clamp=off`,
@@ -1321,6 +1517,14 @@ voice_y=sin(TAU*root*ratio_y*t+PI*0.5)*0.5+sin(TAU*root*(ratio_y+1.008)*t)*(0.28
 sub=sin(TAU*root*t)*0.35
 fade=smoothstep(0,0.05,t)*(1-smoothstep(dur-0.18,dur,t))
 => tanh((voice_x*0.34+voice_y*0.36+sub)*a_env*1.1)*fade*0.82
+
+@post
+stage room_echo blend {
+  out=delay_echo(sig,0.21,0.34,0.24)
+}
+stage soft_lim blend {
+  out=limiter(sig,0.9)
+}
 
 @render
 out=curve fmt=svg clamp=off`,
@@ -1376,6 +1580,14 @@ shimmer=sin(TAU*base_hz*q_twist*0.5*t)*0.22*q_env
 fade=smoothstep(0.0,0.05,t)*(1.0-smoothstep(dur-0.18,dur,t))
 => tanh((carrier*0.42*p_env+shimmer+sub_drone)*1.2)*fade*0.80
 
+@post
+stage knot_space blend {
+  out=delay_echo(sig,0.18,0.40,0.26)
+}
+stage master_lim blend {
+  out=limiter(sig,0.9)
+}
+
 @render
 out=curve fmt=svg clamp=off`,
   },
@@ -1408,7 +1620,1014 @@ cb=sid<0.5 ? 1.0 : (sid<1.5 ? 0.74 : 0.18)
 sw=sid<0.5 ? 2.4 : (sid<1.5 ? 2.0 : 1.7)
 => stroke(px,py,sid,cr,cg,cb,sw)
 
+@post
+stage tone_polish blend {
+  out=in
+}
+
 @render
 out=curve fmt=svg clamp=off`,
+  },
+  // =========================================================================
+  // POST-PROCESSING SHOWCASES (2 — 1 .mslc, 1 .msls)
+  // =========================================================================
+  {
+    id: 'preset-mslc-ascii-mask-lab',
+    name: 'ASCII Luminance & Mask Lab',
+    filename: 'ascii-mask-lab.mslc',
+    variant: 'mslc',
+    domain: 'visual',
+    isPreset: true,
+    updatedAt: 0,
+    code: `;; Post-processing showcase: procedural ASCII glyph masks driven by luminance & edges
+@init
+#AsciiMaskLab "ASCII Luminance & Mask Lab"
+cs=RGB fps=60 res=640x480 dur=6.0
+@ascii_size=0.017[0.006..0.08:0.002]
+@invert_mask=0.0[0.0..1.0:1.0]
+@blend_amt=0.92[0.0..1.0:0.02]
+
+@process
+swirl=sin(r*9.0-t*1.6+theta*2.0)*0.5+0.5
+warp=fbm(x*2.4+t*0.25,y*2.4-t*0.18,4)
+orb=exp(-r*r*1.85)
+lum_field=clamp(orb*0.65+swirl*0.32+warp*0.28,0.0,1.0)
+R=clamp(lum_field*0.22+pow(swirl,2.0)*0.82,0.0,1.0)
+G=clamp(lum_field*0.88+warp*0.22,0.0,1.0)
+B=clamp(0.28+lum_field*0.72,0.0,1.0)
+
+@post
+mask scene_lum=luma(in)
+mask glyph_cov=ascii_mask("dense",scene_lum,ascii_size,invert_mask)
+stage ascii_print blend {
+  out=mix(in*0.10,in*1.55+rgb(0.06,0.18,0.26),glyph_cov*blend_amt)
+}
+stage edge_tint ch=G,B blend {
+  out=mix(in,in+rgb(0.0,0.24,0.32)*edge_mag(orig),0.55)
+}
+
+@render
+out=visual fmt=png clamp=on`,
+  },
+  {
+    id: 'preset-msls-kernel-workbench',
+    name: 'Convolution Kernel Workbench',
+    filename: 'kernel-workbench.msls',
+    variant: 'msls',
+    domain: 'visual',
+    isPreset: true,
+    updatedAt: 0,
+    code: `// Post-processing showcase: 1D/2D array math, separable Gaussian blur, motion blur & Sobel edges
+program KernelWorkbench "Convolution Kernel Workbench"
+
+init {
+  identity {
+    colorspace: RGB;
+    fps: 60;
+    resolution: 640x480;
+    duration: 6.0;
+  }
+
+  define {
+    param blur_len = 5.0 in [3.0, 9.0] step 2.0;
+    param edge_mix = 0.72 in [0.0, 1.0] step 0.02;
+    param motion_amt = 0.48 in [0.0, 1.0] step 0.02;
+  }
+}
+
+process {
+  execute {
+    let gx = sin((x + sin(y * 2.5 + t * 0.7) * 0.18) * 14.0 - t * 1.4);
+    let gy = cos((y + cos(x * 2.5 - t * 0.6) * 0.18) * 14.0 + t * 1.1);
+    let grid = smoothstep(-0.1, 0.2, gx * gy);
+    let ring = exp(-abs(r - 0.52 - 0.12 * sin(t * 1.5)) * 18.0);
+    let orb = exp(-r * r * 7.5);
+    R = clamp(0.06 + ring * 0.92 + orb * 0.85, 0.0, 1.0);
+    G = clamp(0.10 + grid * 0.58 + ring * 0.44 + orb * 0.72, 0.0, 1.0);
+    B = clamp(0.18 + grid * 0.78 + ring * 0.68 + orb * 0.42, 0.0, 1.0);
+  }
+}
+
+post {
+  kernel g1d = k_gauss(2, 1.15);
+  kernel sharp_k = k_sharpen(0.85);
+  mask rim = smoothstep(0.14, 0.62, edge_mag(in));
+
+  stage soft_blur blend {
+    out = mix(in, convolve(in, g1d), 0.35);
+  }
+
+  stage dir_motion blend {
+    out = mix(in, motion_blur(in, blur_len, 0.45), motion_amt);
+  }
+
+  stage edge_neon mask rim blend {
+    out = mix(in, convolve(orig, sharp_k) + rgb(0.12, 0.86, 1.0) * rim, edge_mix);
+  }
+}
+
+render {
+  mode: visual;
+  format: png;
+  clamp: true;
+}`,
+  },
+  {
+    id: 'preset-msls-custom-kernel-studio',
+    name: 'Custom Kernel Studio',
+    filename: 'custom-kernels.msls',
+    variant: 'msls',
+    domain: 'visual',
+    isPreset: true,
+    updatedAt: 0,
+    code: `// Custom-declared convolution kernels: non-square 3x7 anamorphic flare,
+// 5x5 sculpted bas-relief emboss, 5x5 Laplacian-of-Gaussian (LoG) ridges,
+// and a 7-tap 1D separable optical streak built from raw matrix literals.
+program CustomKernelStudio "Custom Kernel Studio"
+
+init {
+  identity {
+    colorspace: RGB;
+    fps: 60;
+    resolution: 640x480;
+    duration: 6.0;
+  }
+
+  define {
+    param relief_mix = 0.72 in [0.0, 1.0] step 0.02;
+    param ridge_mix = 0.85 in [0.0, 1.5] step 0.02;
+    param flare_mix = 0.58 in [0.0, 1.2] step 0.02;
+    param chroma_sep = 0.45 in [0.0, 1.0] step 0.02;
+  }
+}
+
+process {
+  execute {
+    // Architectural brass & cyan astrolabe dial designed for directional kernel response
+    let ang = atan2(y, x);
+    let spin = t * 0.42;
+
+    // Stepped concentric engraved rings
+    let rings = smoothstep(0.32, 0.72, sin(r * 28.0 - t * 1.1));
+    let bezel = exp(-abs(r - 0.62) * 26.0);
+    let inner = exp(-abs(r - 0.34) * 30.0);
+
+    // 12 radial clock ticks / turbine vanes
+    let vanes = pow(max(0.0, cos((ang + spin) * 6.0)), 6.0) * smoothstep(0.16, 0.24, r) * smoothstep(0.86, 0.64, r);
+
+    // Fine brushed diagonal hatch texture (amplified cleanly by 5x5 relief kernel)
+    let grain = sin((x * 0.82 - y * 0.57) * 58.0 + t * 0.8) * 0.5 + 0.5;
+    let hatch = grain * 0.16 * smoothstep(0.95, 0.25, r);
+
+    // Orbiting incandescent beacons (drive the 3x7 anamorphic wing flare)
+    let b1x = cos(t * 0.85) * 0.48;
+    let b1y = sin(t * 0.85) * 0.48;
+    let b2x = cos(t * 0.85 + PI) * 0.48;
+    let b2y = sin(t * 0.85 + PI) * 0.48;
+    let b1 = exp(-((x - b1x) * (x - b1x) + (y - b1y) * (y - b1y)) * 52.0);
+    let b2 = exp(-((x - b2x) * (x - b2x) + (y - b2y) * (y - b2y)) * 52.0);
+    let core = exp(-r * r * 14.0);
+    let beacons = b1 + b2 + core * 1.15;
+
+    // Rich obsidian slate base with brushed gold metal & cyan specular highlights
+    let plate = (rings * 0.38 + vanes * 0.58 + bezel * 0.92 + inner * 0.72 + hatch);
+    let vig = smoothstep(1.42, 0.25, r);
+
+    R = clamp((0.03 + plate * 0.74 + b1 * 1.10 + core * 0.95) * vig + 0.015, 0.0, 1.0);
+    G = clamp((0.045 + plate * 0.54 + bezel * 0.22 + b1 * 0.72 + b2 * 0.88 + core * 0.82) * vig + 0.02, 0.0, 1.0);
+    B = clamp((0.08 + plate * 0.26 + inner * 0.48 + b2 * 1.15 + core * 0.52) * vig + 0.03, 0.0, 1.0);
+  }
+}
+
+post {
+  // 1) Custom 7-tap 1D separable horizontal optical kernel (auto-optimized to H + V passes)
+  kernel streak_7 = norm([0.10, 0.24, 0.58, 1.0, 0.58, 0.24, 0.10]);
+
+  // 2) Custom non-square 3x7 split-wing anamorphic flare matrix
+  kernel anamorphic_3x7 = norm([
+    [0.08, 0.22, 0.58, 1.0, 0.58, 0.22, 0.08],
+    [0.03, 0.10, 0.24, 0.42, 0.24, 0.10, 0.03],
+    [0.08, 0.22, 0.58, 1.0, 0.58, 0.22, 0.08]
+  ]);
+
+  // 3) Custom 5x5 sculpted bas-relief directional emboss kernel
+  kernel relief_5x5 = [
+    [-2.0, -1.0, 0.0, 0.0, 0.0],
+    [-1.0, -2.0, -1.0, 0.0, 0.0],
+    [ 0.0, -1.0, 1.0, 1.0, 0.0],
+    [ 0.0,  0.0, 1.0, 2.0, 1.0],
+    [ 0.0,  0.0, 0.0, 1.0, 2.0]
+  ] * 0.20;
+
+  // 4) Custom 5x5 Laplacian-of-Gaussian (LoG) micro-ridge detector
+  kernel log_5x5 = [
+    [ 0.0,  0.0, -1.0,  0.0,  0.0],
+    [ 0.0, -1.0, -2.0, -1.0,  0.0],
+    [-1.0, -2.0, 16.0, -2.0, -1.0],
+    [ 0.0, -1.0, -2.0, -1.0,  0.0],
+    [ 0.0,  0.0, -1.0,  0.0,  0.0]
+  ] * 0.11;
+
+  // Shared masks derived from luminance & custom 5x5 LoG convolution
+  mask hot_core = smoothstep(0.50, 0.92, luma(orig));
+  mask log_ridge = clamp(abs(convolve_luma(orig, log_5x5)), 0.0, 1.0);
+
+  // Stage A: 5x5 bas-relief carving blended across metallic tones
+  stage sculpted_relief blend {
+    let carved = clamp(convolve(orig, relief_5x5) * 1.15 + rgb(0.10, 0.11, 0.13), 0.0, 1.0);
+    out = mix(in, in * 0.62 + carved * 0.88, relief_mix);
+  }
+
+  // Stage B: Fine glowing cyan/gold LoG contour etching along high-curvature ridges
+  stage log_contours mask log_ridge blend {
+    let tint = mix(rgb(0.08, 0.88, 1.0), rgb(1.0, 0.78, 0.34), hot_core);
+    out = clamp(in + tint * log_ridge * ridge_mix, 0.0, 1.0);
+  }
+
+  // Stage C: Non-square 3x7 anamorphic wing flare gated to incandescent beacons
+  stage wing_flare mask hot_core blend {
+    let wing = convolve(orig, anamorphic_3x7);
+    out = clamp(in + wing * rgb(1.15, 0.92, 0.76) * flare_mix, 0.0, 1.0);
+  }
+
+  // Stage D: Channel-targeted 1D separable streak on R & B for subtle optical chromatic smear
+  stage optical_chroma channels R, B blend {
+    let s = convolve_x(in, streak_7);
+    out = mix(in, s, chroma_sep * 0.65);
+  }
+}
+
+render {
+  mode: visual;
+  format: png;
+  clamp: true;
+}`,
+  },
+  {
+    id: 'preset-msls-post-fx-lab',
+    name: 'Post-FX Primitive Lab',
+    filename: 'post-fx-lab.msls',
+    variant: 'msls',
+    domain: 'visual',
+    isPreset: true,
+    updatedAt: 0,
+    code: `// Post-processing primitive showcase: texture-backed 11-tap Gaussian blur,
+// separable dilate/erode morphology, edge-preserving bilateral denoise,
+// directional chromatic aberration, 4-stop gradient-map LUT, and blue-noise dithering.
+program PostFxPrimitiveLab "Post-FX Primitive Lab"
+
+init {
+  identity {
+    colorspace: RGB;
+    fps: 60;
+    resolution: 640x480;
+    duration: 6.0;
+  }
+
+  define {
+    param bloom_amt = 0.44 in [0.0, 1.0] step 0.02;
+    param morph_amt = 0.35 in [0.0, 1.0] step 0.02;
+    param chroma_amt = 0.0045 in [0.0, 0.015] step 0.0005;
+    param dither_lv = 7.0 in [2.0, 16.0] step 1.0;
+    param dither_mix = 0.38 in [0.0, 1.0] step 0.02;
+  }
+}
+
+process {
+  execute {
+    let ang = atan2(y, x);
+    let fold = sin(ang * 5.0 + t * 0.7) * 0.16;
+    let ring1 = exp(-abs(r - 0.56 - fold * 0.5) * 24.0);
+    let ring2 = exp(-abs(r - 0.28 + fold * 0.3) * 28.0);
+    let facets = fbm(x * 3.1 + cos(t * 0.32) * 0.6, y * 3.1 + sin(t * 0.28) * 0.6, 4);
+    let grid = smoothstep(0.78, 0.94, max(abs(sin(x * 16.0)), abs(sin(y * 16.0)))) * 0.18;
+    let core = exp(-r * r * 12.0);
+    let base = clamp(facets * 0.52 + ring1 * 0.78 + ring2 * 0.64 + core * 0.95 + grid, 0.0, 1.0);
+    R = clamp(base * 0.85 + ring1 * 0.22 + core * 0.20, 0.0, 1.0);
+    G = clamp(base * 0.78 + ring2 * 0.25 + facets * 0.15, 0.0, 1.0);
+    B = clamp(base * 0.92 + facets * 0.22 + grid * 0.55, 0.0, 1.0);
+  }
+}
+
+post {
+  // Large 11-tap separable Gaussian kernel (uploaded as RGBA32F GPU texture)
+  kernel gauss_11 = k_gauss(5, 2.35);
+  mask hi = smoothstep(0.46, 0.88, luma(orig));
+
+  // Separable morphological dilation halo
+  stage morph_dilate mask hi blend {
+    out = mix(in, dilate(orig, 2), morph_amt);
+  }
+
+  // Texture-backed 11-tap separable blur for wide soft halation
+  stage wide_bloom mask hi blend {
+    out = mix(in, convolve(in, gauss_11), bloom_amt);
+  }
+
+  // Edge-preserving bilateral denoise for smooth sculpted bands
+  stage smooth_denoise blend {
+    out = mix(in, bilateral(in, 2, 1.8, 0.22), 0.55);
+  }
+
+  // Directional chromatic aberration
+  stage lens_chroma blend {
+    out = chroma_ab(in, chroma_amt, 0.22);
+  }
+
+  // 4-stop cinematic gradient-map LUT
+  stage cinema_lut blend {
+    out = grad_map(in, rgb(0.03, 0.05, 0.12), rgb(0.06, 0.48, 0.64), rgb(0.96, 0.66, 0.24), rgb(1.0, 0.95, 0.84));
+  }
+
+  // Blue-noise ordered dithering for print-like tonal grain
+  stage blue_grain blend {
+    out = mix(in, blue_dither(in, dither_lv, 1.0), dither_mix);
+  }
+}
+
+render {
+  mode: visual;
+  format: png;
+  clamp: true;
+}`,
+  },
+  {
+    id: 'preset-msls-speech-synth',
+    name: 'Showcase: "Hello from Continuum."',
+    filename: 'hello-continuum.msls',
+    variant: 'msls',
+    domain: 'av',
+    isPreset: true,
+    updatedAt: 0,
+    code: `// Multi-scene A/V showcase narrated 100% by pure-math Rodet FOF speech.
+// Opens on the native audio_view(u, v, 2.0) waveform + STFT spectrogram, then
+// jump-cuts via piecewise(t) across Harmonic Field, Domain-Warped Nebula with
+// live pointer/click masks, 3D SDF Raymarching, and a Post-FX split-mask lab.
+// Controls: move mouse (mx/my), click for ripples (click_t), scroll (wheel),
+// and press keys 1-6 to jump-override the active visual scene live.
+program HelloContinuum "Showcase: Hello from Continuum."
+
+init {
+  identity {
+    colorspace: RGB;
+    fps: 60;
+    resolution: 640x360;
+    duration: 15.5;
+    sampleRate: 22050;
+  }
+
+  define {
+    param pitch = 128.0 in [88.0, 230.0] step 1.0;
+    param tract = 1.0 in [0.78, 1.28] step 0.01;
+    param breath = 0.28 in [0.0, 0.7] step 0.02;
+    param warmth = 0.30 in [0.0, 0.8] step 0.02;
+    param fx_mix = 0.82 in [0.0, 1.0] step 0.02;
+  }
+}
+
+process {
+  functions {
+    fn win(tt, a, b, s) = smoothstep(a - s, a + s, tt) * (1.0 - smoothstep(b - s, b + s, tt));
+    fn burst(tt, t0, decay, t1) = exp(-max(0.0, tt - t0) * decay) * step(t0, tt) * (1.0 - step(t1, tt));
+    fn bump(tt, s, d) = tt <= s ? 0.0 : (tt >= s + d ? 0.0 : 0.5 * (1.0 - cos(TAU * (tt - s) / d)));
+    fn bump_int(tt, s, d) = tt <= s ? 0.0 : (tt >= s + d ? 0.5 * d : 0.5 * ((tt - s) - (d / TAU) * sin(TAU * (tt - s) / d)));
+    fn smin3(a, b, k) = min(a, b) - max(k - abs(a - b), 0.0) * max(k - abs(a - b), 0.0) * 0.25 / max(k, 0.0001);
+    fn scene_sdf(px, py, pz, tt) = min(sd_torus(rot2x(px, pz, tt * 0.8), py, rot2y(px, pz, tt * 0.8), 0.56, 0.16), sd_sphere(px - cos(tt * 1.45) * 0.72, py - sin(tt * 1.9) * 0.22, pz - sin(tt * 1.45) * 0.72, 0.22));
+  }
+
+  execute {
+    // ── Timeline scene cuts (piecewise(t) drives clickable scrubber ticks) ──
+    let t_scene = piecewise(t) { < 2.45: 0.0, < 5.15: 1.0, < 8.05: 2.0, < 10.85: 3.0, < 13.45: 4.0, else: 5.0 };
+    let scene = key_num >= 1.0 && key_num <= 6.0 ? key_num - 1.0 : t_scene;
+
+    // ── Visual synthesis (renders only the active scene per pixel) ──
+    let cr = 0.0;
+    let cg = 0.0;
+    let cb = 0.0;
+
+    if (scene < 0.5) {
+      // Scene 0: Signature Audio View (wet/dry waveform + STFT spectrogram)
+      let av = audio_view(u, v, 2.0);
+      let glow = exp(-r * r * 1.8) * (0.04 + rms * 0.16);
+      let vig = 1.0 - smoothstep(0.75, 1.85, r) * 0.18;
+      cr = clamp((av.r + glow * 0.25) * vig, 0.0, 1.0);
+      cg = clamp((av.g + glow * 0.65) * vig, 0.0, 1.0);
+      cb = clamp((av.b + glow * 1.0) * vig, 0.0, 1.0);
+    } else if (scene < 1.5) {
+      // Scene 1: Harmonic Interference Field (sound + pointer reactive)
+      let lt = t - 2.45;
+      let px = x - mx * 0.28;
+      let py = y - my * 0.28;
+      let pr = hypot(px, py);
+      let zoom_f = clamp(1.0 + wheel * 0.08, 0.45, 2.4);
+      let wave = sin(px * 9.5 * zoom_f + lt * 2.2) * cos(py * 9.5 * zoom_f - lt * 1.7);
+      let rings = sin(pr * (16.0 + bass * 8.0) - lt * 4.2 + mid * 2.0);
+      let field = 0.5 + 0.5 * (wave * 0.55 + rings * 0.45);
+      let core = exp(-pr * pr * 2.6) * (0.45 + rms * 0.85);
+      let halo = exp(-abs(pr - 0.58 - bass * 0.18) * 14.0) * (0.4 + high * 0.6);
+      cr = clamp(0.05 + pow(field, 2.2) * 0.35 + core * 0.25 + halo * 0.95, 0.0, 1.0);
+      cg = clamp(0.10 + pow(field, 1.4) * 0.68 + core * 0.62 + halo * 0.58, 0.0, 1.0);
+      cb = clamp(0.22 + pow(field, 0.9) * 0.78 + core * 0.95 + halo * 0.22, 0.0, 1.0);
+    } else if (scene < 2.5) {
+      // Scene 2: Domain-Warped Nebula + Live Interactive Click-Ripple Mask
+      let lt = t - 5.15;
+      let qx = fbm(x * 1.9 + lt * 0.22, y * 1.9 - lt * 0.14, 3);
+      let qy = fbm(x * 1.9 - lt * 0.18 + 3.7, y * 1.9 + lt * 0.21 + 1.4, 3);
+      let neb = fbm(x * 2.6 + qx * 1.7 + mx * 0.35, y * 2.6 + qy * 1.7 + my * 0.35, 4);
+      let d_ptr = hypot(x - mx, y - my);
+      let ptr_mask = smoothstep(0.68 + rms * 0.25 + hold_t * 0.18, 0.08, d_ptr);
+      let d_clk = hypot(x - click_x, y - click_y);
+      let rip_r = click_t * 1.65;
+      let rip = click_t < 2.0 ? exp(-abs(d_clk - rip_r) * 18.0) * exp(-click_t * 1.35) : 0.0;
+      let reveal = clamp(ptr_mask * 0.9 + rip * 1.2 + smoothstep(0.55, 0.86, neb) * 0.35, 0.0, 1.0);
+      let nr = 0.07 + neb * 0.28 + qx * 0.16;
+      let ng = 0.05 + neb * 0.14 + qy * 0.26;
+      let nb = 0.18 + neb * 0.62;
+      let gr = 0.98 * (0.45 + neb * 0.75) + rip * 0.4;
+      let gg = 0.72 * (0.42 + qx * 0.85) + rip * 0.55;
+      let gb = 0.22 + qy * 0.35 + rip * 0.75;
+      cr = clamp(mix(nr, gr, reveal) + rms * 0.08, 0.0, 1.0);
+      cg = clamp(mix(ng, gg, reveal) + rms * 0.05, 0.0, 1.0);
+      cb = clamp(mix(nb, gb, reveal) + high * 0.10, 0.0, 1.0);
+    } else if (scene < 3.5) {
+      // Scene 3: Raymarched 3D SDF Sculpture (torus + orbiting sphere)
+      let lt = t - 8.05;
+      let cam_ang = lt * 0.55 + mx * 1.35;
+      let cam_d = clamp(2.45 - wheel * 0.1, 1.55, 3.6);
+      let rox = sin(cam_ang) * cam_d;
+      let roy = 0.58 + my * 0.7;
+      let roz = cos(cam_ang) * cam_d;
+      let rdx_b = -sin(cam_ang);
+      let rdz_b = -cos(cam_ang);
+      let rrx = cos(cam_ang);
+      let rrz = -sin(cam_ang);
+      let rdx = norm3x(rdx_b * 1.55 + rrx * x, -0.24 + y, rdz_b * 1.55 + rrz * x);
+      let rdy = norm3y(rdx_b * 1.55 + rrx * x, -0.24 + y, rdz_b * 1.55 + rrz * x);
+      let rdz = norm3z(rdx_b * 1.55 + rrx * x, -0.24 + y, rdz_b * 1.55 + rrz * x);
+      let td = 0.0;
+      let hit = 0.0;
+      for k = 0 to 39 {
+        let h = scene_sdf(rox + rdx * td, roy + rdy * td, roz + rdz * td, lt);
+        if (h < 0.004) { hit = 1.0; break; }
+        td = td + h;
+        if (td > 6.5) { break; }
+      }
+      if (hit > 0.5) {
+        let hx = rox + rdx * td;
+        let hy = roy + rdy * td;
+        let hz = roz + rdz * td;
+        let eps = 0.006;
+        let gx = scene_sdf(hx + eps, hy, hz, lt) - scene_sdf(hx - eps, hy, hz, lt);
+        let gy = scene_sdf(hx, hy + eps, hz, lt) - scene_sdf(hx, hy - eps, hz, lt);
+        let gz = scene_sdf(hx, hy, hz + eps, lt) - scene_sdf(hx, hy, hz - eps, lt);
+        let nx = norm3x(gx, gy, gz);
+        let ny = norm3y(gx, gy, gz);
+        let nz = norm3z(gx, gy, gz);
+        let diff = max(0.0, dot3(nx, ny, nz, 0.58, 0.68, 0.45));
+        let rim = pow(max(0.0, 1.0 - max(0.0, -dot3(nx, ny, nz, rdx, rdy, rdz))), 2.6);
+        let spec = pow(max(0.0, dot3(nx, ny, nz, 0.35, 0.78, 0.52)), 24.0);
+        let band = 0.5 + 0.5 * sin(atan2(hz, hx) * 4.0 + hy * 6.0);
+        cr = clamp(0.08 + diff * mix(0.18, 0.92, band) + spec * 0.9 + rim * 0.32, 0.0, 1.0);
+        cg = clamp(0.14 + diff * mix(0.62, 0.48, band) + spec * 0.95 + rim * 0.76, 0.0, 1.0);
+        cb = clamp(0.24 + diff * mix(0.95, 0.72, band) + spec * 1.0 + rim * 1.0 + rms * 0.16, 0.0, 1.0);
+      } else {
+        let sky = clamp(0.5 + rdy * 0.8, 0.0, 1.0);
+        let flr = rdy < -0.02 ? exp(-abs(fract(rox - rdx * (roy + 0.9) / rdy) - 0.5) * 18.0) * 0.12 : 0.0;
+        cr = clamp(0.04 + sky * 0.06 + flr * 0.4, 0.0, 1.0);
+        cg = clamp(0.06 + sky * 0.11 + flr * 0.8, 0.0, 1.0);
+        cb = clamp(0.12 + sky * 0.22 + flr * 1.0, 0.0, 1.0);
+      }
+    } else if (scene < 4.5) {
+      // Scene 4: Geometric Lattice base (post block sweeps LUT + chroma + dither mask!)
+      let lt = t - 10.85;
+      let rot_x = rot2x(x, y, lt * 0.28 + mx * 0.4);
+      let rot_y = rot2y(x, y, lt * 0.28 + mx * 0.4);
+      let cells = sin(rot_x * 11.0 + lt * 1.8) * sin(rot_y * 11.0 - lt * 1.4);
+      let radial = sin(r * 18.0 - lt * 4.5);
+      let bar = exp(-abs(r - 0.48 - bass * 0.12) * 16.0);
+      let g = clamp(0.5 + 0.5 * (cells * 0.55 + radial * 0.45), 0.0, 1.0);
+      cr = clamp(0.08 + pow(g, 1.5) * 0.82 + bar * 0.85, 0.0, 1.0);
+      cg = clamp(0.12 + g * 0.68 + bar * 0.55, 0.0, 1.0);
+      cb = clamp(0.24 + (1.0 - g * 0.45) * 0.72 + bar * 0.35, 0.0, 1.0);
+    } else {
+      // Scene 5: Finale — Live Audio View blended with gentle aurora rings
+      let lt = t - 13.45;
+      let av = audio_view(u, v, 2.0);
+      let ring = exp(-abs(r - 0.36 - sin(lt * 2.0) * 0.08 - rms * 0.18) * 14.0);
+      let aura = exp(-r * r * 1.4) * (0.14 + bass * 0.22);
+      cr = clamp(av.r * 0.88 + ring * 0.18 + aura * 0.12, 0.0, 1.0);
+      cg = clamp(av.g * 0.90 + ring * 0.68 + aura * 0.45, 0.0, 1.0);
+      cb = clamp(av.b * 0.94 + ring * 0.95 + aura * 0.75, 0.0, 1.0);
+    }
+
+    R = cr;
+    G = cg;
+    B = cb;
+    A = 1.0;
+
+    // ── Pure-Math Narrated Speech Engine (analytic integrated prosody + Rodet FOF) ──
+    let lt_s = piecewise(t) { < 2.45: t, < 5.15: t - 2.45, < 8.05: t - 5.15, < 10.85: t - 8.05, < 13.45: t - 10.85, else: t - 13.45 };
+
+    // Expressive sentence-by-sentence intonation contour + EXACT antiderivative phase
+    // Using raised-cosine bump() & bump_int() keeps pitch phase 100% C1-continuous with zero drift!
+    let f0_base = piecewise(t) {
+      < 2.45: 1.07 - 0.088 * lt_s + 0.19 * bump(lt_s, 0.16, 0.44) + 0.11 * bump(lt_s, 0.68, 0.36) + 0.22 * bump(lt_s, 1.32, 0.54) - 0.09 * bump(lt_s, 1.84, 0.42),
+      < 5.15: 1.08 - 0.080 * lt_s + 0.20 * bump(lt_s, 0.16, 0.42) + 0.15 * bump(lt_s, 1.12, 0.42) + 0.19 * bump(lt_s, 1.72, 0.42) - 0.08 * bump(lt_s, 2.20, 0.38),
+      < 8.05: 1.05 - 0.072 * lt_s + 0.21 * bump(lt_s, 0.12, 0.40) + 0.16 * bump(lt_s, 1.38, 0.46) + 0.17 * bump(lt_s, 2.26, 0.48) - 0.08 * bump(lt_s, 2.52, 0.32),
+      < 10.85: 1.09 - 0.082 * lt_s + 0.17 * bump(lt_s, 0.22, 0.42) + 0.19 * bump(lt_s, 1.10, 0.44) + 0.14 * bump(lt_s, 2.02, 0.50) - 0.09 * bump(lt_s, 2.28, 0.36),
+      < 13.45: 1.07 - 0.078 * lt_s + 0.18 * bump(lt_s, 0.14, 0.38) + 0.15 * bump(lt_s, 0.78, 0.42) + 0.20 * bump(lt_s, 1.92, 0.50) - 0.10 * bump(lt_s, 2.20, 0.36),
+      else: 1.05 - 0.125 * lt_s + 0.18 * bump(lt_s, 0.16, 0.44) + 0.15 * bump(lt_s, 0.98, 0.52) - 0.11 * bump(lt_s, 1.44, 0.46)
+    };
+    let f0_int = piecewise(t) {
+      < 2.45: 1.07 * lt_s - 0.044 * lt_s * lt_s + 0.19 * bump_int(lt_s, 0.16, 0.44) + 0.11 * bump_int(lt_s, 0.68, 0.36) + 0.22 * bump_int(lt_s, 1.32, 0.54) - 0.09 * bump_int(lt_s, 1.84, 0.42),
+      < 5.15: 1.08 * lt_s - 0.040 * lt_s * lt_s + 0.20 * bump_int(lt_s, 0.16, 0.42) + 0.15 * bump_int(lt_s, 1.12, 0.42) + 0.19 * bump_int(lt_s, 1.72, 0.42) - 0.08 * bump_int(lt_s, 2.20, 0.38),
+      < 8.05: 1.05 * lt_s - 0.036 * lt_s * lt_s + 0.21 * bump_int(lt_s, 0.12, 0.40) + 0.16 * bump_int(lt_s, 1.38, 0.46) + 0.17 * bump_int(lt_s, 2.26, 0.48) - 0.08 * bump_int(lt_s, 2.52, 0.32),
+      < 10.85: 1.09 * lt_s - 0.041 * lt_s * lt_s + 0.17 * bump_int(lt_s, 0.22, 0.42) + 0.19 * bump_int(lt_s, 1.10, 0.44) + 0.14 * bump_int(lt_s, 2.02, 0.50) - 0.09 * bump_int(lt_s, 2.28, 0.36),
+      < 13.45: 1.07 * lt_s - 0.039 * lt_s * lt_s + 0.18 * bump_int(lt_s, 0.14, 0.38) + 0.15 * bump_int(lt_s, 0.78, 0.42) + 0.20 * bump_int(lt_s, 1.92, 0.50) - 0.10 * bump_int(lt_s, 2.20, 0.36),
+      else: 1.05 * lt_s - 0.0625 * lt_s * lt_s + 0.18 * bump_int(lt_s, 0.16, 0.44) + 0.15 * bump_int(lt_s, 0.98, 0.52) - 0.11 * bump_int(lt_s, 1.44, 0.46)
+    };
+    let f0_ratio = max(0.72, f0_base);
+    let jitter_f = 0.0045 * sin(t * 31.7 + cos(t * 13.1) * 1.4) + 0.003 * sin(t * 53.3);
+    let f0 = pitch * (f0_ratio + jitter_f);
+    let ph_jit = 0.011 * sin(t * 27.3) + 0.007 * sin(t * 43.1) + 0.006 * sin(t * 17.9) * smoothstep(0.08, 0.45, lt_s);
+    let ph = pitch * f0_int + ph_jit;
+    let glot_mod = 0.58 + 0.42 * sin(TAU * ph);
+
+    // Subtle organic shimmer & phrase-end vocal fry / breathiness
+    let shimmer = 0.94 + 0.036 * sin(t * 22.9 + cos(t * 9.7) * 1.2) + 0.024 * sin(t * 41.3);
+    let end_soft = smoothstep(0.90, 0.74, f0_ratio);
+    let fry_mod = 1.0 - end_soft * 0.18 * (0.5 + 0.5 * sin(TAU * ph * 0.5));
+    let att_soft = 0.92 + end_soft * 0.55 + breath * 0.65;
+
+    // Coarticulated voiced targets per phrase (Peterson-Barney / Klatt Hz)
+    let f1 = 440.0;
+    let f2 = 1380.0;
+    let f3 = 2460.0;
+    let nasal = 0.0;
+    let lat = 0.0;
+    let v_gain = 0.0;
+    let unv = 0.0;
+
+    if (t_scene < 0.5) {
+      // "Hello from Continuum."
+      let we = win(lt_s, 0.145, 0.255, 0.024);
+      let wl = win(lt_s, 0.255, 0.340, 0.022);
+      let woh = win(lt_s, 0.340, 0.560, 0.026);
+      let ohg = smoothstep(0.355, 0.545, lt_s);
+      let wr = win(lt_s, 0.745, 0.825, 0.022);
+      let wuh = win(lt_s, 0.825, 0.925, 0.024);
+      let wm1 = win(lt_s, 0.925, 1.005, 0.022);
+      let waa = win(lt_s, 1.200, 1.325, 0.022);
+      let wn1 = win(lt_s, 1.325, 1.402, 0.020);
+      let wih = win(lt_s, 1.525, 1.648, 0.022);
+      let wn2 = win(lt_s, 1.648, 1.720, 0.020);
+      let wy = win(lt_s, 1.720, 1.798, 0.022);
+      let wuu = win(lt_s, 1.798, 1.945, 0.026);
+      let wm2 = win(lt_s, 1.945, 2.090, 0.028);
+      let vs = we + wl + woh + wr + wuh + wm1 + waa + wn1 + wih + wn2 + wy + wuu + wm2;
+      let vn = max(0.0001, vs);
+      f1 = (we * 530.0 + wl * 370.0 + woh * mix(510.0, 340.0, ohg) + wr * 390.0 + wuh * 620.0 + wm1 * 265.0 + waa * 710.0 + wn1 * 275.0 + wih * 405.0 + wn2 * 275.0 + wy * 285.0 + wuu * 310.0 + wm2 * 265.0) / vn * tract;
+      f2 = (we * 1840.0 + wl * 1060.0 + woh * mix(960.0, 700.0, ohg) + wr * 1120.0 + wuh * 1210.0 + wm1 * 1080.0 + waa * 1090.0 + wn1 * 1680.0 + wih * 1980.0 + wn2 * 1720.0 + wy * 2280.0 + wuu * 860.0 + wm2 * 1060.0) / vn * tract;
+      f3 = (we * 2480.0 + wl * 2620.0 + woh * mix(2330.0, 2260.0, ohg) + wr * 1540.0 + wuh * 2390.0 + wm1 * 2260.0 + waa * 2420.0 + wn1 * 2520.0 + wih * 2560.0 + wn2 * 2540.0 + wy * 2880.0 + wuu * 2240.0 + wm2 * 2240.0) / vn * tract;
+      nasal = clamp((wm1 + wn1 + wn2 + wm2) / vn, 0.0, 1.0);
+      lat = clamp(wl / vn, 0.0, 1.0);
+      let gap = (1.0 - win(lt_s, 0.585, 0.720, 0.018)) * (1.0 - win(lt_s, 1.035, 1.175, 0.016)) * (1.0 - win(lt_s, 1.412, 1.500, 0.014));
+      v_gain = clamp(vs, 0.0, 1.0) * gap * smoothstep(0.135, 0.172, lt_s) * (1.0 - smoothstep(2.02, 2.15, lt_s));
+      let eh = win(lt_s, 0.055, 0.158, 0.022);
+      let ef = win(lt_s, 0.642, 0.752, 0.018);
+      let ek = burst(lt_s, 1.136, 130.0, 1.188) * 1.15 + win(lt_s, 1.142, 1.205, 0.012) * 0.56;
+      let et = burst(lt_s, 1.462, 150.0, 1.508) * 1.12 + win(lt_s, 1.468, 1.526, 0.011) * 0.52;
+      unv = (eh > 0.001 ? band_noise(t, 1780.0 * tract, 1100.0) * eh * 0.62 : 0.0) + (ef > 0.001 ? band_noise(t, 4400.0, 2200.0) * ef * 0.76 : 0.0) + (ek > 0.001 ? band_noise(t, 1780.0 * tract, 850.0) * ek * 0.74 : 0.0) + (et > 0.001 ? band_noise(t, 4250.0, 1650.0) * et * 0.78 : 0.0);
+    } else if (t_scene < 1.5) {
+      // "Pure math makes live art."
+      let wj = win(lt_s, 0.18, 0.28, 0.022);
+      let wuu = win(lt_s, 0.28, 0.44, 0.026);
+      let wr1 = win(lt_s, 0.44, 0.55, 0.022);
+      let wm1 = win(lt_s, 0.64, 0.73, 0.022);
+      let wae = win(lt_s, 0.73, 0.93, 0.026);
+      let wm2 = win(lt_s, 1.15, 1.24, 0.022);
+      let wei = win(lt_s, 1.24, 1.45, 0.024);
+      let eig = smoothstep(1.26, 1.44, lt_s);
+      let wl = win(lt_s, 1.72, 1.81, 0.022);
+      let wai = win(lt_s, 1.81, 2.02, 0.026);
+      let aig = smoothstep(1.83, 2.01, lt_s);
+      let wv = win(lt_s, 2.02, 2.11, 0.020);
+      let waa = win(lt_s, 2.20, 2.38, 0.025);
+      let wr2 = win(lt_s, 2.38, 2.47, 0.020);
+      let vs = wj + wuu + wr1 + wm1 + wae + wm2 + wei + wl + wai + wv + waa + wr2;
+      let vn = max(0.0001, vs);
+      f1 = (wj * 290.0 + wuu * 410.0 + wr1 * 390.0 + wm1 * 265.0 + wae * 690.0 + wm2 * 265.0 + wei * mix(520.0, 340.0, eig) + wl * 370.0 + wai * mix(730.0, 360.0, aig) + wv * 340.0 + waa * 710.0 + wr2 * 395.0) / vn * tract;
+      f2 = (wj * 2240.0 + wuu * 1020.0 + wr1 * 1160.0 + wm1 * 1080.0 + wae * 1740.0 + wm2 * 1080.0 + wei * mix(1860.0, 2220.0, eig) + wl * 1060.0 + wai * mix(1140.0, 2120.0, aig) + wv * 1150.0 + waa * 1100.0 + wr2 * 1120.0) / vn * tract;
+      f3 = (wj * 2880.0 + wuu * 2240.0 + wr1 * 1540.0 + wm1 * 2260.0 + wae * 2440.0 + wm2 * 2260.0 + wei * 2540.0 + wl * 2620.0 + wai * 2500.0 + wv * 2380.0 + waa * 2440.0 + wr2 * 1540.0) / vn * tract;
+      nasal = clamp((wm1 + wm2) / vn, 0.0, 1.0);
+      lat = clamp(wl / vn, 0.0, 1.0);
+      v_gain = clamp(vs, 0.0, 1.0) * smoothstep(0.16, 0.21, lt_s) * (1.0 - smoothstep(2.42, 2.52, lt_s));
+      let ep = burst(lt_s, 0.13, 145.0, 0.19) * 1.1;
+      let eth = win(lt_s, 0.94, 1.08, 0.018);
+      let ek = burst(lt_s, 1.46, 135.0, 1.51) * 1.05;
+      let es = win(lt_s, 1.51, 1.64, 0.018);
+      let et = burst(lt_s, 2.48, 150.0, 2.54) * 1.1;
+      unv = (ep > 0.001 ? band_noise(t, 1200.0, 900.0) * ep * 0.72 : 0.0) + (eth > 0.001 ? band_noise(t, 5200.0, 2100.0) * eth * 0.62 : 0.0) + (ek > 0.001 ? band_noise(t, 1850.0 * tract, 900.0) * ek * 0.74 : 0.0) + (es > 0.001 ? band_noise(t, 5800.0, 1800.0) * es * 0.70 : 0.0) + (et > 0.001 ? band_noise(t, 4250.0, 1650.0) * et * 0.78 : 0.0);
+    } else if (t_scene < 2.5) {
+      // "Masks follow sound and touch."
+      let wm = win(lt_s, 0.12, 0.20, 0.020);
+      let wae1 = win(lt_s, 0.20, 0.39, 0.024);
+      let waa = win(lt_s, 0.82, 0.98, 0.024);
+      let wl = win(lt_s, 0.98, 1.07, 0.020);
+      let woh = win(lt_s, 1.07, 1.26, 0.026);
+      let ohg = smoothstep(1.09, 1.25, lt_s);
+      let wau = win(lt_s, 1.48, 1.72, 0.026);
+      let aug = smoothstep(1.50, 1.70, lt_s);
+      let wn1 = win(lt_s, 1.72, 1.82, 0.022);
+      let wae2 = win(lt_s, 1.96, 2.13, 0.024);
+      let wn2 = win(lt_s, 2.13, 2.22, 0.020);
+      let wuh = win(lt_s, 2.39, 2.58, 0.024);
+      let vs = wm + wae1 + waa + wl + woh + wau + wn1 + wae2 + wn2 + wuh;
+      let vn = max(0.0001, vs);
+      f1 = (wm * 265.0 + wae1 * 690.0 + waa * 710.0 + wl * 370.0 + woh * mix(500.0, 340.0, ohg) + wau * mix(720.0, 360.0, aug) + wn1 * 275.0 + wae2 * 670.0 + wn2 * 275.0 + wuh * 620.0) / vn * tract;
+      f2 = (wm * 1080.0 + wae1 * 1740.0 + waa * 1100.0 + wl * 1060.0 + woh * mix(960.0, 720.0, ohg) + wau * mix(1180.0, 820.0, aug) + wn1 * 1700.0 + wae2 * 1720.0 + wn2 * 1700.0 + wuh * 1210.0) / vn * tract;
+      f3 = (wm * 2260.0 + wae1 * 2440.0 + waa * 2420.0 + wl * 2620.0 + woh * 2300.0 + wau * 2320.0 + wn1 * 2520.0 + wae2 * 2440.0 + wn2 * 2520.0 + wuh * 2390.0) / vn * tract;
+      nasal = clamp((wm + wn1 + wn2) / vn, 0.0, 1.0);
+      lat = clamp(wl / vn, 0.0, 1.0);
+      v_gain = clamp(vs, 0.0, 1.0) * smoothstep(0.10, 0.16, lt_s) * (1.0 - smoothstep(2.55, 2.66, lt_s));
+      let es1 = win(lt_s, 0.39, 0.48, 0.016) + win(lt_s, 0.53, 0.63, 0.016) + win(lt_s, 1.36, 1.48, 0.018);
+      let ek = burst(lt_s, 0.48, 135.0, 0.53) * 1.05;
+      let ef = win(lt_s, 0.72, 0.83, 0.018);
+      let et = burst(lt_s, 2.34, 150.0, 2.39) * 1.12;
+      let ech = burst(lt_s, 2.58, 95.0, 2.64) * 0.9 + win(lt_s, 2.59, 2.75, 0.016) * 0.78;
+      unv = (es1 > 0.001 ? band_noise(t, 5600.0, 1900.0) * es1 * 0.66 : 0.0) + (ek > 0.001 ? band_noise(t, 1800.0 * tract, 900.0) * ek * 0.72 : 0.0) + (ef > 0.001 ? band_noise(t, 4400.0, 2100.0) * ef * 0.72 : 0.0) + (et > 0.001 ? band_noise(t, 4250.0, 1650.0) * et * 0.78 : 0.0) + (ech > 0.001 ? band_noise(t, 2950.0, 1400.0) * ech * 0.76 : 0.0);
+    } else if (t_scene < 3.5) {
+      // "Three D shapes in code."
+      let wr = win(lt_s, 0.22, 0.34, 0.022);
+      let wi1 = win(lt_s, 0.34, 0.56, 0.024);
+      let wi2 = win(lt_s, 0.70, 0.96, 0.024);
+      let wei = win(lt_s, 1.20, 1.44, 0.024);
+      let eig = smoothstep(1.22, 1.43, lt_s);
+      let wih = win(lt_s, 1.68, 1.87, 0.024);
+      let wn = win(lt_s, 1.87, 1.98, 0.022);
+      let woh = win(lt_s, 2.13, 2.48, 0.026);
+      let ohg = smoothstep(2.15, 2.46, lt_s);
+      let vs = wr + wi1 + wi2 + wei + wih + wn + woh;
+      let vn = max(0.0001, vs);
+      f1 = (wr * 390.0 + wi1 * 285.0 + wi2 * 285.0 + wei * mix(520.0, 340.0, eig) + wih * 410.0 + wn * 275.0 + woh * mix(510.0, 340.0, ohg)) / vn * tract;
+      f2 = (wr * 1160.0 + wi1 * 2280.0 + wi2 * 2280.0 + wei * mix(1860.0, 2220.0, eig) + wih * 1960.0 + wn * 1700.0 + woh * mix(960.0, 700.0, ohg)) / vn * tract;
+      f3 = (wr * 1540.0 + wi1 * 2950.0 + wi2 * 2950.0 + wei * 2540.0 + wih * 2560.0 + wn * 2520.0 + woh * 2300.0) / vn * tract;
+      nasal = clamp(wn / vn, 0.0, 1.0);
+      v_gain = clamp(vs, 0.0, 1.0) * smoothstep(0.20, 0.25, lt_s) * (1.0 - smoothstep(2.44, 2.55, lt_s));
+      let eth = win(lt_s, 0.12, 0.23, 0.018);
+      let ed1 = burst(lt_s, 0.65, 130.0, 0.70) * 0.88 + burst(lt_s, 2.49, 130.0, 2.55) * 0.76;
+      let esh = win(lt_s, 1.06, 1.21, 0.018);
+      let ep = burst(lt_s, 1.45, 145.0, 1.50) * 1.02;
+      let es = win(lt_s, 1.50, 1.60, 0.016);
+      let ek = burst(lt_s, 2.08, 135.0, 2.13) * 1.12;
+      unv = (eth > 0.001 ? band_noise(t, 5200.0, 2100.0) * eth * 0.62 : 0.0) + (ed1 > 0.001 ? band_noise(t, 2800.0, 1300.0) * ed1 * 0.65 : 0.0) + (esh > 0.001 ? band_noise(t, 2700.0, 1200.0) * esh * 0.82 : 0.0) + (ep > 0.001 ? band_noise(t, 1250.0, 850.0) * ep * 0.68 : 0.0) + (es > 0.001 ? band_noise(t, 5700.0, 1800.0) * es * 0.66 : 0.0) + (ek > 0.001 ? band_noise(t, 1800.0 * tract, 880.0) * ek * 0.76 : 0.0);
+    } else if (t_scene < 4.5) {
+      // "Kernels blur and crisp tone."
+      let wer1 = win(lt_s, 0.17, 0.36, 0.024);
+      let wn1 = win(lt_s, 0.36, 0.44, 0.020);
+      let wsc = win(lt_s, 0.44, 0.52, 0.020);
+      let wl1 = win(lt_s, 0.52, 0.60, 0.020);
+      let wl2 = win(lt_s, 0.80, 0.89, 0.020);
+      let wer2 = win(lt_s, 0.89, 1.12, 0.026);
+      let wae = win(lt_s, 1.20, 1.35, 0.022);
+      let wn2 = win(lt_s, 1.35, 1.43, 0.020);
+      let wr = win(lt_s, 1.57, 1.66, 0.020);
+      let wih = win(lt_s, 1.66, 1.79, 0.022);
+      let woh = win(lt_s, 2.09, 2.34, 0.026);
+      let ohg = smoothstep(2.11, 2.33, lt_s);
+      let wn3 = win(lt_s, 2.34, 2.46, 0.024);
+      let vs = wer1 + wn1 + wsc + wl1 + wl2 + wer2 + wae + wn2 + wr + wih + woh + wn3;
+      let vn = max(0.0001, vs);
+      f1 = (wer1 * 490.0 + wn1 * 275.0 + wsc * 500.0 + wl1 * 370.0 + wl2 * 370.0 + wer2 * 490.0 + wae * 680.0 + wn2 * 275.0 + wr * 390.0 + wih * 405.0 + woh * mix(500.0, 340.0, ohg) + wn3 * 275.0) / vn * tract;
+      f2 = (wer1 * 1350.0 + wn1 * 1700.0 + wsc * 1450.0 + wl1 * 1060.0 + wl2 * 1060.0 + wer2 * 1350.0 + wae * 1720.0 + wn2 * 1700.0 + wr * 1140.0 + wih * 1980.0 + woh * mix(960.0, 700.0, ohg) + wn3 * 1700.0) / vn * tract;
+      f3 = (wer1 * 1680.0 + wn1 * 2520.0 + wsc * 2420.0 + wl1 * 2620.0 + wl2 * 2620.0 + wer2 * 1680.0 + wae * 2440.0 + wn2 * 2520.0 + wr * 1540.0 + wih * 2560.0 + woh * 2300.0 + wn3 * 2520.0) / vn * tract;
+      nasal = clamp((wn1 + wn2 + wn3) / vn, 0.0, 1.0);
+      lat = clamp((wl1 + wl2) / vn, 0.0, 1.0);
+      v_gain = clamp(vs, 0.0, 1.0) * smoothstep(0.15, 0.20, lt_s) * (1.0 - smoothstep(2.40, 2.50, lt_s));
+      let ek = burst(lt_s, 0.12, 135.0, 0.17) * 1.12 + burst(lt_s, 1.52, 135.0, 1.57) * 1.10;
+      let ez = win(lt_s, 0.59, 0.68, 0.016);
+      let es = win(lt_s, 1.79, 1.88, 0.016);
+      let ep = burst(lt_s, 1.90, 145.0, 1.96) * 0.96;
+      let et = burst(lt_s, 2.04, 150.0, 2.09) * 1.12;
+      unv = (ek > 0.001 ? band_noise(t, 1800.0 * tract, 880.0) * ek * 0.76 : 0.0) + (ez > 0.001 ? band_noise(t, 4800.0, 1900.0) * ez * 0.52 : 0.0) + (es > 0.001 ? band_noise(t, 5650.0, 1800.0) * es * 0.68 : 0.0) + (ep > 0.001 ? band_noise(t, 1250.0, 880.0) * ep * 0.68 : 0.0) + (et > 0.001 ? band_noise(t, 4250.0, 1650.0) * et * 0.78 : 0.0);
+    } else {
+      // "Welcome home."
+      let ww = win(lt_s, 0.16, 0.28, 0.024);
+      let we = win(lt_s, 0.28, 0.44, 0.024);
+      let wl = win(lt_s, 0.44, 0.53, 0.022);
+      let wsc = win(lt_s, 0.60, 0.75, 0.024);
+      let wm1 = win(lt_s, 0.75, 0.87, 0.024);
+      let woh = win(lt_s, 1.10, 1.48, 0.028);
+      let ohg = smoothstep(1.12, 1.46, lt_s);
+      let wm2 = win(lt_s, 1.48, 1.72, 0.032);
+      let vs = ww + we + wl + wsc + wm1 + woh + wm2;
+      let vn = max(0.0001, vs);
+      f1 = (ww * 300.0 + we * 530.0 + wl * 370.0 + wsc * 500.0 + wm1 * 265.0 + woh * mix(510.0, 330.0, ohg) + wm2 * 265.0) / vn * tract;
+      f2 = (ww * 720.0 + we * 1840.0 + wl * 1060.0 + wsc * 1450.0 + wm1 * 1080.0 + woh * mix(960.0, 690.0, ohg) + wm2 * 1060.0) / vn * tract;
+      f3 = (ww * 2220.0 + we * 2480.0 + wl * 2620.0 + wsc * 2420.0 + wm1 * 2260.0 + woh * 2280.0 + wm2 * 2240.0) / vn * tract;
+      nasal = clamp((wm1 + wm2) / vn, 0.0, 1.0);
+      lat = clamp(wl / vn, 0.0, 1.0);
+      v_gain = clamp(vs, 0.0, 1.0) * smoothstep(0.14, 0.20, lt_s) * (1.0 - smoothstep(1.62, 1.82, lt_s));
+      let ek = burst(lt_s, 0.54, 135.0, 0.60) * 1.02;
+      let eh = win(lt_s, 0.98, 1.12, 0.022);
+      unv = (ek > 0.001 ? band_noise(t, 1800.0 * tract, 880.0) * ek * 0.72 : 0.0) + (eh > 0.001 ? band_noise(t, 1750.0 * tract, 1100.0) * eh * 0.66 : 0.0);
+    }
+
+    // Subtle human pre-phrase inhalation air (opening + between scenes)
+    let inhale_env = (t_scene < 0.5 ? bump(lt_s, 0.00, 0.10) * 0.16 : 0.0) + (t_scene > 0.5 && t_scene < 1.5 ? bump(lt_s, 0.00, 0.14) * 0.12 : 0.0) + (t_scene > 2.5 && t_scene < 3.5 ? bump(lt_s, 0.00, 0.13) * 0.11 : 0.0) + (t_scene > 4.5 ? bump(lt_s, 0.01, 0.14) * 0.14 : 0.0);
+    let inhale = inhale_env > 0.004 ? band_noise(t, 1650.0 + lt_s * 2400.0, 1450.0) * inhale_env : 0.0;
+
+    // Gentle voiced-fricative modulation for buzzier 'v' and 'z' consonants
+    let vf_env = (t_scene > 0.5 && t_scene < 1.5 ? win(lt_s, 2.01, 2.12, 0.018) : 0.0) + (t_scene > 3.5 && t_scene < 4.5 ? win(lt_s, 0.58, 0.69, 0.016) : 0.0);
+    let vf_buzz = vf_env > 0.005 ? band_noise(t, 4200.0, 1900.0) * vf_env * glot_mod * 0.34 : 0.0;
+
+    let bw1 = mix(76.0, 128.0, nasal);
+    let bw2 = mix(108.0, 232.0, nasal + lat * 0.4);
+    let bw3 = mix(158.0, 295.0, nasal);
+    let a2 = mix(0.84, 0.17, nasal) * mix(1.0, 0.56, lat);
+    let a3 = mix(0.45, 0.08, nasal);
+    let voiced = formant_bank(ph, f0, f1, f2, f3, bw1, bw2, bw3, 1.0, a2, a3, att_soft) * v_gain * shimmer * fry_mod * (1.0 - 0.32 * nasal) * (1.0 - 0.15 * lat);
+    let n_air = v_gain > 0.01 ? band_noise(t, 2350.0, 1700.0) * v_gain * (0.058 + end_soft * 0.055) : 0.0;
+    let clip_fade = smoothstep(0.0, 0.02, t) * (1.0 - smoothstep(15.32, 15.49, t));
+    output clamp((voiced * 1.44 + (unv + n_air + vf_buzz + inhale) * (0.46 + breath * 1.15) * 1.16) * clip_fade, -1.0, 1.0);
+  }
+}
+
+post {
+  // Real-time visual mask: sweeps across Scene 4 (or follows pointer when touched)
+  mask fx_split = piecewise(t) {
+    < 10.85: 0.0,
+    < 13.45: smoothstep(-0.04, 0.04, x - (sin((t - 10.85) * 2.1) * 0.65 + mx * 0.45)),
+    else: 0.0
+  };
+
+  // Visual Post-FX stack gated by real-time mask fx_split (bypassed by PP toggle!)
+  stage split_chroma mask fx_split blend {
+    out = mix(in, chroma_ab(in, 0.006, 0.22), fx_mix);
+  }
+  stage split_lut mask fx_split blend {
+    out = mix(in, grad_map(in, rgb(0.03, 0.05, 0.14), rgb(0.06, 0.56, 0.72), rgb(0.96, 0.66, 0.22), rgb(1.0, 0.96, 0.86)), fx_mix);
+  }
+  stage split_dither mask fx_split blend {
+    out = mix(in, blue_dither(in, 6.0, 1.0), fx_mix * 0.42);
+  }
+
+  // Close-mic studio vocal chain (bypassed by PP toggle!)
+  stage hpf_clean blend {
+    out = highpass(sig, 72.0);
+  }
+  stage lpf_silk blend {
+    out = lowpass(sig, 6800.0);
+  }
+  stage tube_presence blend {
+    out = mix(sig, saturate(sig * 1.20, 1.24), warmth);
+  }
+  stage studio_early blend {
+    out = delay_echo(sig, 0.017, 0.12, 0.08);
+  }
+  stage studio_air blend {
+    out = delay_echo(sig, 0.039, 0.14, 0.05);
+  }
+  stage broadcast_lim blend {
+    out = limiter(sig, 0.90);
+  }
+}
+
+render {
+  mode: av;
+  format: png;
+  clamp: true;
+}`,
+  },
+  {
+    id: 'preset-msls-human-voice',
+    name: 'Human Voice & Breath (Speech)',
+    filename: 'human-voice.msls',
+    variant: 'msls',
+    domain: 'audio',
+    isPreset: true,
+    updatedAt: 0,
+    code: `// Intimate pure-math human vocal study with natural breathing, soft lip-part
+// transient, phrase-end vocal creak, sighing exhale, and warm closed-mouth hum.
+// Script: [inhale] "Hey... I'm still here." [lip-part + breath]
+//         "Take a slow breath... listen." [sigh -> warm mm-hm hum]
+program HumanVoiceStudy "Human Voice & Breath (Speech)"
+
+init {
+  identity {
+    colorspace: GRAY;
+    fps: 60;
+    resolution: 640x360;
+    duration: 9.0;
+    sampleRate: 44100;
+  }
+
+  define {
+    param pitch = 126.0 in [85.0, 235.0] step 1.0;
+    param tract = 1.00 in [0.78, 1.24] step 0.01;
+    param breathiness = 0.40 in [0.0, 0.9] step 0.02;
+    param human_noise = 0.68 in [0.0, 1.0] step 0.02;
+    param creak = 0.36 in [0.0, 1.0] step 0.02;
+    param warmth = 0.40 in [0.0, 0.85] step 0.02;
+  }
+}
+
+process {
+  functions {
+    fn win(tt, a, b, s) = smoothstep(a - s, a + s, tt) * (1.0 - smoothstep(b - s, b + s, tt));
+    fn burst(tt, t0, decay, t1) = exp(-max(0.0, tt - t0) * decay) * step(t0, tt) * (1.0 - step(t1, tt));
+    fn bump(tt, s, d) = tt <= s ? 0.0 : (tt >= s + d ? 0.0 : 0.5 * (1.0 - cos(TAU * (tt - s) / d)));
+    fn bump_int(tt, s, d) = tt <= s ? 0.0 : (tt >= s + d ? 0.5 * d : 0.5 * ((tt - s) - (d / TAU) * sin(TAU * (tt - s) / d)));
+  }
+
+  execute {
+    // Three intimate vocal sections:
+    //   0: [inhale] "Hey... I'm still here."       (0.00 - 2.62s)
+    //   1: [lip-part + breath] "Take a slow breath... listen." (2.62 - 6.02s)
+    //   2: [warm exhale sigh -> soft mm-hm hum]    (6.02 - 9.00s)
+    let sec = piecewise(t) { < 2.62: 0.0, < 6.02: 1.0, else: 2.0 };
+    let lt = piecewise(t) { < 2.62: t, < 6.02: t - 2.62, else: t - 6.02 };
+
+    // Exact C1-continuous prosodic intonation & antiderivative glottal phase
+    let f0_base = piecewise(t) {
+      < 2.62: 1.08 - 0.092 * lt + 0.24 * bump(lt, 0.50, 0.50) + 0.16 * bump(lt, 1.24, 0.42) + 0.19 * bump(lt, 1.72, 0.36) - 0.14 * bump(lt, 2.08, 0.52),
+      < 6.02: 1.09 - 0.088 * lt + 0.22 * bump(lt, 0.58, 0.44) + 0.18 * bump(lt, 1.18, 0.52) + 0.14 * bump(lt, 1.82, 0.46) - 0.12 * bump(lt, 2.62, 0.72),
+      else: 1.00 - 0.105 * lt + 0.14 * bump(lt, 0.72, 0.56) + 0.18 * bump(lt, 1.16, 0.44) - 0.12 * bump(lt, 1.62, 0.90)
+    };
+    let f0_int = piecewise(t) {
+      < 2.62: 1.08 * lt - 0.046 * lt * lt + 0.24 * bump_int(lt, 0.50, 0.50) + 0.16 * bump_int(lt, 1.24, 0.42) + 0.19 * bump_int(lt, 1.72, 0.36) - 0.14 * bump_int(lt, 2.08, 0.52),
+      < 6.02: 1.09 * lt - 0.044 * lt * lt + 0.22 * bump_int(lt, 0.58, 0.44) + 0.18 * bump_int(lt, 1.18, 0.52) + 0.14 * bump_int(lt, 1.82, 0.46) - 0.12 * bump_int(lt, 2.62, 0.72),
+      else: 1.00 * lt - 0.0525 * lt * lt + 0.14 * bump_int(lt, 0.72, 0.56) + 0.18 * bump_int(lt, 1.16, 0.44) - 0.12 * bump_int(lt, 1.62, 0.90)
+    };
+
+    let f0_ratio = max(0.70, f0_base);
+    // Organic laryngeal micro-jitter + relaxed breathing drift (zero robotic vibrato)
+    let jitter_f = 0.0052 * sin(t * 29.3 + cos(t * 11.9) * 1.6) + 0.0034 * sin(t * 51.7 + sin(t * 17.3));
+    let f0 = pitch * (f0_ratio + jitter_f);
+    let vib_env = smoothstep(0.18, 0.55, lt) * 0.0085;
+    let ph_jit = 0.013 * sin(t * 26.9) + 0.008 * sin(t * 44.3) + vib_env * sin(t * 32.0);
+    let ph = pitch * f0_int + ph_jit;
+    let glot_mod = 0.55 + 0.45 * sin(TAU * ph);
+
+    // Cycle-to-cycle shimmer, soft glottal closure, and phrase-end vocal fry
+    let shimmer = 0.93 + 0.042 * sin(t * 21.7 + cos(t * 8.9) * 1.4) + 0.028 * sin(t * 39.1);
+    let end_drop = smoothstep(0.90, 0.73, f0_ratio);
+    let fry = 1.0 - end_drop * creak * 0.42 * (0.5 + 0.5 * sin(TAU * ph * 0.5));
+    let att_soft = 0.96 + end_drop * 0.85 + breathiness * 0.85;
+
+    let f1 = 430.0;
+    let f2 = 1350.0;
+    let f3 = 2440.0;
+    let nasal = 0.0;
+    let lat = 0.0;
+    let v_gain = 0.0;
+    let unv = 0.0;
+    let h_noise = 0.0;
+
+    if (sec < 0.5) {
+      // ── Section 0: [inhale] "Hey... I'm still here." ──
+      // Soft natural inhalation (0.004 - 0.42s) with rising vocal-tract sweep
+      let inh = bump(lt, 0.004, 0.42) * (0.75 + 0.25 * smoothstep(0.01, 0.26, lt));
+      h_noise = inh > 0.003 ? (band_noise(t, 1380.0 + lt * 2600.0, 1280.0) * 0.44 + band_noise(t, 640.0, 520.0) * 0.18) * inh : 0.0;
+
+      // "Hey" (soft /h/ + warm /eɪ/ diphthong)
+      let whe = win(lt, 0.57, 0.96, 0.032);
+      let heg = smoothstep(0.60, 0.92, lt);
+      // "I'm" (open /aɪ/ -> warm nasal /m/)
+      let wai = win(lt, 1.24, 1.48, 0.028);
+      let aig = smoothstep(1.26, 1.46, lt);
+      let wm = win(lt, 1.48, 1.61, 0.026);
+      // "still" (/s/ + /t/ + /ɪ/ + dark /l/)
+      let wih1 = win(lt, 1.77, 1.91, 0.022);
+      let wl = win(lt, 1.91, 2.04, 0.024);
+      // "here" (soft /h/ + /ɪ/ -> low rhotic /ɚ/)
+      let wih2 = win(lt, 2.13, 2.27, 0.024);
+      let wer = win(lt, 2.27, 2.52, 0.038);
+
+      let vs = whe + wai + wm + wih1 + wl + wih2 + wer;
+      let vn = max(0.0001, vs);
+      f1 = (whe * mix(530.0, 345.0, heg) + wai * mix(730.0, 385.0, aig) + wm * 260.0 + wih1 * 405.0 + wl * 355.0 + wih2 * 395.0 + wer * 490.0) / vn * tract;
+      f2 = (whe * mix(1840.0, 2240.0, heg) + wai * mix(1120.0, 2120.0, aig) + wm * 1060.0 + wih1 * 1960.0 + wl * 980.0 + wih2 * 2040.0 + wer * 1330.0) / vn * tract;
+      f3 = (whe * 2520.0 + wai * 2500.0 + wm * 2240.0 + wih1 * 2550.0 + wl * 2580.0 + wih2 * 2520.0 + wer * 1540.0) / vn * tract;
+      nasal = clamp(wm / vn, 0.0, 1.0);
+      lat = clamp(wl / vn, 0.0, 1.0);
+
+      let dyn = 0.90 + 0.16 * bump(lt, 0.54, 0.36) + 0.10 * bump(lt, 1.24, 0.28) - 0.18 * smoothstep(2.26, 2.56, lt);
+      let gap = (1.0 - win(lt, 1.04, 1.19, 0.022)) * (1.0 - win(lt, 1.63, 1.75, 0.016));
+      v_gain = clamp(vs, 0.0, 1.0) * gap * dyn * smoothstep(0.55, 0.61, lt) * (1.0 - smoothstep(2.42, 2.58, lt));
+
+      let eh1 = win(lt, 0.45, 0.60, 0.024);
+      let es = win(lt, 1.64, 1.74, 0.016);
+      let et = burst(lt, 1.73, 140.0, 1.78) * 1.08;
+      let eh2 = win(lt, 2.04, 2.15, 0.020);
+      let exh = bump(lt, 0.90, 0.20) * 0.22;
+      unv = (eh1 > 0.002 ? band_noise(t, 1780.0 * tract, 1180.0) * eh1 * 0.60 : 0.0) + (es > 0.002 ? band_noise(t, 5600.0, 1850.0) * es * 0.64 : 0.0) + (et > 0.002 ? band_noise(t, 4200.0, 1650.0) * et * 0.72 : 0.0) + (eh2 > 0.002 ? band_noise(t, 1850.0 * tract, 1100.0) * eh2 * 0.56 : 0.0) + (exh > 0.002 ? band_noise(t, 1550.0, 1300.0) * exh : 0.0);
+    } else if (sec < 1.5) {
+      // ── Section 1: [lip-part + breath] "Take a slow breath... listen." ──
+      // Soft realistic mouth/lip-part click + subtle bridge inhale
+      let lip_click = burst(lt, 0.09, 260.0, 0.125) * 0.28 + burst(lt, 0.105, 190.0, 0.145) * 0.14;
+      let br_mid = bump(lt, 0.16, 0.30) * 0.36;
+      h_noise = (lip_click > 0.002 ? band_noise(t, 2850.0, 1800.0) * lip_click : 0.0) + (br_mid > 0.003 ? band_noise(t, 1480.0 + lt * 1400.0, 1200.0) * br_mid : 0.0);
+
+      // "Take" (/t/ + /eɪ/ + /k/)
+      let wei = win(lt, 0.61, 0.85, 0.026);
+      let eig = smoothstep(0.63, 0.83, lt);
+      // "a" (unstressed soft schwa)
+      let wsc1 = win(lt, 0.96, 1.09, 0.024);
+      // "slow" (/s/ + /l/ + /oʊ/)
+      let wl1 = win(lt, 1.24, 1.35, 0.022);
+      let woh = win(lt, 1.35, 1.66, 0.030);
+      let ohg = smoothstep(1.37, 1.64, lt);
+      // "breath" (/b/ + /r/ + /ɛ/ + /θ/)
+      let wr = win(lt, 1.77, 1.88, 0.022);
+      let we = win(lt, 1.88, 2.13, 0.026);
+      // "listen" (/l/ + /ɪ/ + /s/ + /ə/ + /n/)
+      let wl2 = win(lt, 2.58, 2.68, 0.022);
+      let wih = win(lt, 2.68, 2.83, 0.024);
+      let wsc2 = win(lt, 2.94, 3.04, 0.022);
+      let wn = win(lt, 3.04, 3.24, 0.034);
+
+      let vs = wei + wsc1 + wl1 + woh + wr + we + wl2 + wih + wsc2 + wn;
+      let vn = max(0.0001, vs);
+      f1 = (wei * mix(520.0, 340.0, eig) + wsc1 * 485.0 + wl1 * 365.0 + woh * mix(500.0, 330.0, ohg) + wr * 385.0 + we * 585.0 + wl2 * 365.0 + wih * 405.0 + wsc2 * 475.0 + wn * 268.0) / vn * tract;
+      f2 = (wei * mix(1860.0, 2240.0, eig) + wsc1 * 1420.0 + wl1 * 1050.0 + woh * mix(960.0, 690.0, ohg) + wr * 1140.0 + we * 1790.0 + wl2 * 1050.0 + wih * 1970.0 + wsc2 * 1430.0 + wn * 1680.0) / vn * tract;
+      f3 = (wei * 2550.0 + wsc1 * 2400.0 + wl1 * 2610.0 + woh * 2280.0 + wr * 1510.0 + we * 2470.0 + wl2 * 2610.0 + wih * 2550.0 + wsc2 * 2410.0 + wn * 2510.0) / vn * tract;
+      nasal = clamp(wn / vn, 0.0, 1.0);
+      lat = clamp((wl1 + wl2) / vn, 0.0, 1.0);
+
+      let dyn = 0.88 + 0.14 * bump(lt, 0.60, 0.28) - 0.18 * wsc1 + 0.12 * bump(lt, 1.32, 0.36) - 0.18 * smoothstep(2.45, 3.22, lt);
+      let gap = (1.0 - win(lt, 0.87, 0.95, 0.014)) * (1.0 - win(lt, 1.12, 1.23, 0.016)) * (1.0 - win(lt, 1.69, 1.76, 0.015)) * (1.0 - win(lt, 2.24, 2.55, 0.024)) * (1.0 - win(lt, 2.84, 2.93, 0.014));
+      v_gain = clamp(vs, 0.0, 1.0) * gap * dyn * smoothstep(0.58, 0.64, lt) * (1.0 - smoothstep(3.14, 3.30, lt));
+
+      let et = burst(lt, 0.56, 145.0, 0.62) * 1.10;
+      let ek = burst(lt, 0.89, 138.0, 0.94) * 1.02;
+      let es1 = win(lt, 1.11, 1.25, 0.018);
+      let eb = burst(lt, 1.72, 150.0, 1.77) * 0.68;
+      let eth = win(lt, 2.12, 2.29, 0.020);
+      let es2 = win(lt, 2.82, 2.95, 0.016);
+      unv = (et > 0.002 ? band_noise(t, 4250.0, 1650.0) * et * 0.74 : 0.0) + (ek > 0.002 ? band_noise(t, 1820.0 * tract, 880.0) * ek * 0.70 : 0.0) + (es1 > 0.002 ? band_noise(t, 5650.0, 1850.0) * es1 * 0.68 : 0.0) + (eb > 0.002 ? band_noise(t, 760.0, 620.0) * eb * 0.52 : 0.0) + (eth > 0.002 ? band_noise(t, 4950.0, 2250.0) * eth * 0.62 : 0.0) + (es2 > 0.002 ? band_noise(t, 5550.0, 1800.0) * es2 * 0.62 : 0.0);
+    } else {
+      // ── Section 2: [gentle human sigh -> warm closed-mouth mm-hm hum] ──
+      let sigh = bump(lt, 0.06, 0.64);
+      h_noise = sigh > 0.003 ? (band_noise(t, 2050.0 - lt * 1250.0, 1450.0) * 0.44 + band_noise(t, 720.0 - lt * 260.0, 520.0) * 0.24) * sigh : 0.0;
+
+      // Soft warm descending hum ("mm-hm...")
+      let wh1 = win(lt, 0.68, 1.12, 0.055);
+      let wh2 = win(lt, 1.12, 1.98, 0.065);
+      let vs = wh1 + wh2;
+      let vn = max(0.0001, vs);
+      f1 = (wh1 * 268.0 + wh2 * mix(295.0, 252.0, smoothstep(1.12, 1.96, lt))) / vn * tract;
+      f2 = (wh1 * 1040.0 + wh2 * mix(1160.0, 960.0, smoothstep(1.12, 1.96, lt))) / vn * tract;
+      f3 = (wh1 * 2240.0 + wh2 * 2200.0) / vn * tract;
+      nasal = 0.88;
+      v_gain = clamp(vs, 0.0, 1.0) * 0.68 * smoothstep(0.64, 0.78, lt) * (1.0 - smoothstep(1.75, 2.28, lt));
+      let eh_mid = bump(lt, 1.05, 0.16) * 0.26;
+      unv = eh_mid > 0.002 ? band_noise(t, 1520.0 * tract, 1100.0) * eh_mid : 0.0;
+    }
+
+    let bw1 = mix(74.0, 134.0, nasal);
+    let bw2 = mix(106.0, 240.0, nasal + lat * 0.4);
+    let bw3 = mix(155.0, 305.0, nasal);
+    let a2 = mix(0.84, 0.16, nasal) * mix(1.0, 0.54, lat);
+    let a3 = mix(0.46, 0.07, nasal);
+    let voiced = formant_bank(ph, f0, f1, f2, f3, bw1, bw2, bw3, 1.0, a2, a3, att_soft) * v_gain * shimmer * fry * (1.0 - 0.30 * nasal) * (1.0 - 0.14 * lat);
+
+    // Subtle glottal breath air proportional to voicing + delicate room mic air floor
+    let glot_air = v_gain > 0.01 ? band_noise(t, 2250.0, 1650.0) * v_gain * (0.062 + end_drop * 0.072) * (0.55 + breathiness) : 0.0;
+    let room_air = band_noise(t, 920.0, 1400.0) * 0.0025;
+    let human_mix = (h_noise + room_air) * (0.25 + human_noise * 1.10);
+    let clip_fade = smoothstep(0.0, 0.025, t) * (1.0 - smoothstep(8.72, 8.98, t));
+
+    output clamp((voiced * 1.48 + (unv + glot_air) * (0.42 + breathiness * 1.05) + human_mix * 1.15) * clip_fade, -1.0, 1.0);
+  }
+}
+
+post {
+  // Warm close-mic condenser chain (toggle PP to hear dry math vs studio polish)
+  stage mic_hpf blend {
+    out = highpass(sig, 68.0);
+  }
+  stage mic_silk blend {
+    out = lowpass(sig, 7600.0);
+  }
+  stage tube_body blend {
+    out = mix(sig, saturate(sig * 1.22, 1.26), warmth);
+  }
+  stage booth_early blend {
+    out = delay_echo(sig, 0.015, 0.12, 0.08);
+  }
+  stage booth_tail blend {
+    out = delay_echo(sig, 0.037, 0.15, 0.05);
+  }
+  stage master_lim blend {
+    out = limiter(sig, 0.90);
+  }
+}
+
+render {
+  mode: audio;
+  format: wav;
+  clamp: true;
+}`,
   },
 ];

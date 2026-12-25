@@ -228,6 +228,21 @@ const NON_IMPLICIT_FOLLOWERS = new Set([
   'continue',
   'palette',
   'gradient',
+  'post',
+  'stage',
+  'mask',
+  'kernel',
+  'channels',
+  'ch',
+  'isolate',
+  'blend',
+  'buffer',
+  'piecewise',
+  'pw',
+  'when',
+  'smooth',
+  'fade',
+  'default',
 ]);
 
 function checkNoImplicitMultiplication(c: FbmslTokenCursor, prevTokKind: string, prevLine: number): void {
@@ -329,6 +344,11 @@ function parsePrimary(c: FbmslTokenCursor, allowCompose: boolean): FbmslExpr {
     return { type: 'number', value: Number(t.value), span: t.span };
   }
 
+  if (t.kind === 'string') {
+    c.advance();
+    return { type: 'string', value: unquoteString(t.value), span: t.span };
+  }
+
   if (t.kind === 'punctuation' && t.value === '[') {
     c.advance();
     const elements: FbmslExpr[] = [];
@@ -359,6 +379,15 @@ function parsePrimary(c: FbmslTokenCursor, allowCompose: boolean): FbmslExpr {
   }
 
   if (t.kind === 'identifier') {
+    if (
+      (t.value === 'piecewise' || t.value === 'pw' || t.value === 'when') &&
+      (
+        (c.peek(1).kind === 'punctuation' && c.peek(1).value === '(') ||
+        (c.peek(1).kind === 'punctuation' && c.peek(1).value === '{')
+      )
+    ) {
+      return parsePiecewiseExpr(c);
+    }
     c.advance();
     if (c.match('punctuation', '(')) {
       const args: FbmslExpr[] = [];
@@ -387,6 +416,202 @@ function parsePrimary(c: FbmslTokenCursor, allowCompose: boolean): FbmslExpr {
     t.span.line,
     t.span.column
   );
+}
+
+/**
+ * Parses a piecewise / jump-cut / transition expression:
+ *   piecewise(t) { < 2.0 : a; < 5.0 : b; else : c; }
+ *   piecewise(t, smooth = 0.25) { < 2.0 : a; < 5.0 : b; else : c; }
+ *   pw(t, 0.25) { <2.0: a; <5.0: b; _: c }
+ *   when { t < 2.0 && r < 0.5 : a; else : b; }
+ * Desugars cleanly into nested ternary (or smooth mix/smoothstep) AST nodes so
+ * optimizer, CPU executor, GLSL ES 3.00 compiler, post masks, and MSLS↔MSLC
+ * transpiler all support piecewise transitions automatically.
+ */
+function parsePiecewiseExpr(c: FbmslTokenCursor): FbmslExpr {
+  const startTok = c.advance(); // piecewise | pw | when
+  let selector: FbmslExpr | null = null;
+  let smoothExpr: FbmslExpr | null = null;
+
+  c.skipNewlines();
+  if (c.match('punctuation', '(')) {
+    c.skipNewlines();
+    if (!c.match('punctuation', ')')) {
+      selector = parseFbmslExpr(c, false);
+      c.skipNewlines();
+      if (c.match('punctuation', ',')) {
+        c.skipNewlines();
+        // Accept optional `smooth = expr` / `fade = expr` or positional fade width
+        const maybeKey = c.peek();
+        if (
+          maybeKey.kind === 'identifier' &&
+          (maybeKey.value === 'smooth' || maybeKey.value === 'fade') &&
+          c.peek(1).kind === 'operator' &&
+          c.peek(1).value === '='
+        ) {
+          c.advance();
+          c.advance();
+          c.skipNewlines();
+        }
+        smoothExpr = parseFbmslExpr(c, false);
+        c.skipNewlines();
+      }
+      c.expect('punctuation', ')', 'FBMSL_PW_CLOSE', `Expected ')' after ${startTok.value} selector.`);
+    }
+  }
+
+  c.skipNewlines();
+  c.expect('punctuation', '{', 'FBMSL_PW_LBRACE', `Expected '{' to begin ${startTok.value} branches.`);
+  c.skipSeparators();
+
+  type PwBranch = {
+    isElse: boolean;
+    cmpOp?: '<' | '<=' | '>' | '>=' | '==' | '!=';
+    boundExpr?: FbmslExpr;
+    condExpr?: FbmslExpr;
+    valueExpr: FbmslExpr;
+    span: FbmslSpan;
+  };
+  const branches: PwBranch[] = [];
+
+  while (!(c.peek().kind === 'punctuation' && c.peek().value === '}')) {
+    if (c.peek().kind === 'eof') {
+      throw new FbmslParseError(
+        'FBMSL_PW_UNCLOSED',
+        `Unterminated ${startTok.value} block. Expected '}'.`,
+        startTok.span.line,
+        startTok.span.column
+      );
+    }
+    const bStart = c.peek();
+    let isElse = false;
+    let cmpOp: PwBranch['cmpOp'];
+    let boundExpr: FbmslExpr | undefined;
+    let condExpr: FbmslExpr | undefined;
+
+    if (
+      bStart.kind === 'identifier' &&
+      (bStart.value === 'else' || bStart.value === '_' || bStart.value === 'default') &&
+      c.peek(1).kind === 'punctuation' &&
+      c.peek(1).value === ':'
+    ) {
+      c.advance();
+      isElse = true;
+    } else if (
+      selector &&
+      bStart.kind === 'operator' &&
+      ['<', '<=', '>', '>=', '==', '!='].includes(bStart.value)
+    ) {
+      cmpOp = c.advance().value as PwBranch['cmpOp'];
+      c.skipNewlines();
+      boundExpr = parseFbmslExpr(c, false);
+      condExpr = {
+        type: 'binary',
+        op: cmpOp!,
+        left: structuredClone(selector),
+        right: boundExpr,
+        span: bStart.span,
+      };
+    } else if (selector) {
+      const candidate = parseFbmslExpr(c, false);
+      // If branch expression is already a comparison or boolean expression, keep it as-is;
+      // otherwise treat bare expression as `selector == candidate`
+      const isBool =
+        (candidate.type === 'binary' &&
+          ['<', '<=', '>', '>=', '==', '!=', '&&', '||'].includes(candidate.op)) ||
+        (candidate.type === 'unary' && candidate.op === '!');
+      if (isBool) {
+        condExpr = candidate;
+      } else {
+        cmpOp = '==';
+        boundExpr = candidate;
+        condExpr = {
+          type: 'binary',
+          op: '==',
+          left: structuredClone(selector),
+          right: candidate,
+          span: bStart.span,
+        };
+      }
+    } else {
+      condExpr = parseFbmslExpr(c, false);
+    }
+
+    c.skipNewlines();
+    c.expect('punctuation', ':', 'FBMSL_PW_COLON', `Expected ':' after ${startTok.value} branch condition.`);
+    c.skipNewlines();
+    const valueExpr = parseFbmslExpr(c, true);
+    branches.push({ isElse, cmpOp, boundExpr, condExpr, valueExpr, span: bStart.span });
+    c.skipSeparators();
+    while (c.match('punctuation', ',')) {
+      c.skipSeparators();
+    }
+  }
+  c.expect('punctuation', '}', 'FBMSL_PW_RBRACE', `Expected '}' to close ${startTok.value} block.`);
+
+  if (branches.length === 0) {
+    return { type: 'number', value: 0, span: startTok.span };
+  }
+
+  // Fold right-to-left into nested ternary (or smooth mix/smoothstep when smooth width given)
+  const elseIdx = branches.findIndex((b) => b.isElse);
+  let acc: FbmslExpr =
+    elseIdx >= 0 ? branches[elseIdx].valueExpr : branches[branches.length - 1].valueExpr;
+  const active = branches.filter((_, idx) => idx !== elseIdx);
+  if (elseIdx < 0) active.pop();
+
+  for (let i = active.length - 1; i >= 0; i--) {
+    const br = active[i];
+    if (!br.condExpr) continue;
+    if (
+      smoothExpr &&
+      selector &&
+      br.boundExpr &&
+      (br.cmpOp === '<' || br.cmpOp === '<=' || br.cmpOp === '>' || br.cmpOp === '>=')
+    ) {
+      const lo: FbmslExpr = {
+        type: 'binary',
+        op: '-',
+        left: structuredClone(br.boundExpr),
+        right: structuredClone(smoothExpr),
+        span: br.span,
+      };
+      const hi: FbmslExpr = {
+        type: 'binary',
+        op: '+',
+        left: structuredClone(br.boundExpr),
+        right: structuredClone(smoothExpr),
+        span: br.span,
+      };
+      const ramp: FbmslExpr = {
+        type: 'call',
+        name: 'smoothstep',
+        args: [lo, hi, structuredClone(selector)],
+        span: br.span,
+      };
+      // For `< bound`: weight=0 (keep br.valueExpr) below bound, weight=1 (acc) above bound
+      // For `> bound`: invert so weight=1 (acc) below bound, weight=0 (br.valueExpr) above bound
+      const mixArg =
+        br.cmpOp === '>' || br.cmpOp === '>='
+          ? ({ type: 'binary', op: '-', left: { type: 'number', value: 1, span: br.span }, right: ramp, span: br.span } as FbmslExpr)
+          : ramp;
+      acc = {
+        type: 'call',
+        name: 'mix',
+        args: [br.valueExpr, acc, mixArg],
+        span: br.span,
+      };
+    } else {
+      acc = {
+        type: 'ternary',
+        condition: br.condExpr,
+        consequent: br.valueExpr,
+        alternate: acc,
+        span: br.span,
+      };
+    }
+  }
+  return acc;
 }
 
 /**
@@ -503,6 +728,8 @@ export function formatFbmslExpr(expr: FbmslExpr, compact: boolean, parentPrec = 
   switch (expr.type) {
     case 'number':
       return Number.isInteger(expr.value) ? `${expr.value}` : `${Number(expr.value.toFixed(6))}`;
+    case 'string':
+      return `"${expr.value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
     case 'ident':
       return expr.name;
     case 'unary':
@@ -543,6 +770,7 @@ export function formatFbmslExpr(expr: FbmslExpr, compact: boolean, parentPrec = 
 export function collectExprRefs(expr: FbmslExpr, refs = new Set<string>(), calls = new Set<string>()): { refs: Set<string>; calls: Set<string> } {
   switch (expr.type) {
     case 'number':
+    case 'string':
       break;
     case 'ident':
       refs.add(expr.name);

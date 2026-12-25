@@ -1,6 +1,7 @@
 import { MATH_CONSTANTS, SCALAR_FUNCTIONS, safeMod, safePow, samplePaletteStops } from './stdlib';
 import { ColorSpaceRegistry, defaultColorSpaceRegistry } from './colorSpaces';
 import { optimizeFbmslProgram } from './optimizer';
+import { classifyPostBlock, runAudioPostPipeline, runVisualPostPipeline } from './postProcessor';
 import { CompiledExecutor, CurveStroke, FbmslExpr, FbmslFunctionDecl, FbmslOperation, FbmslProgram } from './types';
 
 type RegEnv = Float64Array;
@@ -107,6 +108,14 @@ const BUILTIN_SLOTS = [
   'mx',
   'my',
   'md',
+  'mvx',
+  'mvy',
+  'click_x',
+  'click_y',
+  'click_t',
+  'hold_t',
+  'wheel',
+  'key_num',
   'has_img',
 ] as const;
 
@@ -171,6 +180,8 @@ export function createFbmslExecutor(
   const registry = options.registry ?? defaultColorSpaceRegistry;
   const csSpec = registry.get(program.init.identity.colorSpace) ?? registry.get('RGB')!;
   const id = program.init.identity;
+  const postInfo = classifyPostBlock(rawProgram);
+  const processMaskDecls = rawProgram.process.masks ?? [];
   const renderExposure = program.render.exposure;
   const renderClamp = program.render.clampOutput;
   const renderGamma = program.render.gamma;
@@ -324,7 +335,8 @@ export function createFbmslExecutor(
               op.expr.name === 'prev_frame_uv' ||
               op.expr.name === 'sample_img' ||
               op.expr.name === 'sample_buf' ||
-              op.expr.name === 'sample_buf_uv') &&
+              op.expr.name === 'sample_buf_uv' ||
+              op.expr.name === 'audio_view') &&
             !varVecMeta.has(op.target)
           ) {
             const count =
@@ -370,6 +382,9 @@ export function createFbmslExecutor(
       case 'number': {
         const val = expr.value;
         return () => val;
+      }
+      case 'string': {
+        return () => 0;
       }
       case 'ident': {
         if (expr.name in MATH_CONSTANTS) {
@@ -616,7 +631,17 @@ export function createFbmslExecutor(
           expr.name === 'prev_frame_uv' ||
           expr.name === 'sample_img' ||
           expr.name === 'sample_buf' ||
-          expr.name === 'sample_buf_uv'
+          expr.name === 'sample_buf_uv' ||
+          expr.name === 'audio_view' ||
+          expr.name === 'audio_env_max' ||
+          expr.name === 'audio_env_min' ||
+          expr.name === 'audio_dry_max' ||
+          expr.name === 'audio_dry_min' ||
+          expr.name === 'audio_wave' ||
+          expr.name === 'audio_wave_dry' ||
+          expr.name === 'audio_fft' ||
+          expr.name === 'audio_fft_dry' ||
+          expr.name === 'audio_stft'
         ) {
           return () => 0;
         }
@@ -1156,6 +1181,10 @@ export function createFbmslExecutor(
     for (let i = 0; i < sampleSlots.length; i++) {
       out[sampleSlots[i]] = 0;
     }
+    const sCt = slotMap.get('click_t');
+    if (sCt !== undefined) out[sCt] = 999;
+    const sKn = slotMap.get('key_num');
+    if (sKn !== undefined) out[sKn] = -1;
     if (staticOps.length > 0) {
       resetCapture(scratchCapture);
       runStaticOps(out, scratchCapture);
@@ -1328,6 +1357,9 @@ export function createFbmslExecutor(
   return {
     optimization: optResult?.stats,
     hasAudio: program.render.mode === 'audio' || isAvMode || isCurveAudioMode,
+    hasPost: postInfo.hasPost,
+    hasVisualPost: postInfo.hasVisualPost,
+    hasAudioPost: postInfo.hasAudioPost,
     hasColoredStrokes,
     program: compatProgram,
     prepareParams: () => {},
@@ -1383,7 +1415,7 @@ export function createFbmslExecutor(
       }
       evalCurvePoint(u, s, effT, effFrame, workRegs, outXY);
     },
-    renderFieldBuffer(width, height, t, params, pixels) {
+    renderFieldBuffer(width, height, t, params, pixels, renderOpts) {
       fillBaseRegs(params, baseRegs);
       const effT = t + id.timeOffset;
       const effFrame = Math.floor(effT * id.fps) + id.frameOffset;
@@ -1399,7 +1431,33 @@ export function createFbmslExecutor(
       const invH = height > 1 ? 1 / (height - 1) : 1;
       const scaleX = width >= height ? width / Math.max(1, height) : 1;
       const scaleY = height > width ? height / Math.max(1, width) : 1;
-      let offset = 0;
+      const shouldRunPost = postInfo.hasVisualPost && !renderOpts?.skipPost;
+      if (!shouldRunPost) {
+        let offset = 0;
+        for (let py = 0; py < height; py++) {
+          const v = py * invH;
+          const y = (1 - 2 * v) * scaleY;
+          for (let px = 0; px < width; px++) {
+            const u = px * invW;
+            const x = (2 * u - 1) * scaleX;
+            workRegs.set(baseRegs);
+            evalVisualPoint(x, y, u, v, effT, effFrame, workRegs, tempRgba);
+            pixels[offset++] = (clamp01(tempRgba[0]) * 255) | 0;
+            pixels[offset++] = (clamp01(tempRgba[1]) * 255) | 0;
+            pixels[offset++] = (clamp01(tempRgba[2]) * 255) | 0;
+            pixels[offset++] = (clamp01(tempRgba[3]) * 255) | 0;
+          }
+        }
+        return;
+      }
+
+      const processRgba = new Float32Array(width * height * 4);
+      const maskSlots = processMaskDecls.map((m) => ({
+        name: m.name,
+        slot: slotMap.get(m.name),
+        plane: new Float32Array(width * height),
+      }));
+      let pOff = 0;
       for (let py = 0; py < height; py++) {
         const v = py * invH;
         const y = (1 - 2 * v) * scaleY;
@@ -1408,14 +1466,36 @@ export function createFbmslExecutor(
           const x = (2 * u - 1) * scaleX;
           workRegs.set(baseRegs);
           evalVisualPoint(x, y, u, v, effT, effFrame, workRegs, tempRgba);
-          pixels[offset++] = (clamp01(tempRgba[0]) * 255) | 0;
-          pixels[offset++] = (clamp01(tempRgba[1]) * 255) | 0;
-          pixels[offset++] = (clamp01(tempRgba[2]) * 255) | 0;
-          pixels[offset++] = (clamp01(tempRgba[3]) * 255) | 0;
+          processRgba[pOff++] = tempRgba[0];
+          processRgba[pOff++] = tempRgba[1];
+          processRgba[pOff++] = tempRgba[2];
+          processRgba[pOff++] = tempRgba[3];
+          const pIdx = py * width + px;
+          for (let mi = 0; mi < maskSlots.length; mi++) {
+            const sl = maskSlots[mi].slot;
+            maskSlots[mi].plane[pIdx] = sl !== undefined ? clamp01(workRegs[sl]) : 0;
+          }
         }
       }
+      const processMasks = new Map<string, Float32Array>();
+      for (const ms of maskSlots) processMasks.set(ms.name, ms.plane);
+
+      const postRgba = runVisualPostPipeline({
+        program: rawProgram,
+        width,
+        height,
+        t: effT,
+        frame: effFrame,
+        params,
+        processRgba,
+        processMasks,
+        registry,
+      });
+      for (let i = 0; i < width * height * 4; i++) {
+        pixels[i] = (clamp01(postRgba[i]) * 255) | 0;
+      }
     },
-    renderAudioBuffer(sampleCount, sampleRate, params) {
+    renderAudioBuffer(sampleCount, sampleRate, params, renderOpts) {
       fillBaseRegs(params, baseRegs);
       const buf = new Float32Array(sampleCount);
       const dur = id.duration || sampleCount / sampleRate;
@@ -1427,6 +1507,14 @@ export function createFbmslExecutor(
         const effFrame = Math.floor(effT * id.fps) + id.frameOffset;
         workRegs.set(baseRegs);
         buf[i] = evalAudioSample(effT, effFrame, i, sampleRate, dur, workRegs);
+      }
+      if (postInfo.hasAudioPost && !renderOpts?.skipPost) {
+        return runAudioPostPipeline({
+          program: rawProgram,
+          samples: buf,
+          sampleRate,
+          params,
+        });
       }
       return buf;
     },

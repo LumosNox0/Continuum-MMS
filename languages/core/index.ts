@@ -9,3 +9,7 @@ export * from './executor';
 export * from './glslCompiler';
 export * from './packRegistry';
 export * from './formatter';
+export * from './arrayMath';
+export * from './asciiMask';
+export * from './postProcessor';
+export * from './glslPostCompiler';

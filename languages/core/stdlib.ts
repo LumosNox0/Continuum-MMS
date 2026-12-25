@@ -1,7 +1,7 @@
 export interface StdlibFnDoc {
   name: string;
   signature: string;
-  category: 'Trigonometry' | 'Algebra' | 'Vector' | 'SDF' | 'Shaping' | 'Synthesis' | 'Noise' | 'Output' | 'Palette';
+  category: 'Trigonometry' | 'Algebra' | 'Vector' | 'SDF' | 'Shaping' | 'Synthesis' | 'Noise' | 'Output' | 'Palette' | 'Post';
   description: string;
 }
 
@@ -230,6 +230,148 @@ export const SCALAR_FUNCTIONS: Record<string, { minArgs: number; maxArgs: number
   hash: { minArgs: 1, maxArgs: 2, fn: (x, y) => (y === undefined ? hash1(x) : hash2(x, y)) },
   noise: { minArgs: 2, maxArgs: 2, fn: valueNoise },
   fbm: { minArgs: 2, maxArgs: 3, fn: fbm },
+  luma: { minArgs: 1, maxArgs: 3, fn: (a, b, c) => (b === undefined ? a : 0.2126 * a + 0.7152 * b + 0.0722 * (c ?? a)) },
+  saturate: {
+    minArgs: 1,
+    maxArgs: 2,
+    fn: (x, drive = 1.5) => {
+      const d = Math.max(0.1, drive);
+      const n = Math.tanh(d);
+      return n > 1e-6 ? Math.tanh(x * d) / n : x;
+    },
+  },
+  limiter: {
+    minArgs: 1,
+    maxArgs: 2,
+    fn: (x, ceil = 0.92) => {
+      const c = clamp(ceil, 0.05, 1);
+      if (Math.abs(x) <= c) return x;
+      return Math.sign(x) * (c + (1 - c) * Math.tanh((Math.abs(x) - c) / Math.max(0.05, 1 - c)));
+    },
+  },
+  // Pure-math acoustic formant & vocal-tract synthesis primitives (Rodet FOF)
+  fof: {
+    minArgs: 3,
+    maxArgs: 4,
+    fn: (tau, freq, bw, att = 0.0012) => {
+      if (tau < 0 || tau > 0.06) return 0;
+      const safeAtt = Math.max(0.00015, att);
+      const env = tau < safeAtt ? 0.5 * (1 - Math.cos((Math.PI * tau) / safeAtt)) : 1;
+      const decay = Math.exp(-Math.PI * Math.max(20, bw) * tau);
+      return env * decay * Math.sin(Math.PI * 2 * Math.max(40, freq) * tau);
+    },
+  },
+  formant_bank: {
+    minArgs: 5,
+    maxArgs: 12,
+    fn: (
+      phase,
+      f0,
+      f1,
+      f2,
+      f3,
+      bw1 = 80,
+      bw2 = 110,
+      bw3 = 160,
+      a1 = 1.0,
+      a2 = 0.65,
+      a3 = 0.34,
+      attScale = 1.0
+    ) => {
+      const safeF0 = Math.max(45, Math.min(480, f0));
+      const invF0 = 1 / safeF0;
+      const p = phase - Math.floor(phase);
+      const b1 = Math.PI * Math.max(30, bw1);
+      const b2 = Math.PI * Math.max(40, bw2);
+      const b3 = Math.PI * Math.max(50, bw3);
+      const f3Safe = Math.max(1000, f3);
+      // Scale higher vocal-tract formants with F3 so voice stays anatomically coherent
+      const f4 = Math.max(3050, Math.min(4200, f3Safe * 1.38));
+      const f5 = Math.max(4100, Math.min(5400, f3Safe * 1.78));
+      const b4 = Math.PI * 270;
+      const b5 = Math.PI * 380;
+      const w1 = Math.PI * 2 * Math.max(120, f1);
+      const w2 = Math.PI * 2 * Math.max(400, f2);
+      const w3 = Math.PI * 2 * f3Safe;
+      const w4 = Math.PI * 2 * f4;
+      const w5 = Math.PI * 2 * f5;
+      const attDur = Math.max(0.0005, Math.min(0.0045, 0.00135 * Math.max(0.4, attScale)));
+      const attDurF1 = attDur * 1.32;
+      // Precompute exponential decay steps once (faster & smoother than per-tap exp)
+      let d1 = Math.exp(-b1 * p * invF0);
+      let d2 = Math.exp(-b2 * p * invF0);
+      let d3 = Math.exp(-b3 * p * invF0);
+      let d4 = Math.exp(-b4 * p * invF0);
+      let d5 = Math.exp(-b5 * p * invF0);
+      const e1 = Math.exp(-b1 * invF0);
+      const e2 = Math.exp(-b2 * invF0);
+      const e3 = Math.exp(-b3 * invF0);
+      const e4 = Math.exp(-b4 * invF0);
+      const e5 = Math.exp(-b5 * invF0);
+      let acc = 0;
+      // Sum up to 5 overlapping pitch-synchronous damped FOF wavelets with smooth tail fade
+      for (let k = 0; k < 5; k++) {
+        const tau = (p + k) * invF0;
+        if (tau > 0.048) break;
+        const tailFade = tau > 0.036 ? 1 - (tau - 0.036) / 0.012 : 1;
+        const attLo = tau < attDurF1 ? 0.5 * (1 - Math.cos((Math.PI * tau) / attDurF1)) : 1;
+        const attHi = tau < attDur ? 0.5 * (1 - Math.cos((Math.PI * tau) / attDur)) : 1;
+        const low = a1 * attLo * d1 * Math.sin(w1 * tau);
+        const hi =
+          a2 * d2 * Math.sin(w2 * tau) +
+          a3 * 0.92 * d3 * Math.sin(w3 * tau) +
+          0.085 * d4 * Math.sin(w4 * tau) +
+          0.032 * d5 * Math.sin(w5 * tau);
+        acc += tailFade * (low + attHi * hi);
+        d1 *= e1;
+        d2 *= e2;
+        d3 *= e3;
+        d4 *= e4;
+        d5 *= e5;
+      }
+      // Asymmetric LF-like glottal chest pulse for organic warmth instead of a thin pure sine
+      const ang = Math.PI * 2 * p;
+      const chest = 0.21 * Math.sin(ang) + 0.068 * Math.sin(ang * 2 - 0.52) - 0.018 * Math.sin(ang * 3 - 0.9);
+      return (acc * 0.40 + chest) * 0.78;
+    },
+  },
+  band_noise: {
+    minArgs: 2,
+    maxArgs: 3,
+    fn: (t, freq, bw = 900) => {
+      const f = Math.max(120, Math.min(11000, freq));
+      const b = Math.max(80, Math.min(6000, bw));
+      // 6 decorrelated incommensurate-FM carriers: airy, silky aspiration/fricatives without phaser buzz
+      const modRate = Math.min(540, b * 0.28);
+      const w = Math.PI * 2;
+      const pm1 = Math.sin(t * (modRate * 4.31) + Math.sin(t * 211.3 + 0.4) * 2.1) * 1.85;
+      const pm2 = Math.sin(t * (modRate * 5.77) + Math.cos(t * 317.9 + 1.3) * 1.95) * 1.75;
+      const pm3 = Math.sin(t * (modRate * 7.13) + Math.sin(t * 431.1 + 2.7) * 2.05) * 1.80;
+      const pm4 = Math.sin(t * (modRate * 8.63) + Math.cos(t * 547.7 + 0.9) * 1.85) * 1.65;
+      const pm5 = Math.sin(t * (modRate * 3.67) + Math.sin(t * 163.3 + 3.5) * 2.25) * 1.90;
+      const pm6 = Math.sin(t * (modRate * 9.91) + Math.cos(t * 683.3 + 2.1) * 1.75) * 1.60;
+      const c1 = Math.sin(w * Math.max(80, f - b * 0.39) * t + pm1);
+      const c2 = Math.sin(w * Math.max(80, f - b * 0.22) * t + pm2 + 1.1);
+      const c3 = Math.sin(w * Math.max(80, f - b * 0.06) * t + pm3 + 2.3);
+      const c4 = Math.sin(w * (f + b * 0.09) * t + pm4 + 3.7);
+      const c5 = Math.sin(w * (f + b * 0.24) * t + pm5 + 5.1);
+      const c6 = Math.sin(w * (f + b * 0.40) * t + pm6 + 0.8);
+      // Gentle chaotic amplitude shimmer keeps air organic rather than tonal
+      const am = 0.74 + 0.26 * Math.sin(t * (b * 1.13 + 73.1) + Math.cos(t * 389.7) * 2.5);
+      return (c1 * 0.14 + c2 * 0.18 + c3 * 0.20 + c4 * 0.20 + c5 * 0.17 + c6 * 0.13) * am;
+    },
+  },
+  // Live A/V audio visualization scope primitives (backed by GPU audio textures & CPU scope sampler)
+  audio_env_max: { minArgs: 1, maxArgs: 1, fn: () => 0 },
+  audio_env_min: { minArgs: 1, maxArgs: 1, fn: () => 0 },
+  audio_dry_max: { minArgs: 1, maxArgs: 1, fn: () => 0 },
+  audio_dry_min: { minArgs: 1, maxArgs: 1, fn: () => 0 },
+  audio_wave: { minArgs: 1, maxArgs: 1, fn: () => 0 },
+  audio_wave_dry: { minArgs: 1, maxArgs: 1, fn: () => 0 },
+  audio_fft: { minArgs: 1, maxArgs: 1, fn: () => 0 },
+  audio_fft_dry: { minArgs: 1, maxArgs: 1, fn: () => 0 },
+  audio_stft: { minArgs: 2, maxArgs: 2, fn: () => 0 },
+  audio_view: { minArgs: 2, maxArgs: 3, fn: () => 0 },
   // 3D SDF & domain primitives
   sd_sphere: { minArgs: 4, maxArgs: 4, fn: (x, y, z, r) => Math.hypot(x, y, z) - r },
   sd_box: {
@@ -535,6 +677,64 @@ export const STDLIB_DOCS: StdlibFnDoc[] = [
   { name: 'euclid', signature: 'euclid(step, pulses, steps)', category: 'Synthesis', description: 'Euclidean rhythm gate (0 or 1).' },
   { name: 'pan_l', signature: 'pan_l(pan)', category: 'Synthesis', description: 'Constant-power left stereo pan gain for pan in [-1, 1].' },
   { name: 'pan_r', signature: 'pan_r(pan)', category: 'Synthesis', description: 'Constant-power right stereo pan gain for pan in [-1, 1].' },
+  // Post-processing, masks, convolution kernels, array math, ASCII masks & audio DSP
+  { name: 'convolve', signature: 'convolve(src, kernel, edge?)', category: 'Post', description: 'Convolve a visual buffer with a 1D (auto-separable) or 2D kernel. Edge: "clamp", "wrap", "mirror", or "zero".' },
+  { name: 'convolve_x', signature: 'convolve_x(src, k1d, edge?)', category: 'Post', description: 'Horizontal 1D convolution pass.' },
+  { name: 'convolve_y', signature: 'convolve_y(src, k1d, edge?)', category: 'Post', description: 'Vertical 1D convolution pass.' },
+  { name: 'convolve_luma', signature: 'convolve_luma(src, kernel, edge?)', category: 'Post', description: 'Convolve luminance channel of src with a 1D/2D kernel (ideal for Sobel/Laplacian edge masks).' },
+  { name: 'blur', signature: 'blur(src, radius, sigma?)', category: 'Post', description: 'Fast separable Gaussian blur pass (radius 1..12, texture-backed on GPU).' },
+  { name: 'motion_blur', signature: 'motion_blur(src, length, angle)', category: 'Post', description: 'Directional motion blur along angle (radians, length up to 21).' },
+  { name: 'dilate', signature: 'dilate(src, radius?)', category: 'Post', description: 'Morphological maximum dilation (separable H+V on GPU, radius 1..8).' },
+  { name: 'erode', signature: 'erode(src, radius?)', category: 'Post', description: 'Morphological minimum erosion (separable H+V on GPU, radius 1..8).' },
+  { name: 'median', signature: 'median(src, radius?)', category: 'Post', description: 'Edge-preserving median denoise filter (3×3 for radius=1, 5×5 for radius=2).' },
+  { name: 'bilateral', signature: 'bilateral(src, radius?, sigmaSpace?, sigmaColor?)', category: 'Post', description: 'Edge-preserving bilateral smoothing filter.' },
+  { name: 'chroma_ab', signature: 'chroma_ab(src, amount?, angle?)', category: 'Post', description: 'Directional RGB chromatic aberration (amount relative to min dimension).' },
+  { name: 'dither', signature: 'dither(src, levels?, strength?)', category: 'Post', description: 'Ordered 4×4 Bayer dithering quantization.' },
+  { name: 'blue_dither', signature: 'blue_dither(src, levels?, strength?)', category: 'Post', description: 'High-frequency interleaved-gradient blue-noise dithering.' },
+  { name: 'grad_map', signature: 'grad_map(src, c0, c1, c2?, c3?)', category: 'Post', description: 'Smooth 2–4 stop luminance colour-grading lookup table (alias: lut).' },
+  { name: 'lut', signature: 'lut(src, c0, c1, c2?, c3?)', category: 'Post', description: 'Alias for grad_map multi-stop colour-grading lookup.' },
+  { name: 'fof', signature: 'fof(tau, freq, bw, att?)', category: 'Synthesis', description: 'Single damped FOF formant wavelet with soft glottal attack skirt.' },
+  { name: 'formant_bank', signature: 'formant_bank(phase, f0, f1, f2, f3, bw1?, bw2?, bw3?, a1?, a2?, a3?, attScale?)', category: 'Synthesis', description: 'Pitch-synchronous 5-formant vocal-tract synthesizer (Rodet FOF) with LF-like chest pulse.' },
+  { name: 'band_noise', signature: 'band_noise(t, freq, bw?)', category: 'Synthesis', description: 'Stateless band-limited acoustic noise for aspiration and fricatives.' },
+  { name: 'audio_env_max', signature: 'audio_env_max(u)', category: 'Synthesis', description: 'A/V full-timeline wet waveform upper envelope at normalized time u in [0, 1].' },
+  { name: 'audio_env_min', signature: 'audio_env_min(u)', category: 'Synthesis', description: 'A/V full-timeline wet waveform lower envelope at normalized time u in [0, 1].' },
+  { name: 'audio_dry_max', signature: 'audio_dry_max(u)', category: 'Synthesis', description: 'A/V full-timeline dry (pre-post) upper envelope at normalized time u in [0, 1].' },
+  { name: 'audio_dry_min', signature: 'audio_dry_min(u)', category: 'Synthesis', description: 'A/V full-timeline dry (pre-post) lower envelope at normalized time u in [0, 1].' },
+  { name: 'audio_wave', signature: 'audio_wave(u)', category: 'Synthesis', description: 'A/V live wet oscilloscope sample at playhead window position u in [0, 1].' },
+  { name: 'audio_wave_dry', signature: 'audio_wave_dry(u)', category: 'Synthesis', description: 'A/V live dry oscilloscope sample at playhead window position u in [0, 1].' },
+  { name: 'audio_fft', signature: 'audio_fft(u)', category: 'Synthesis', description: 'A/V live wet log-frequency FFT magnitude [0, 1] at u in [0, 1].' },
+  { name: 'audio_fft_dry', signature: 'audio_fft_dry(u)', category: 'Synthesis', description: 'A/V live dry log-frequency FFT magnitude [0, 1] at u in [0, 1].' },
+  { name: 'audio_stft', signature: 'audio_stft(u, v)', category: 'Synthesis', description: 'A/V full-timeline STFT spectrogram magnitude [0, 1] at time u, log-freq v.' },
+  { name: 'audio_view', signature: 'audio_view(u, v, style?)', category: 'Output', description: 'Renders the signature audio-only visual inside an A/V program. style: 0=waveform, 1=STFT spectrogram, 2=split wave+STFT.' },
+  { name: 'edge_mag', signature: 'edge_mag(src)', category: 'Post', description: 'Sobel edge gradient magnitude in [0, 1+].' },
+  { name: 'luma', signature: 'luma(r, g, b) | luma(src)', category: 'Post', description: 'Rec.709 perceived luminance.' },
+  { name: 'ascii_mask', signature: 'ascii_mask(ramp, value, size?, invert?)', category: 'Post', description: 'Procedural ASCII glyph coverage mask ("dense", "blocks", "minimal", "edges", "dots", or custom string). size in (0, 1) scales relative to min(W, H); size >= 1 is literal pixels (2..256).' },
+  { name: 'ascii_mask_at', signature: 'ascii_mask_at(ramp, value, size, u, v, invert?)', category: 'Post', description: 'Coordinate-sampled procedural ASCII glyph mask. size in (0, 1) scales relative to min(W, H); size >= 1 is literal pixels (2..256).' },
+  { name: 'k_box', signature: 'k_box(size)', category: 'Post', description: 'Normalized size×size box blur kernel.' },
+  { name: 'k_gauss', signature: 'k_gauss(radius, sigma?)', category: 'Post', description: 'Normalized 1D separable Gaussian kernel.' },
+  { name: 'k_gauss2d', signature: 'k_gauss2d(radius, sigma?)', category: 'Post', description: 'Normalized 2D Gaussian kernel.' },
+  { name: 'k_motion', signature: 'k_motion(length, angle)', category: 'Post', description: 'Normalized directional motion blur kernel.' },
+  { name: 'k_sobel_x', signature: 'k_sobel_x()', category: 'Post', description: '3×3 horizontal Sobel gradient kernel.' },
+  { name: 'k_sobel_y', signature: 'k_sobel_y()', category: 'Post', description: '3×3 vertical Sobel gradient kernel.' },
+  { name: 'k_laplacian', signature: 'k_laplacian()', category: 'Post', description: '3×3 isotropic Laplacian edge kernel.' },
+  { name: 'k_sharpen', signature: 'k_sharpen(amount?)', category: 'Post', description: '3×3 unsharp-style sharpening kernel.' },
+  { name: 'k_emboss', signature: 'k_emboss()', category: 'Post', description: '3×3 directional emboss kernel.' },
+  { name: 'norm', signature: 'norm(arr)', category: 'Post', description: 'Normalize 1D/2D array by sum (or sum of absolutes if zero-sum).' },
+  { name: 'sum', signature: 'sum(arr)', category: 'Post', description: 'Sum of all elements in a 1D or 2D array.' },
+  { name: 'mean', signature: 'mean(arr)', category: 'Post', description: 'Mean value of a 1D or 2D array.' },
+  { name: 'dot', signature: 'dot(a, b)', category: 'Post', description: 'Dot product of two fixed-shape arrays.' },
+  { name: 'transpose', signature: 'transpose(mat)', category: 'Post', description: 'Transpose a 1D or 2D array.' },
+  { name: 'outer', signature: 'outer(a, b)', category: 'Post', description: 'Outer product creating a 2D kernel from two 1D arrays.' },
+  { name: 'rows', signature: 'rows(arr)', category: 'Post', description: 'Row count of a 1D/2D array.' },
+  { name: 'cols', signature: 'cols(arr)', category: 'Post', description: 'Column count of a 1D/2D array.' },
+  { name: 'len', signature: 'len(arr)', category: 'Post', description: 'Total element count of a 1D/2D array.' },
+  { name: 'convolve_audio', signature: 'convolve_audio(sig, kernel)', category: 'Post', description: '1D FIR audio convolution filter.' },
+  { name: 'lowpass', signature: 'lowpass(sig, cutoffHz)', category: 'Post', description: 'One-pole low-pass audio post filter.' },
+  { name: 'highpass', signature: 'highpass(sig, cutoffHz)', category: 'Post', description: 'One-pole high-pass audio post filter.' },
+  { name: 'bandpass', signature: 'bandpass(sig, centerHz, q?)', category: 'Post', description: 'Resonant band-pass audio post filter.' },
+  { name: 'delay_echo', signature: 'delay_echo(sig, delaySec, feedback, mix?)', category: 'Post', description: 'Feedback delay/echo audio post effect.' },
+  { name: 'saturate', signature: 'saturate(sig, drive?)', category: 'Post', description: 'Normalized tanh harmonic saturation waveshaper.' },
+  { name: 'limiter', signature: 'limiter(sig, ceiling?)', category: 'Post', description: 'Soft-knee peak limiter.' },
 ];
 
 export function hslToRgb(h: number, s: number, l: number): [number, number, number] {

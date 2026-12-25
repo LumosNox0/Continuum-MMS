@@ -80,7 +80,9 @@ const FBMSL_KEYWORDS = new Set([
   'duration', 'dur', 'frames', 'frame_count', 'framecount', 'sample_rate',
   'res', 'off', 'map', 'cs', 'mode', 'format', 'gamma', 'exposure', 'clamp',
   'if', 'then', 'else', 'for', 'to', 'loop', 'repeat', 'break', 'continue',
+  'piecewise', 'pw', 'when', 'smooth', 'fade', 'default',
   'palette', 'gradient', 'end',
+  'post', 'stage', 'mask', 'kernel', 'ch', 'isolate', 'blend', 'buffer',
 ]);
 
 const COLOR_SPACES = new Set(['RGB', 'RGBA', 'HSV', 'HSL', 'YUV', 'CMYK', 'HEX', 'GRAY']);
@@ -96,6 +98,14 @@ const INTERACTIVE_UNIFORM_DOCS: Record<string, { sig: string; desc: string }> = 
   mx: { sig: 'mx', desc: 'Interactive pointer X coordinate in isotropic viewport space.' },
   my: { sig: 'my', desc: 'Interactive pointer Y coordinate in isotropic viewport space.' },
   md: { sig: 'md', desc: 'Pointer button state (1.0 while pressed, 0.0 otherwise).' },
+  mvx: { sig: 'mvx', desc: 'Smoothed pointer horizontal velocity in isotropic units/sec.' },
+  mvy: { sig: 'mvy', desc: 'Smoothed pointer vertical velocity in isotropic units/sec.' },
+  click_x: { sig: 'click_x', desc: 'Isotropic X coordinate of the most recent pointer click.' },
+  click_y: { sig: 'click_y', desc: 'Isotropic Y coordinate of the most recent pointer click.' },
+  click_t: { sig: 'click_t', desc: 'Seconds elapsed since the most recent click (999 before first click).' },
+  hold_t: { sig: 'hold_t', desc: 'Seconds the pointer button has been held down (0 when released).' },
+  wheel: { sig: 'wheel', desc: 'Accumulated scroll-wheel offset for interactive zoom/morphing.' },
+  key_num: { sig: 'key_num', desc: 'Last pressed digit key 0–9 (-1 when none pressed).' },
   has_img: { sig: 'has_img', desc: '1.0 when a local image texture is loaded for sample_img(u, v), else 0.0.' },
 };
 

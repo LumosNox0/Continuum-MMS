@@ -317,7 +317,7 @@ export function renderPresetThumbnail(
                 const isMulti = Boolean(glsl.usesMultiPass && glsl.passes && glsl.passes.length > 0);
                 const linked =
                   isMulti && glsl.passes
-                    ? gpu.setPasses(glsl.passes)
+                    ? gpu.setPasses(glsl.passes, glsl.dryPassIndex ?? -1, glsl.asciiAtlases, glsl.kernelTextures)
                     : gpu.setShader(glsl.fragmentShader, glsl.paramNames, Boolean(glsl.usesFeedback));
                 if (linked.ok) {
                   gpu.resetFeedback();

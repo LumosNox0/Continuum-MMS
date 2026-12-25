@@ -1,4 +1,5 @@
 import { GlslPassSpec, VERTEX_SHADER_SOURCE } from '@languages/core/glslCompiler';
+import type { GlslAsciiAtlasSpec, GlslKernelTextureSpec } from '@languages/core/glslPostCompiler';
 
 export interface GpuDrawUniforms {
   width: number;
@@ -21,6 +22,15 @@ export interface GpuDrawUniforms {
   mx?: number;
   my?: number;
   md?: number;
+  mvx?: number;
+  mvy?: number;
+  clickX?: number;
+  clickY?: number;
+  clickT?: number;
+  holdT?: number;
+  wheel?: number;
+  keyNum?: number;
+  skipPost?: boolean;
   params: Record<string, number>;
 }
 
@@ -48,8 +58,23 @@ interface UniformLocations {
   mx: WebGLUniformLocation | null;
   my: WebGLUniformLocation | null;
   md: WebGLUniformLocation | null;
+  mvx: WebGLUniformLocation | null;
+  mvy: WebGLUniformLocation | null;
+  clickX: WebGLUniformLocation | null;
+  clickY: WebGLUniformLocation | null;
+  clickT: WebGLUniformLocation | null;
+  holdT: WebGLUniformLocation | null;
+  wheel: WebGLUniformLocation | null;
+  keyNum: WebGLUniformLocation | null;
+  audioDataTex: WebGLUniformLocation | null;
+  audioStftTex: WebGLUniformLocation | null;
   userTex: WebGLUniformLocation | null;
   hasUserTex: WebGLUniformLocation | null;
+  postPrev: WebGLUniformLocation | null;
+  postOrig: WebGLUniformLocation | null;
+  postMasks: (WebGLUniformLocation | null)[];
+  postAscii: (WebGLUniformLocation | null)[];
+  postKernels: (WebGLUniformLocation | null)[];
   buffers: (WebGLUniformLocation | null)[];
   params: (WebGLUniformLocation | null)[];
 }
@@ -100,11 +125,24 @@ export class WebGl2FieldRenderer {
   private fbHeight = 0;
   private fbReadIdx = 0;
   private activePasses: ActivePass[] | null = null;
+  private dryPassIndex = -1;
   private bufTargets = new Map<string, BufferPair>();
   private bufWidth = 0;
   private bufHeight = 0;
+  private postColorTex: [WebGLTexture | null, WebGLTexture | null] = [null, null];
+  private postColorFbo: [WebGLFramebuffer | null, WebGLFramebuffer | null] = [null, null];
+  private postMaskTargets = new Map<string, { tex: WebGLTexture; fbo: WebGLFramebuffer }>();
+  private postWidth = 0;
+  private postHeight = 0;
+  private asciiTextures = new Map<number, WebGLTexture>();
+  private kernelTextures = new Map<number, WebGLTexture>();
+  private supportsHalfFloat = false;
   private userTex: WebGLTexture | null = null;
   private hasUserImageFlag = false;
+  private audioDataTex: WebGLTexture | null = null;
+  private audioDataW = 0;
+  private audioDataH = 0;
+  private audioStftTex: WebGLTexture | null = null;
   private maxTextureSize = 2048;
 
   constructor(private readonly canvas: HTMLCanvasElement, preserveDrawingBuffer = true) {
@@ -124,6 +162,7 @@ export class WebGl2FieldRenderer {
       const maxTex = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 2048;
       const maxRb = Number(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)) || 2048;
       this.maxTextureSize = Math.max(512, Math.min(maxTex, maxRb));
+      this.supportsHalfFloat = Boolean(gl.getExtension('EXT_color_buffer_float'));
     }
   }
 
@@ -264,6 +303,151 @@ export class WebGl2FieldRenderer {
     return true;
   }
 
+  private disposePostBuffers(): void {
+    const gl = this.gl;
+    if (!gl) return;
+    for (let i = 0; i < 2; i++) {
+      if (this.postColorFbo[i]) {
+        gl.deleteFramebuffer(this.postColorFbo[i]);
+        this.postColorFbo[i] = null;
+      }
+      if (this.postColorTex[i]) {
+        gl.deleteTexture(this.postColorTex[i]);
+        this.postColorTex[i] = null;
+      }
+    }
+    for (const pair of this.postMaskTargets.values()) {
+      gl.deleteFramebuffer(pair.fbo);
+      gl.deleteTexture(pair.tex);
+    }
+    this.postMaskTargets.clear();
+    this.postWidth = 0;
+    this.postHeight = 0;
+  }
+
+  private ensurePostBuffers(maskNames: string[], width: number, height: number): boolean {
+    const gl = this.gl;
+    if (!gl) return false;
+    const sizeChanged = this.postWidth !== width || this.postHeight !== height;
+    const missingMask = maskNames.some((n) => !this.postMaskTargets.has(n));
+    const missingColor = !this.postColorTex[0] || !this.postColorTex[1];
+    if (!sizeChanged && !missingMask && !missingColor) return true;
+    this.disposePostBuffers();
+
+    const makeTarget = (useFloat: boolean): { tex: WebGLTexture; fbo: WebGLFramebuffer } | null => {
+      const tex = gl.createTexture();
+      const fbo = gl.createFramebuffer();
+      if (!tex || !fbo) {
+        if (tex) gl.deleteTexture(tex);
+        if (fbo) gl.deleteFramebuffer(fbo);
+        return null;
+      }
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      if (useFloat) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null);
+      } else {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      }
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        gl.deleteFramebuffer(fbo);
+        gl.deleteTexture(tex);
+        return null;
+      }
+      return { tex, fbo };
+    };
+
+    let useHalfFloat = this.supportsHalfFloat;
+    let c0 = makeTarget(useHalfFloat);
+    if (!c0 && useHalfFloat) {
+      useHalfFloat = false;
+      this.supportsHalfFloat = false;
+      c0 = makeTarget(false);
+    }
+    const c1 = makeTarget(useHalfFloat);
+    if (!c0 || !c1) {
+      if (c0) { gl.deleteFramebuffer(c0.fbo); gl.deleteTexture(c0.tex); }
+      if (c1) { gl.deleteFramebuffer(c1.fbo); gl.deleteTexture(c1.tex); }
+      return false;
+    }
+    this.postColorTex = [c0.tex, c1.tex];
+    this.postColorFbo = [c0.fbo, c1.fbo];
+
+    for (const mn of maskNames) {
+      const target = makeTarget(false);
+      if (!target) {
+        this.disposePostBuffers();
+        return false;
+      }
+      this.postMaskTargets.set(mn, target);
+    }
+
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this.postWidth = width;
+    this.postHeight = height;
+    return true;
+  }
+
+  private disposeAsciiTextures(): void {
+    const gl = this.gl;
+    if (!gl) return;
+    for (const tex of this.asciiTextures.values()) gl.deleteTexture(tex);
+    this.asciiTextures.clear();
+  }
+
+  setAsciiAtlases(atlases: GlslAsciiAtlasSpec[] | undefined): void {
+    const gl = this.gl;
+    if (!gl) return;
+    this.disposeAsciiTextures();
+    if (!atlases || atlases.length === 0) return;
+    for (const atlas of atlases) {
+      const tex = gl.createTexture();
+      if (!tex) continue;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, atlas.width, atlas.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, atlas.data);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      this.asciiTextures.set(atlas.id, tex);
+    }
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+
+  private disposeKernelTextures(): void {
+    const gl = this.gl;
+    if (!gl) return;
+    for (const tex of this.kernelTextures.values()) gl.deleteTexture(tex);
+    this.kernelTextures.clear();
+  }
+
+  setKernelTextures(kernels: GlslKernelTextureSpec[] | undefined): void {
+    const gl = this.gl;
+    if (!gl) return;
+    this.disposeKernelTextures();
+    if (!kernels || kernels.length === 0) return;
+    for (const k of kernels) {
+      const tex = gl.createTexture();
+      if (!tex) continue;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, k.width, k.height, 0, gl.RGBA, gl.FLOAT, k.data);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      this.kernelTextures.set(k.id, tex);
+    }
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+
   resetFeedback(): void {
     const gl = this.gl;
     if (!gl) return;
@@ -316,6 +500,51 @@ export class WebGl2FieldRenderer {
     return this.hasUserImageFlag;
   }
 
+  /** Uploads/updates the `width x 2` RGBA32F audio envelope + live slice texture (unit 14). */
+  setAudioScopeData(data: Float32Array, width = 512, height = 2): void {
+    const gl = this.gl;
+    if (!gl || data.length < width * height * 4) return;
+    if (!this.audioDataTex) {
+      this.audioDataTex = gl.createTexture();
+      this.audioDataW = 0;
+      this.audioDataH = 0;
+    }
+    if (!this.audioDataTex) return;
+    gl.bindTexture(gl.TEXTURE_2D, this.audioDataTex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+    if (this.audioDataW !== width || this.audioDataH !== height) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, width, height, 0, gl.RGBA, gl.FLOAT, data);
+      // NEAREST is universally valid for RGBA32F without OES_texture_float_linear
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      this.audioDataW = width;
+      this.audioDataH = height;
+    } else {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.FLOAT, data);
+    }
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+
+  /** Uploads the precomputed `cols x rows` RGBA8 STFT spectrogram heatmap texture (unit 15). */
+  setAudioStftTexture(rgba: Uint8Array, cols: number, rows: number): void {
+    const gl = this.gl;
+    if (!gl || rgba.length < cols * rows * 4) return;
+    if (!this.audioStftTex) {
+      this.audioStftTex = gl.createTexture();
+    }
+    if (!this.audioStftTex) return;
+    gl.bindTexture(gl.TEXTURE_2D, this.audioStftTex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, cols, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+
   private compileOrGetProgram(
     fragmentSource: string,
     paramNames: string[],
@@ -359,6 +588,22 @@ export class WebGl2FieldRenderer {
       buffers.push(gl.getUniformLocation(prog, `u_buf_${bi}`));
     }
 
+    const postMasks: (WebGLUniformLocation | null)[] = [];
+    for (let mi = 0; mi < 12; mi++) {
+      const loc = gl.getUniformLocation(prog, `u_mask_${mi}`);
+      if (loc) postMasks[mi] = loc;
+    }
+    const postAscii: (WebGLUniformLocation | null)[] = [];
+    for (let ai = 0; ai < 8; ai++) {
+      const loc = gl.getUniformLocation(prog, `u_ascii_${ai}`);
+      if (loc) postAscii[ai] = loc;
+    }
+    const postKernels: (WebGLUniformLocation | null)[] = [];
+    for (let ki = 0; ki < 12; ki++) {
+      const loc = gl.getUniformLocation(prog, `u_kernel_${ki}`);
+      if (loc) postKernels[ki] = loc;
+    }
+
     const entry: CachedProgram = {
       program: prog,
       usesFeedback,
@@ -379,8 +624,23 @@ export class WebGl2FieldRenderer {
         mx: gl.getUniformLocation(prog, 'u_mx'),
         my: gl.getUniformLocation(prog, 'u_my'),
         md: gl.getUniformLocation(prog, 'u_md'),
+        mvx: gl.getUniformLocation(prog, 'u_mvx'),
+        mvy: gl.getUniformLocation(prog, 'u_mvy'),
+        clickX: gl.getUniformLocation(prog, 'u_click_x'),
+        clickY: gl.getUniformLocation(prog, 'u_click_y'),
+        clickT: gl.getUniformLocation(prog, 'u_click_t'),
+        holdT: gl.getUniformLocation(prog, 'u_hold_t'),
+        wheel: gl.getUniformLocation(prog, 'u_wheel'),
+        keyNum: gl.getUniformLocation(prog, 'u_key_num'),
+        audioDataTex: gl.getUniformLocation(prog, 'u_audioDataTex'),
+        audioStftTex: gl.getUniformLocation(prog, 'u_audioStftTex'),
         userTex: gl.getUniformLocation(prog, 'u_userTex'),
         hasUserTex: gl.getUniformLocation(prog, 'u_hasUserTex'),
+        postPrev: gl.getUniformLocation(prog, 'u_post_prev'),
+        postOrig: gl.getUniformLocation(prog, 'u_post_orig'),
+        postMasks,
+        postAscii,
+        postKernels,
         buffers,
         params: paramNames.map((_, idx) => gl.getUniformLocation(prog, `u_p${idx}`)),
       },
@@ -425,7 +685,12 @@ export class WebGl2FieldRenderer {
     return { ok: true, cached: res.cached };
   }
 
-  setPasses(passes: GlslPassSpec[]): { ok: boolean; error?: string } {
+  setPasses(
+    passes: GlslPassSpec[],
+    dryPassIndex = -1,
+    asciiAtlases?: GlslAsciiAtlasSpec[],
+    kernelTextures?: GlslKernelTextureSpec[]
+  ): { ok: boolean; error?: string } {
     const compiled: ActivePass[] = [];
     for (const spec of passes) {
       const res = this.compileOrGetProgram(
@@ -440,8 +705,11 @@ export class WebGl2FieldRenderer {
       compiled.push({ spec, cached: res.entry });
     }
     this.activePasses = compiled;
+    this.dryPassIndex = dryPassIndex;
     this.activeProgram = compiled[compiled.length - 1]?.cached ?? null;
     this.paramNames = [...(passes[passes.length - 1]?.paramNames ?? [])];
+    this.setAsciiAtlases(asciiAtlases);
+    this.setKernelTextures(kernelTextures);
     this.resetFeedback();
     return { ok: true };
   }
@@ -484,11 +752,31 @@ export class WebGl2FieldRenderer {
     if (locs.mx) gl.uniform1f(locs.mx, u.mx ?? 0.0);
     if (locs.my) gl.uniform1f(locs.my, u.my ?? 0.0);
     if (locs.md) gl.uniform1f(locs.md, u.md ?? 0.0);
+    if (locs.mvx) gl.uniform1f(locs.mvx, u.mvx ?? 0.0);
+    if (locs.mvy) gl.uniform1f(locs.mvy, u.mvy ?? 0.0);
+    if (locs.clickX) gl.uniform1f(locs.clickX, u.clickX ?? 0.0);
+    if (locs.clickY) gl.uniform1f(locs.clickY, u.clickY ?? 0.0);
+    if (locs.clickT) gl.uniform1f(locs.clickT, u.clickT ?? 999.0);
+    if (locs.holdT) gl.uniform1f(locs.holdT, u.holdT ?? 0.0);
+    if (locs.wheel) gl.uniform1f(locs.wheel, u.wheel ?? 0.0);
+    if (locs.keyNum) gl.uniform1f(locs.keyNum, u.keyNum ?? -1.0);
     if (locs.hasUserTex) gl.uniform1f(locs.hasUserTex, this.hasUserImageFlag ? 1.0 : 0.0);
     if (locs.userTex) {
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, this.hasUserImageFlag ? this.userTex : null);
       gl.uniform1i(locs.userTex, 1);
+      gl.activeTexture(gl.TEXTURE0);
+    }
+    if (locs.audioDataTex) {
+      gl.activeTexture(gl.TEXTURE14);
+      gl.bindTexture(gl.TEXTURE_2D, this.audioDataTex);
+      gl.uniform1i(locs.audioDataTex, 14);
+      gl.activeTexture(gl.TEXTURE0);
+    }
+    if (locs.audioStftTex) {
+      gl.activeTexture(gl.TEXTURE15);
+      gl.bindTexture(gl.TEXTURE_2D, this.audioStftTex);
+      gl.uniform1i(locs.audioStftTex, 15);
       gl.activeTexture(gl.TEXTURE0);
     }
     for (let i = 0; i < this.paramNames.length; i++) {
@@ -507,6 +795,169 @@ export class WebGl2FieldRenderer {
     }
 
     if (this.activePasses && this.activePasses.length > 0) {
+      const hasPostPasses = this.activePasses.some((p) => Boolean(p.spec.postMeta?.isPost));
+      if (hasPostPasses) {
+        const dryIdx =
+          this.dryPassIndex >= 0 && this.dryPassIndex < this.activePasses.length
+            ? this.dryPassIndex
+            : this.activePasses.findIndex((p) => !p.spec.postMeta?.isPost && p.spec.name === 'main');
+        const resolvedDryIdx = dryIdx >= 0 ? dryIdx : 0;
+        const prePasses = this.activePasses.slice(0, resolvedDryIdx + 1);
+        const postPasses = u.skipPost ? [] : this.activePasses.slice(resolvedDryIdx + 1);
+        const namedBufNames = prePasses.slice(0, -1).map((p) => p.spec.name);
+        if (namedBufNames.length > 0 && !this.ensureNamedBuffers(namedBufNames, u.width, u.height)) {
+          return;
+        }
+        const maskNames = postPasses
+          .filter((p) => p.spec.postMeta?.passKind === 'mask' && p.spec.postMeta.maskName)
+          .map((p) => p.spec.postMeta!.maskName!);
+        if (!u.skipPost && !this.ensurePostBuffers(maskNames, u.width, u.height)) {
+          return;
+        }
+
+        const writtenThisFrame = new Set<string>();
+        gl.bindVertexArray(this.vao);
+        gl.viewport(0, 0, u.width, u.height);
+
+        // 1. Run pre-passes (named buffers + dry main pass)
+        for (let pi = 0; pi < prePasses.length; pi++) {
+          const { spec, cached } = prePasses[pi];
+          const locs = cached.uniforms;
+          const isDryMain = pi === prePasses.length - 1;
+          gl.useProgram(cached.program);
+
+          const targetPair = !isDryMain ? this.bufTargets.get(spec.name) : undefined;
+          const useFb = isDryMain && spec.usesFeedback && this.ensureFeedbackBuffers(u.width, u.height);
+          const fbWriteIdx = 1 - this.fbReadIdx;
+
+          if (targetPair) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, targetPair.fbo[1 - targetPair.readIdx]);
+          } else if (useFb) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, this.fb[fbWriteIdx]);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, this.fbTex[this.fbReadIdx]);
+            if (locs.prevFrame) gl.uniform1i(locs.prevFrame, 0);
+          } else if (u.skipPost) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          } else {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, this.postColorFbo[0]);
+          }
+
+          for (let bi = 0; bi < spec.inputBuffers.length; bi++) {
+            const bName = spec.inputBuffers[bi];
+            const pair = this.bufTargets.get(bName);
+            const loc = locs.buffers[bi];
+            if (pair && loc) {
+              const unit = 2 + bi;
+              gl.activeTexture(gl.TEXTURE0 + unit);
+              const texIdx = writtenThisFrame.has(bName) ? 1 - pair.readIdx : pair.readIdx;
+              gl.bindTexture(gl.TEXTURE_2D, pair.tex[texIdx]);
+              gl.uniform1i(loc, unit);
+            }
+          }
+          gl.activeTexture(gl.TEXTURE0);
+          this.bindCommonUniforms(locs, u);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+          if (targetPair) {
+            writtenThisFrame.add(spec.name);
+          } else if (useFb) {
+            gl.bindTexture(gl.TEXTURE_2D, null);
+            gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.fb[fbWriteIdx]);
+            gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, u.skipPost ? null : this.postColorFbo[0]);
+            gl.blitFramebuffer(0, 0, u.width, u.height, 0, 0, u.width, u.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            this.fbReadIdx = fbWriteIdx;
+          }
+        }
+
+        if (!u.skipPost) {
+          // 2. Run ordered post passes (mask FBOs + ping-pong color FBOs)
+          const origTex = this.postColorTex[0]!;
+          let readSlot = 0;
+          let lastColorPassIdx = -1;
+          for (let i = 0; i < postPasses.length; i++) {
+            if (postPasses[i].spec.postMeta?.passKind === 'color') lastColorPassIdx = i;
+          }
+          const maskIndexByName = new Map<string, number>();
+          maskNames.forEach((mn, idx) => maskIndexByName.set(mn, idx));
+
+          for (let i = 0; i < postPasses.length; i++) {
+            const { spec, cached } = postPasses[i];
+            const meta = spec.postMeta!;
+            const locs = cached.uniforms;
+            gl.useProgram(cached.program);
+
+            if (meta.passKind === 'mask' && meta.maskName) {
+              const target = this.postMaskTargets.get(meta.maskName);
+              if (!target) continue;
+              gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+            } else if (i === lastColorPassIdx) {
+              gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            } else {
+              const writeSlot = 1 - readSlot;
+              gl.bindFramebuffer(gl.FRAMEBUFFER, this.postColorFbo[writeSlot]);
+            }
+
+            // Unit 0: u_post_prev
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, this.postColorTex[readSlot]);
+            if (locs.postPrev) gl.uniform1i(locs.postPrev, 0);
+
+            // Unit 2: u_post_orig (unit 1 reserved for u_userTex)
+            if (locs.postOrig) {
+              gl.activeTexture(gl.TEXTURE2);
+              gl.bindTexture(gl.TEXTURE_2D, origTex);
+              gl.uniform1i(locs.postOrig, 2);
+            }
+
+            let nextUnit = 3;
+            for (const mn of meta.inputMasks) {
+              const mIdx = maskIndexByName.get(mn);
+              const target = this.postMaskTargets.get(mn);
+              if (mIdx !== undefined && target && locs.postMasks[mIdx] && nextUnit < 14) {
+                gl.activeTexture(gl.TEXTURE0 + nextUnit);
+                gl.bindTexture(gl.TEXTURE_2D, target.tex);
+                gl.uniform1i(locs.postMasks[mIdx]!, nextUnit);
+                nextUnit++;
+              }
+            }
+            for (const aid of meta.asciiAtlasIds) {
+              const atex = this.asciiTextures.get(aid);
+              if (atex && locs.postAscii[aid] && nextUnit < 14) {
+                gl.activeTexture(gl.TEXTURE0 + nextUnit);
+                gl.bindTexture(gl.TEXTURE_2D, atex);
+                gl.uniform1i(locs.postAscii[aid]!, nextUnit);
+                nextUnit++;
+              }
+            }
+            for (const kid of meta.kernelTextureIds ?? []) {
+              const ktex = this.kernelTextures.get(kid);
+              if (ktex && locs.postKernels[kid] && nextUnit < 14) {
+                gl.activeTexture(gl.TEXTURE0 + nextUnit);
+                gl.bindTexture(gl.TEXTURE_2D, ktex);
+                gl.uniform1i(locs.postKernels[kid]!, nextUnit);
+                nextUnit++;
+              }
+            }
+            gl.activeTexture(gl.TEXTURE0);
+            this.bindCommonUniforms(locs, u);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+            if (meta.passKind === 'color' && i !== lastColorPassIdx) {
+              readSlot = 1 - readSlot;
+            }
+          }
+        }
+
+        gl.bindVertexArray(null);
+        for (const bName of writtenThisFrame) {
+          const pair = this.bufTargets.get(bName);
+          if (pair) pair.readIdx = 1 - pair.readIdx;
+        }
+        return;
+      }
+
       const bufNames = this.activePasses.filter((p) => !p.spec.isMain).map((p) => p.spec.name);
       if (bufNames.length > 0 && !this.ensureNamedBuffers(bufNames, u.width, u.height)) {
         return;
@@ -622,12 +1073,26 @@ export class WebGl2FieldRenderer {
     if (!gl) return;
     this.disposeFeedbackBuffers();
     this.disposeNamedBuffers();
+    this.disposePostBuffers();
+    this.disposeAsciiTextures();
+    this.disposeKernelTextures();
     this.activePasses = null;
+    this.dryPassIndex = -1;
     if (this.userTex) {
       gl.deleteTexture(this.userTex);
       this.userTex = null;
     }
     this.hasUserImageFlag = false;
+    if (this.audioDataTex) {
+      gl.deleteTexture(this.audioDataTex);
+      this.audioDataTex = null;
+    }
+    this.audioDataW = 0;
+    this.audioDataH = 0;
+    if (this.audioStftTex) {
+      gl.deleteTexture(this.audioStftTex);
+      this.audioStftTex = null;
+    }
     for (const entry of this.programCache.values()) {
       gl.deleteProgram(entry.program);
     }

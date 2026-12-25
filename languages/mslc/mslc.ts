@@ -22,19 +22,23 @@ import {
   FbmslFunctionDecl,
   FbmslIfBranch,
   FbmslInitBlock,
+  FbmslKernelDecl,
+  FbmslMaskDecl,
   FbmslOperation,
   FbmslPaletteDecl,
   FbmslPaletteStop,
   FbmslParseResult,
   FbmslPluginDecl,
+  FbmslPostBlock,
+  FbmslPostStage,
   FbmslProgram,
   FbmslRenderBlock,
   FbmslSampleDecl,
 } from '../core/types';
 import { validateAndClassifyFbmsl } from '../core/validator';
 
-type Stage = 'init' | 'process' | 'render';
-const STAGE_ORDER: Record<Stage, number> = { init: 0, process: 1, render: 2 };
+type Stage = 'init' | 'process' | 'post' | 'render';
+const STAGE_ORDER: Record<Stage, number> = { init: 0, process: 1, post: 2, render: 3 };
 
 interface RawParagraph {
   stage: Stage | null;
@@ -68,7 +72,7 @@ function splitParagraphs(source: string): RawParagraph[] {
       continue;
     }
 
-    const headerMatch = trimmed.match(/^@(init|process|render)\b(.*)$/i);
+    const headerMatch = trimmed.match(/^@(init|process|post|render)\b(.*)$/i);
     if (headerMatch) {
       flush();
       const stage = headerMatch[1].toLowerCase() as Stage;
@@ -155,7 +159,11 @@ export function parseMslc(
   const preservedUnknown: FbmslProgram['preservedUnknown'] = [];
   const functions: FbmslFunctionDecl[] = [];
   const buffers: FbmslBufferPass[] = [];
+  const processMasks: FbmslMaskDecl[] = [];
   const operations: FbmslOperation[] = [];
+  const postItems: FbmslPostStage[] = [];
+  let postPresent = false;
+  let postSpan = undefined as FbmslPostBlock['span'];
   let orderCounter = 0;
 
   let programName = 'Untitled';
@@ -195,7 +203,7 @@ export function parseMslc(
       diagnostics.push({
         severity: 'error',
         code: 'MSLC_DUPLICATE_PARAGRAPH',
-        message: `Duplicate '${p.resolvedStage}' paragraph at line ${p.startLine}. MSLC allows at most one paragraph per stage in order: init -> process -> render.`,
+        message: `Duplicate '${p.resolvedStage}' paragraph at line ${p.startLine}. MSLC allows at most one paragraph per stage in order: init -> process -> post -> render.`,
         line: p.startLine,
         column: 1,
         variant: 'mslc',
@@ -205,7 +213,7 @@ export function parseMslc(
       diagnostics.push({
         severity: 'error',
         code: 'MSLC_PARAGRAPH_ORDER',
-        message: `Paragraph '${p.resolvedStage}' at line ${p.startLine} is out of order. MSLC enforces fixed paragraph order: init -> process -> render.`,
+        message: `Paragraph '${p.resolvedStage}' at line ${p.startLine} is out of order. MSLC enforces fixed paragraph order: init -> process -> post -> render.`,
         line: p.startLine,
         column: 1,
         variant: 'mslc',
@@ -528,6 +536,54 @@ export function parseMslc(
             return;
           }
 
+          // Shared mask declaration: mask name=expr
+          if (t.kind === 'identifier' && t.value === 'mask') {
+            c.advance();
+            const nameTok = c.expect('identifier', undefined, 'MSLC_MASK_NAME', 'Expected mask name after mask.');
+            if (!c.match('operator', '=') && !c.match('punctuation', ':')) {
+              throw new FbmslParseError('MSLC_MASK_EQ', "Expected '=' or ':' after mask name.", nameTok.span.line, nameTok.span.column);
+            }
+            const expr = parseFbmslExpr(c, true);
+            const ord = orderCounter++;
+            if (targetList === operations) {
+              processMasks.push({ name: nameTok.value, expr, orderIndex: ord, span: nameTok.span });
+            }
+            targetList.push({
+              kind: 'mask',
+              target: nameTok.value,
+              coords: [],
+              expr,
+              dependencies: [],
+              references: [],
+              orderIndex: ord,
+              executionStrategy: 'pointwise-simd',
+              span: nameTok.span,
+            });
+            return;
+          }
+
+          // Kernel / fixed-array declaration: kernel name=expr
+          if (t.kind === 'identifier' && t.value === 'kernel') {
+            c.advance();
+            const nameTok = c.expect('identifier', undefined, 'MSLC_KERNEL_NAME', 'Expected kernel name after kernel.');
+            if (!c.match('operator', '=') && !c.match('punctuation', ':')) {
+              throw new FbmslParseError('MSLC_KERNEL_EQ', "Expected '=' or ':' after kernel name.", nameTok.span.line, nameTok.span.column);
+            }
+            const expr = parseFbmslExpr(c, true);
+            targetList.push({
+              kind: 'kernel',
+              target: nameTok.value,
+              coords: [],
+              expr,
+              dependencies: [],
+              references: [],
+              orderIndex: orderCounter++,
+              executionStrategy: 'pointwise-simd',
+              span: nameTok.span,
+            });
+            return;
+          }
+
           // Bounded loop: for k=0 to 6 [step s] { ... } OR repeat(n){...} / loop(n){...}
           if (t.kind === 'identifier' && (t.value === 'for' || t.value === 'loop' || t.value === 'repeat')) {
             const kw = c.advance();
@@ -706,6 +762,194 @@ export function parseMslc(
           parseProcessStmt(operations);
           c.skipSeparators();
         }
+      } else if (p.resolvedStage === 'post') {
+        postPresent = true;
+        postSpan = { line: p.startLine, column: 1, offset: 0, length: 0 };
+        const parsePostSimpleOp = (targetList: FbmslOperation[]) => {
+          const t = c.peek();
+          if (t.kind === 'identifier' && t.value === 'mask') {
+            c.advance();
+            const nameTok = c.expect('identifier', undefined, 'MSLC_MASK_NAME', 'Expected mask name.');
+            if (!c.match('operator', '=') && !c.match('punctuation', ':')) {
+              throw new FbmslParseError('MSLC_MASK_EQ', "Expected '=' or ':' after mask name.", nameTok.span.line, nameTok.span.column);
+            }
+            const expr = parseFbmslExpr(c, true);
+            targetList.push({
+              kind: 'mask',
+              target: nameTok.value,
+              coords: [],
+              expr,
+              dependencies: [],
+              references: [],
+              orderIndex: orderCounter++,
+              executionStrategy: 'pointwise-simd',
+              span: nameTok.span,
+            });
+            return;
+          }
+          if (t.kind === 'identifier' && t.value === 'kernel') {
+            c.advance();
+            const nameTok = c.expect('identifier', undefined, 'MSLC_KERNEL_NAME', 'Expected kernel name.');
+            if (!c.match('operator', '=') && !c.match('punctuation', ':')) {
+              throw new FbmslParseError('MSLC_KERNEL_EQ', "Expected '=' or ':' after kernel name.", nameTok.span.line, nameTok.span.column);
+            }
+            const expr = parseFbmslExpr(c, true);
+            targetList.push({
+              kind: 'kernel',
+              target: nameTok.value,
+              coords: [],
+              expr,
+              dependencies: [],
+              references: [],
+              orderIndex: orderCounter++,
+              executionStrategy: 'pointwise-simd',
+              span: nameTok.span,
+            });
+            return;
+          }
+          if (t.kind === 'identifier' && t.value === 'let') {
+            c.advance();
+            const nameTok = c.expect('identifier', undefined, 'MSLC_LET_NAME', 'Expected variable name after let.');
+            c.expect('operator', '=', 'MSLC_LET_EQ', "Expected '=' after variable name.");
+            const expr = parseFbmslExpr(c, true);
+            targetList.push({
+              kind: 'variable',
+              target: nameTok.value,
+              coords: [],
+              expr,
+              dependencies: [],
+              references: [],
+              orderIndex: orderCounter++,
+              executionStrategy: 'pointwise-simd',
+              span: nameTok.span,
+            });
+            return;
+          }
+          if (t.kind === 'operator' && t.value === '=>') {
+            c.advance();
+            const expr = parseFbmslExpr(c, true);
+            targetList.push({
+              kind: 'output',
+              target: 'output',
+              coords: [],
+              expr,
+              dependencies: [],
+              references: [],
+              orderIndex: orderCounter++,
+              executionStrategy: 'pointwise-simd',
+              span: t.span,
+            });
+            return;
+          }
+          const nameTok = c.expect('identifier', undefined, 'MSLC_POST_TARGET', 'Expected target identifier in @post.');
+          const coords: string[] = [];
+          if (c.match('punctuation', '(')) {
+            if (!c.match('punctuation', ')')) {
+              do {
+                coords.push(c.expect('identifier').value);
+              } while (c.match('punctuation', ','));
+              c.expect('punctuation', ')');
+            }
+          }
+          if (!c.match('operator', '=') && !c.match('operator', ':=')) {
+            throw new FbmslParseError('MSLC_POST_EQ', `Expected '=' after '${nameTok.value}' in @post.`, nameTok.span.line, nameTok.span.column);
+          }
+          const expr = parseFbmslExpr(c, true);
+          targetList.push({
+            kind: ['R', 'G', 'B', 'A', 'H', 'S', 'L', 'V', 'Y', 'U', 'C', 'M', 'K'].includes(nameTok.value) ? 'channel' : 'variable',
+            target: nameTok.value,
+            coords,
+            expr,
+            dependencies: [],
+            references: [],
+            orderIndex: orderCounter++,
+            executionStrategy: 'pointwise-simd',
+            span: nameTok.span,
+          });
+        };
+
+        const parsePostBlockBody = (): FbmslOperation[] => {
+          const body: FbmslOperation[] = [];
+          c.expect('punctuation', '{', 'MSLC_POST_LBRACE', "Expected '{' to open stage block.");
+          c.skipSeparators();
+          while (!(c.peek().kind === 'punctuation' && c.peek().value === '}')) {
+            if (c.peek().kind === 'eof') {
+              throw new FbmslParseError('MSLC_UNCLOSED_STAGE', "Unterminated stage block in @post. Expected '}'.", p.startLine, 1);
+            }
+            parsePostSimpleOp(body);
+            c.skipSeparators();
+          }
+          c.expect('punctuation', '}');
+          return body;
+        };
+
+        while (c.peek().kind !== 'eof') {
+          const kw = c.peek();
+          if (kw.kind === 'identifier' && kw.value === 'mask') {
+            c.advance();
+            const nameTok = c.expect('identifier', undefined, 'MSLC_MASK_NAME', 'Expected mask name.');
+            if (!c.match('operator', '=') && !c.match('punctuation', ':')) {
+              throw new FbmslParseError('MSLC_MASK_EQ', "Expected '=' or ':' after mask name.", nameTok.span.line, nameTok.span.column);
+            }
+            const expr = parseFbmslExpr(c, true);
+            const maskDecl: FbmslMaskDecl = { name: nameTok.value, expr, orderIndex: orderCounter++, span: nameTok.span };
+            postItems.push({ kind: 'mask', name: nameTok.value, mask: maskDecl, span: kw.span });
+          } else if (kw.kind === 'identifier' && kw.value === 'kernel') {
+            c.advance();
+            const nameTok = c.expect('identifier', undefined, 'MSLC_KERNEL_NAME', 'Expected kernel name.');
+            if (!c.match('operator', '=') && !c.match('punctuation', ':')) {
+              throw new FbmslParseError('MSLC_KERNEL_EQ', "Expected '=' or ':' after kernel name.", nameTok.span.line, nameTok.span.column);
+            }
+            const expr = parseFbmslExpr(c, true);
+            const kernelDecl: FbmslKernelDecl = { name: nameTok.value, expr, orderIndex: orderCounter++, span: nameTok.span };
+            postItems.push({ kind: 'kernel', name: nameTok.value, kernel: kernelDecl, span: kw.span });
+          } else if (kw.kind === 'identifier' && kw.value === 'stage') {
+            c.advance();
+            const nameTok = c.expect('identifier', undefined, 'MSLC_STAGE_NAME', 'Expected stage name.');
+            let maskExpr: FbmslMaskDecl['expr'] | undefined;
+            let maskMode: 'blend' | 'isolate' | undefined;
+            let channels: string[] | undefined;
+            while (!(c.peek().kind === 'punctuation' && c.peek().value === '{') && c.peek().kind !== 'eof') {
+              c.skipNewlines();
+              const mod = c.peek();
+              if (mod.kind === 'identifier' && mod.value === 'mask') {
+                c.advance();
+                c.match('operator', '=');
+                c.match('punctuation', ':');
+                maskExpr = parseFbmslExpr(c, false);
+              } else if (mod.kind === 'identifier' && (mod.value === 'ch' || mod.value === 'channels')) {
+                c.advance();
+                c.match('operator', '=');
+                c.match('punctuation', ':');
+                channels = [];
+                channels.push(c.expect('identifier', undefined, 'MSLC_POST_CHANNEL', 'Expected channel name.').value);
+                while (c.match('punctuation', ',')) {
+                  channels.push(c.expect('identifier', undefined, 'MSLC_POST_CHANNEL', 'Expected channel name.').value);
+                }
+              } else if (mod.kind === 'identifier' && (mod.value === 'isolate' || mod.value === 'blend')) {
+                c.advance();
+                maskMode = mod.value;
+              } else {
+                break;
+              }
+            }
+            const body = parsePostBlockBody();
+            postItems.push({
+              kind: 'stage',
+              name: nameTok.value,
+              ...(maskExpr ? { maskExpr } : {}),
+              ...(maskMode ? { maskMode } : {}),
+              ...(channels && channels.length > 0 ? { channels } : {}),
+              operations: body,
+              span: nameTok.span,
+            });
+          } else {
+            const tmp: FbmslOperation[] = [];
+            parsePostSimpleOp(tmp);
+            for (const op of tmp) postItems.push({ kind: 'op', op, span: op.span });
+          }
+          c.skipSeparators();
+        }
       } else if (p.resolvedStage === 'render') {
         render.present = true;
         render.span = { line: p.startLine, column: 1, offset: 0, length: 0 };
@@ -820,9 +1064,11 @@ export function parseMslc(
       present: processPresent,
       functions,
       ...(buffers.length > 0 ? { buffers } : {}),
+      ...(processMasks.length > 0 ? { masks: processMasks } : {}),
       operations,
       span: makeZeroSpan(),
     },
+    ...(postPresent ? { post: { present: true, items: postItems, span: postSpan ?? makeZeroSpan() } } : {}),
     render,
     comments: fullLex.comments,
     preservedUnknown,
@@ -926,6 +1172,8 @@ export function serializeMslc(program: FbmslProgram): string {
     if (op.kind === 'continue') return 'continue';
     const coordStr = op.coords.length > 0 ? `(${op.coords.join(',')})` : '';
     if (op.kind === 'output') return `=> ${formatFbmslExpr(op.expr, true)}`;
+    if (op.kind === 'mask') return `mask ${op.target}=${formatFbmslExpr(op.expr, true)}`;
+    if (op.kind === 'kernel') return `kernel ${op.target}=${formatFbmslExpr(op.expr, true)}`;
     return `${op.target}${coordStr}=${formatFbmslExpr(op.expr, true)}`;
   };
 
@@ -944,6 +1192,29 @@ export function serializeMslc(program: FbmslProgram): string {
     }
   }
   paragraphs.push(procLines.join('\n'));
+
+  // @post paragraph
+  if (program.post?.present && program.post.items.length > 0) {
+    const postLines: string[] = ['@post'];
+    for (const item of program.post.items) {
+      if (item.kind === 'mask' && item.mask) {
+        postLines.push(`mask ${item.mask.name}=${formatFbmslExpr(item.mask.expr, true)}`);
+      } else if (item.kind === 'kernel' && item.kernel) {
+        postLines.push(`kernel ${item.kernel.name}=${formatFbmslExpr(item.kernel.expr, true)}`);
+      } else if (item.kind === 'op' && item.op) {
+        postLines.push(formatOpCompact(item.op));
+      } else if (item.kind === 'stage') {
+        const mods: string[] = [];
+        if (item.maskExpr) mods.push(`mask=${formatFbmslExpr(item.maskExpr, true)}`);
+        if (item.channels && item.channels.length > 0) mods.push(`ch=${item.channels.join(',')}`);
+        if (item.maskMode === 'isolate') mods.push('isolate');
+        const modStr = mods.length > 0 ? ` ${mods.join(' ')}` : '';
+        const body = (item.operations ?? []).map(formatOpCompact).join(';');
+        postLines.push(`stage ${item.name}${modStr}{${body}}`);
+      }
+    }
+    paragraphs.push(postLines.join('\n'));
+  }
 
   // @render paragraph
   const renLines: string[] = ['@render'];

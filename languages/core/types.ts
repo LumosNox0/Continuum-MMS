@@ -31,7 +31,7 @@ export interface FbmslComment {
   text: string;
   raw: string;
   span: FbmslSpan;
-  section?: 'top' | 'init' | 'process' | 'render';
+  section?: 'top' | 'init' | 'process' | 'post' | 'render';
 }
 
 export interface FbmslColorSpaceSpec {
@@ -137,6 +137,7 @@ export interface FbmslComposeStep {
 
 export type FbmslExpr =
   | { type: 'number'; value: number; span: FbmslSpan }
+  | { type: 'string'; value: string; span: FbmslSpan }
   | { type: 'ident'; name: string; span: FbmslSpan }
   | { type: 'unary'; op: '-' | '!'; operand: FbmslExpr; span: FbmslSpan }
   | {
@@ -202,8 +203,22 @@ export interface FbmslLoopSpec {
   isCountLoop: boolean;
 }
 
+export interface FbmslMaskDecl {
+  name: string;
+  expr: FbmslExpr;
+  orderIndex: number;
+  span: FbmslSpan;
+}
+
+export interface FbmslKernelDecl {
+  name: string;
+  expr: FbmslExpr;
+  orderIndex: number;
+  span: FbmslSpan;
+}
+
 export interface FbmslOperation {
-  kind: 'channel' | 'variable' | 'output' | 'if' | 'for' | 'break' | 'continue';
+  kind: 'channel' | 'variable' | 'output' | 'if' | 'for' | 'break' | 'continue' | 'mask' | 'kernel';
   target: string;
   /** Optional explicit coordinate signature e.g. ['x','y','t'] */
   coords: string[];
@@ -228,10 +243,31 @@ export interface FbmslBufferPass {
   span: FbmslSpan;
 }
 
+export interface FbmslPostStage {
+  kind: 'stage' | 'op' | 'mask' | 'kernel';
+  name?: string;
+  maskExpr?: FbmslExpr;
+  maskMode?: 'blend' | 'isolate';
+  /** Optional colour-space channel targets (empty/undefined = all channels) */
+  channels?: string[];
+  operations?: FbmslOperation[];
+  op?: FbmslOperation;
+  mask?: FbmslMaskDecl;
+  kernel?: FbmslKernelDecl;
+  span: FbmslSpan;
+}
+
+export interface FbmslPostBlock {
+  present: boolean;
+  items: FbmslPostStage[];
+  span?: FbmslSpan;
+}
+
 export interface FbmslProcessBlock {
   present: boolean;
   functions: FbmslFunctionDecl[];
   buffers?: FbmslBufferPass[];
+  masks?: FbmslMaskDecl[];
   operations: FbmslOperation[];
   span?: FbmslSpan;
 }
@@ -255,6 +291,7 @@ export interface FbmslProgram {
   title?: string;
   init: FbmslInitBlock;
   process: FbmslProcessBlock;
+  post?: FbmslPostBlock;
   render: FbmslRenderBlock;
   comments: FbmslComment[];
   /** Unsupported constructs preserved rather than silently discarded */
@@ -299,6 +336,10 @@ export interface CompiledExecutor {
   optimization?: OptimizationStats;
   /** True for audio, av, or curve programs that also emit a scalar audio output. */
   hasAudio?: boolean;
+  /** True when program declares a post-processing block with visual or audio stages. */
+  hasPost?: boolean;
+  hasVisualPost?: boolean;
+  hasAudioPost?: boolean;
   /** True when curve program emits explicit color/stroke metadata. */
   hasColoredStrokes?: boolean;
   program: {
@@ -348,12 +389,14 @@ export interface CompiledExecutor {
     height: number,
     t: number,
     params: Record<string, number>,
-    pixels: Uint8ClampedArray
+    pixels: Uint8ClampedArray,
+    options?: { skipPost?: boolean }
   ) => void;
   renderAudioBuffer: (
     sampleCount: number,
     sampleRate: number,
-    params: Record<string, number>
+    params: Record<string, number>,
+    options?: { skipPost?: boolean }
   ) => Float32Array;
   renderCurvePoints: (
     sampleCount: number,

@@ -1,4 +1,5 @@
 import React from 'react';
+import { classifyPostBlock } from '@languages/core/postProcessor';
 import { FbmslMediaKind, FbmslProgram } from '@languages/core/types';
 import { SourceRenderConfig } from './MediaViewport';
 
@@ -62,6 +63,16 @@ export const OutputProperties: React.FC<OutputPropertiesProps> = ({
   const gamma = program?.render.gamma ?? 1.0;
   const exposure = program?.render.exposure ?? 1.0;
   const clampOutput = program?.render.clampOutput ?? true;
+  const postInfo = program ? classifyPostBlock(program) : null;
+  const postSummary =
+    postInfo && (postInfo.hasPost || postInfo.maskNames.length > 0)
+      ? [
+          ...postInfo.stages.map((s) =>
+            s.channels.length > 0 ? `${s.name} [${s.channels.join(',')}]` : s.name
+          ),
+          ...(postInfo.maskNames.length > 0 ? [`masks: ${postInfo.maskNames.join(', ')}`] : []),
+        ].join(' · ')
+      : null;
 
   return (
     <div
@@ -128,6 +139,18 @@ export const OutputProperties: React.FC<OutputPropertiesProps> = ({
             γ{gamma.toFixed(1)} · exp {exposure.toFixed(1)} · {clampOutput ? 'clamp' : 'raw'}
           </div>
         </div>
+        {postSummary && (
+          <div className="min-w-0 col-span-2 xl:col-span-3">
+            <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Post Pipeline</div>
+            <div
+              className="font-mono-code truncate"
+              style={{ color: 'var(--accent-primary)' }}
+              title={postSummary}
+            >
+              {postSummary}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

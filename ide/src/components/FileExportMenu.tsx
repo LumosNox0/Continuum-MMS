@@ -2,7 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, Download, FileCode2, FolderOpen, Link2, Save } from 'lucide-react';
 import { FbmslVariant } from '@languages/core/types';
 import { PackLoadStatus } from '@languages/core/packRegistry';
-import { ExportFormatId, ExportResolutionOverride } from '../engine/mediaExport';
+import {
+  computeExportDimensions,
+  ExportFormatId,
+  ExportResolutionOverride,
+  VideoQualityPreset,
+} from '../engine/mediaExport';
 
 export interface ExportOptionItem {
   id: ExportFormatId;
@@ -21,6 +26,12 @@ const RES_PRESETS: Array<{ id: ExportResolutionOverride['preset']; label: string
 
 const SSAA_OPTIONS: Array<ExportResolutionOverride['supersample']> = [1, 2, 4];
 
+const QUALITY_OPTIONS: Array<{ id: VideoQualityPreset; label: string }> = [
+  { id: 'balanced', label: 'Balanced' },
+  { id: 'high', label: 'High' },
+  { id: 'master', label: 'Master' },
+];
+
 interface FileExportMenuProps {
   activeVariant: FbmslVariant;
   canExport: boolean;
@@ -30,6 +41,9 @@ interface FileExportMenuProps {
   exportOptions: ExportOptionItem[];
   exportOverride?: ExportResolutionOverride;
   onExportOverrideChange?: (next: ExportResolutionOverride) => void;
+  sourceWidth?: number;
+  sourceHeight?: number;
+  maxGpuDim?: number;
   onOpenFolder?: () => void;
   onOpenFile: () => void;
   onSaveNative: () => void;
@@ -51,8 +65,11 @@ export const FileExportMenu: React.FC<FileExportMenuProps> = ({
   openedFolderName = null,
   packStatus,
   exportOptions,
-  exportOverride = { preset: 'source', supersample: 1 },
+  exportOverride = { preset: 'source', supersample: 1, quality: 'high' },
   onExportOverrideChange,
+  sourceWidth,
+  sourceHeight,
+  maxGpuDim = 4096,
   onOpenFolder,
   onOpenFile,
   onSaveNative,
@@ -298,60 +315,95 @@ export const FileExportMenu: React.FC<FileExportMenuProps> = ({
 
           {menuTab === 'export' && (
             <div className="pt-1 continuum-tab-in">
-          {onExportOverrideChange && (
-            <div className="px-2.5 pt-1.5 pb-1.5 space-y-1.5">
-              <div className="flex items-center justify-between text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                <span>Export Resolution</span>
-                <span className="font-mono-code tabular-nums">
-                  {exportOverride.preset === 'source' ? 'Source' : exportOverride.preset.toUpperCase()}
-                  {exportOverride.supersample > 1 ? ` · ${exportOverride.supersample}× SSAA` : ''}
-                </span>
-              </div>
-              <div className="grid grid-cols-5 gap-1">
-                {RES_PRESETS.map((rp) => {
-                  const active = exportOverride.preset === rp.id;
-                  return (
-                    <button
-                      key={rp.id}
-                      type="button"
-                      onClick={() => onExportOverrideChange({ ...exportOverride, preset: rp.id })}
-                      className="h-6 rounded border font-mono-code text-[9.5px] font-medium cursor-pointer transition-colors"
-                      style={{
-                        backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-surface)',
-                        borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)',
-                        color: active ? 'var(--accent-primary)' : 'var(--text-secondary)',
-                      }}
-                    >
-                      {rp.label}
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Supersample (SSAA)</span>
-                <div className="flex items-center gap-1">
-                  {SSAA_OPTIONS.map((ss) => {
-                    const active = exportOverride.supersample === ss;
+          {onExportOverrideChange && (() => {
+            const resolvedDims =
+              sourceWidth && sourceHeight
+                ? computeExportDimensions(sourceWidth, sourceHeight, exportOverride, maxGpuDim, false)
+                : null;
+            const activeQuality: VideoQualityPreset = exportOverride.quality ?? 'high';
+            return (
+              <div className="px-2.5 pt-1.5 pb-1.5 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                  <span>Export Resolution</span>
+                  <span
+                    className="font-mono-code tabular-nums truncate"
+                    style={{ color: resolvedDims?.clampedByGpu ? '#f59e0b' : 'var(--text-secondary)' }}
+                    title={resolvedDims?.clampedByGpu ? `Clamped to GPU max texture size (${maxGpuDim}px)` : undefined}
+                  >
+                    {resolvedDims
+                      ? `${resolvedDims.targetWidth}×${resolvedDims.targetHeight}${resolvedDims.effectiveSupersample > 1 ? ` · ${resolvedDims.effectiveSupersample}×` : ''}${resolvedDims.clampedByGpu ? ' (GPU cap)' : ''}`
+                      : `${exportOverride.preset === 'source' ? 'Source' : exportOverride.preset.toUpperCase()}${exportOverride.supersample > 1 ? ` · ${exportOverride.supersample}× SSAA` : ''}`}
+                  </span>
+                </div>
+                <div className="grid grid-cols-5 gap-1">
+                  {RES_PRESETS.map((rp) => {
+                    const active = exportOverride.preset === rp.id;
                     return (
                       <button
-                        key={ss}
+                        key={rp.id}
                         type="button"
-                        onClick={() => onExportOverrideChange({ ...exportOverride, supersample: ss })}
-                        className="h-5 px-2 rounded border font-mono-code text-[9.5px] font-medium cursor-pointer transition-colors"
+                        onClick={() => onExportOverrideChange({ ...exportOverride, preset: rp.id })}
+                        className="h-6 rounded border font-mono-code text-[9.5px] font-medium cursor-pointer transition-colors"
                         style={{
                           backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-surface)',
                           borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)',
                           color: active ? 'var(--accent-primary)' : 'var(--text-secondary)',
                         }}
                       >
-                        {ss}×
+                        {rp.label}
                       </button>
                     );
                   })}
                 </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Supersample (SSAA)</span>
+                  <div className="flex items-center gap-1">
+                    {SSAA_OPTIONS.map((ss) => {
+                      const active = exportOverride.supersample === ss;
+                      return (
+                        <button
+                          key={ss}
+                          type="button"
+                          onClick={() => onExportOverrideChange({ ...exportOverride, supersample: ss })}
+                          className="h-5 px-2 rounded border font-mono-code text-[9.5px] font-medium cursor-pointer transition-colors"
+                          style={{
+                            backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                            borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                            color: active ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                          }}
+                        >
+                          {ss}×
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Video Quality</span>
+                  <div className="flex items-center gap-1">
+                    {QUALITY_OPTIONS.map((q) => {
+                      const active = activeQuality === q.id;
+                      return (
+                        <button
+                          key={q.id}
+                          type="button"
+                          onClick={() => onExportOverrideChange({ ...exportOverride, quality: q.id })}
+                          className="h-5 px-1.5 rounded border font-mono-code text-[9.5px] font-medium cursor-pointer transition-colors"
+                          style={{
+                            backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                            borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                            color: active ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                          }}
+                        >
+                          {q.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
 

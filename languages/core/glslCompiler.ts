@@ -1,5 +1,11 @@
 import { MATH_CONSTANTS } from './stdlib';
 import { optimizeFbmslProgram } from './optimizer';
+import {
+  compilePostGlslPasses,
+  type GlslAsciiAtlasSpec,
+  type GlslKernelTextureSpec,
+  type GlslPostPassMeta,
+} from './glslPostCompiler';
 import { FbmslExpr, FbmslFunctionDecl, FbmslOperation, FbmslProgram } from './types';
 
 export interface GlslPassSpec {
@@ -12,6 +18,8 @@ export interface GlslPassSpec {
   usesAudioReactive: boolean;
   usesPointer: boolean;
   usesImageInput: boolean;
+  usesAudioScope?: boolean;
+  postMeta?: GlslPostPassMeta;
 }
 
 export interface GlslCompileResult {
@@ -22,7 +30,14 @@ export interface GlslCompileResult {
   usesAudioReactive?: boolean;
   usesPointer?: boolean;
   usesImageInput?: boolean;
+  usesAudioScope?: boolean;
   usesMultiPass?: boolean;
+  hasPost?: boolean;
+  hasVisualPost?: boolean;
+  /** Index inside `passes[]` corresponding to the dry `process` output before `post` stages run */
+  dryPassIndex?: number;
+  asciiAtlases?: GlslAsciiAtlasSpec[];
+  kernelTextures?: GlslKernelTextureSpec[];
   passes?: GlslPassSpec[];
   error?: string;
 }
@@ -670,8 +685,15 @@ export function compileFbmslToGlsl(
   const declaredBufferSet = new Set(declaredBuffers.map((b) => b.name));
 
   const AUDIO_REACTIVE_UNIFORMS = new Set(['rms', 'bass', 'mid', 'high']);
-  const POINTER_UNIFORMS = new Set(['mx', 'my', 'md']);
-  const VEC_CALL_NAMES = new Set(['vec2', 'vec3', 'rgb', 'rgba', 'hsv', 'hsl', 'yuv', 'cmyk', 'hex', 'gray', 'palette', 'gradient', 'prev_frame', 'prev_frame_uv', 'sample_img', 'sample_buf', 'sample_buf_uv']);
+  const POINTER_UNIFORMS = new Set([
+    'mx', 'my', 'md', 'mvx', 'mvy',
+    'click_x', 'click_y', 'click_t', 'hold_t', 'wheel', 'key_num',
+  ]);
+  const VEC_CALL_NAMES = new Set([
+    'vec2', 'vec3', 'rgb', 'rgba', 'hsv', 'hsl', 'yuv', 'cmyk', 'hex', 'gray',
+    'palette', 'gradient', 'prev_frame', 'prev_frame_uv', 'sample_img',
+    'sample_buf', 'sample_buf_uv', 'audio_view',
+  ]);
 
   const compilePass = (passName: string, passOps: FbmslOperation[], isMainPass: boolean): GlslPassSpec => {
     let preStmts: string[] = [];
@@ -685,6 +707,7 @@ export function compileFbmslToGlsl(
     let usesAudioReactive = false;
     let usesPointer = false;
     let usesImageInput = false;
+    let usesAudioScope = false;
     const usedBuffers: string[] = [];
     const registerBuf = (name: string): number => {
       const existing = usedBuffers.indexOf(name);
@@ -781,6 +804,10 @@ export function compileFbmslToGlsl(
       usesImageInput = true;
       return { code: `fb_sample_img(${a[0] ?? '0.0'}, ${a[1] ?? '0.0'})`, dim: 4 };
     }
+    if (expr.name === 'audio_view') {
+      usesAudioScope = true;
+      return { code: `fb_audio_view(${a[0] ?? 'v_u'}, ${a[1] ?? 'v_v'}, ${a[2] ?? '0.0'})`, dim: 4 };
+    }
     if (expr.name === 'sample_buf' || expr.name === 'sample_buf_uv') {
       const bufArg = expr.args[0];
       if (bufArg?.type === 'ident' && declaredBufferSet.has(bufArg.name)) {
@@ -805,6 +832,9 @@ export function compileFbmslToGlsl(
     switch (expr.type) {
       case 'number':
         return glslFloat(expr.value);
+
+      case 'string':
+        return '0.0';
 
       case 'ident': {
         const local = bindings.get(expr.name);
@@ -1058,6 +1088,36 @@ export function compileFbmslToGlsl(
           case 'sample_img':
             usesImageInput = true;
             return `fb_sample_img(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}).r`;
+          case 'audio_env_max':
+            usesAudioScope = true;
+            return `fb_audio_env_max(${args[0] ?? 'v_u'})`;
+          case 'audio_env_min':
+            usesAudioScope = true;
+            return `fb_audio_env_min(${args[0] ?? 'v_u'})`;
+          case 'audio_dry_max':
+            usesAudioScope = true;
+            return `fb_audio_dry_max(${args[0] ?? 'v_u'})`;
+          case 'audio_dry_min':
+            usesAudioScope = true;
+            return `fb_audio_dry_min(${args[0] ?? 'v_u'})`;
+          case 'audio_wave':
+            usesAudioScope = true;
+            return `fb_audio_wave(${args[0] ?? 'v_u'})`;
+          case 'audio_wave_dry':
+            usesAudioScope = true;
+            return `fb_audio_wave_dry(${args[0] ?? 'v_u'})`;
+          case 'audio_fft':
+            usesAudioScope = true;
+            return `fb_audio_fft(${args[0] ?? 'v_u'})`;
+          case 'audio_fft_dry':
+            usesAudioScope = true;
+            return `fb_audio_fft_dry(${args[0] ?? 'v_u'})`;
+          case 'audio_stft':
+            usesAudioScope = true;
+            return `fb_audio_stft(${args[0] ?? 'v_u'}, ${args[1] ?? 'v_v'})`;
+          case 'audio_view':
+            usesAudioScope = true;
+            return `fb_luma(fb_audio_view(${args[0] ?? 'v_u'}, ${args[1] ?? 'v_v'}, ${args[2] ?? '0.0'}).rgb)`;
           case 'sample_buf':
           case 'sample_buf_uv': {
             const bufArg = expr.args[0];
@@ -1397,6 +1457,9 @@ export function compileFbmslToGlsl(
         bodyLines.push(`${indent}}`);
         continue;
       }
+      if (op.kind === 'kernel') {
+        continue;
+      }
       emitBinding(op.target, op.expr, scopeDeclared, indent);
     }
   };
@@ -1440,7 +1503,7 @@ export function compileFbmslToGlsl(
   const hasAudioUniforms = audioUniformLines.length > 0;
   const pointerUniformLines: string[] = [];
   if (usesPointer) {
-    for (const u of ['mx', 'my', 'md']) {
+    for (const u of ['mx', 'my', 'md', 'mvx', 'mvy', 'click_x', 'click_y', 'click_t', 'hold_t', 'wheel', 'key_num']) {
       if (new RegExp(`\\bu_${u}\\b`).test(fullRefText)) {
         pointerUniformLines.push(`uniform float u_${u};`);
       }
@@ -1489,7 +1552,99 @@ vec4 fb_sample_buf_${bi}(float x, float y) {
 }`);
   }
 
-  const helpersBlock = [emitUsedHelpers(fullRefText), feedbackHeader, imageHeader, ...bufferHelperLines, ...paletteHelperLines]
+  const audioScopeUsed = usesAudioScope && /\bfb_audio_/.test(fullRefText);
+  const audioScopeHeader = audioScopeUsed
+    ? `uniform sampler2D u_audioDataTex;
+uniform sampler2D u_audioStftTex;
+float fb_audio_env_max(float u) { return texture(u_audioDataTex, vec2(clamp(u, 0.0, 1.0), 0.25)).r; }
+float fb_audio_env_min(float u) { return texture(u_audioDataTex, vec2(clamp(u, 0.0, 1.0), 0.25)).g; }
+float fb_audio_dry_max(float u) { return texture(u_audioDataTex, vec2(clamp(u, 0.0, 1.0), 0.25)).b; }
+float fb_audio_dry_min(float u) { return texture(u_audioDataTex, vec2(clamp(u, 0.0, 1.0), 0.25)).a; }
+float fb_audio_wave(float u) { return texture(u_audioDataTex, vec2(clamp(u, 0.0, 1.0), 0.75)).r; }
+float fb_audio_wave_dry(float u) { return texture(u_audioDataTex, vec2(clamp(u, 0.0, 1.0), 0.75)).g; }
+float fb_audio_fft(float u) { return texture(u_audioDataTex, vec2(clamp(u, 0.0, 1.0), 0.75)).b; }
+float fb_audio_fft_dry(float u) { return texture(u_audioDataTex, vec2(clamp(u, 0.0, 1.0), 0.75)).a; }
+float fb_audio_stft(float u, float v) { return texture(u_audioStftTex, vec2(clamp(u, 0.0, 1.0), clamp(1.0 - v, 0.0, 1.0))).a; }
+vec3 fb_stft_palette(float m) {
+  float x = clamp(m, 0.0, 1.0);
+  vec3 c0 = vec3(0.035, 0.051, 0.078);
+  vec3 c1 = vec3(0.045, 0.140, 0.340);
+  vec3 c2 = vec3(0.070, 0.560, 0.680);
+  vec3 c3 = vec3(0.950, 0.800, 0.260);
+  if (x < 0.35) return mix(c0, c1, x / 0.35);
+  if (x < 0.72) return mix(c1, c2, (x - 0.35) / 0.37);
+  return mix(c2, c3, (x - 0.72) / 0.28);
+}
+vec3 fb_draw_wave_panel(float u, float lv, float prog) {
+  vec3 col = vec3(0.035, 0.051, 0.078);
+  float gx = smoothstep(0.014, 0.0, min(fract(u * 8.0), 1.0 - fract(u * 8.0)));
+  float gy = smoothstep(0.018, 0.0, min(fract(lv * 4.0), 1.0 - fract(lv * 4.0)));
+  col = mix(col, vec3(0.086, 0.125, 0.196), max(gx * 0.42, gy * 0.52));
+  float midLine = smoothstep(0.008, 0.0, abs(lv - 0.5));
+  col = mix(col, vec3(0.18, 0.26, 0.38), midLine);
+  float amp = (0.5 - lv) / 0.42;
+  float emax = fb_audio_env_max(u);
+  float emin = fb_audio_env_min(u);
+  float dmax = fb_audio_dry_max(u);
+  float dmin = fb_audio_dry_min(u);
+  float inDry = smoothstep(0.025, 0.0, max(amp - dmax, dmin - amp));
+  float inWet = smoothstep(0.025, 0.0, max(amp - emax, emin - amp));
+  col = mix(col, vec3(0.58, 0.64, 0.72), inDry * 0.22);
+  col = mix(col, vec3(0.184, 0.506, 0.969), inWet * 0.45);
+  float wEdge = smoothstep(0.03, 0.0, min(abs(amp - emax), abs(amp - emin)));
+  col = mix(col, vec3(0.36, 0.74, 1.0), wEdge * 0.52);
+  // Live oscilloscope trace at playhead
+  float dw = fb_audio_wave_dry(u);
+  float ww = fb_audio_wave(u);
+  float dwLine = smoothstep(0.028, 0.0, abs(amp - dw * 0.86)) * step(0.45, fract(u * 64.0));
+  float wwLine = smoothstep(0.026, 0.0, abs(amp - ww * 0.86));
+  float wwGlow = exp(-abs(amp - ww * 0.86) * 18.0);
+  col = mix(col, vec3(0.75, 0.82, 0.92), dwLine * 0.45);
+  col += vec3(0.18, 0.64, 1.0) * wwGlow * 0.28;
+  col = mix(col, vec3(0.48, 0.88, 1.0), wwLine * 0.95);
+  // Playhead cursor
+  float ph = smoothstep(0.0045, 0.0, abs(u - prog));
+  col += vec3(0.16, 0.92, 0.68) * exp(-abs(u - prog) * 140.0) * 0.45;
+  col += vec3(0.95, 0.99, 1.0) * ph * 0.9;
+  return col;
+}
+vec3 fb_draw_spec_panel(float u, float lv, float prog) {
+  vec4 st = texture(u_audioStftTex, vec2(clamp(u, 0.0, 1.0), clamp(1.0 - lv, 0.0, 1.0)));
+  vec3 col = st.rgb;
+  // Subtle log-frequency horizontal guide lines
+  float g1 = smoothstep(0.008, 0.0, abs(lv - 0.22));
+  float g2 = smoothstep(0.008, 0.0, abs(lv - 0.50));
+  float g3 = smoothstep(0.008, 0.0, abs(lv - 0.78));
+  col = mix(col, vec3(0.55, 0.70, 0.88), max(g1, max(g2, g3)) * 0.14);
+  // Live dry/wet FFT magnitude slice overlay
+  float fWet = fb_audio_fft(u);
+  float fDry = fb_audio_fft_dry(u);
+  float yWet = 0.95 - fWet * 0.76;
+  float yDry = 0.95 - fDry * 0.76;
+  float dLine = smoothstep(0.015, 0.0, abs(lv - yDry)) * step(0.45, fract(u * 48.0));
+  float wLine = smoothstep(0.016, 0.0, abs(lv - yWet));
+  float wGlow = exp(-abs(lv - yWet) * 28.0);
+  col = mix(col, vec3(0.89, 0.92, 0.96), dLine * 0.65);
+  col += vec3(0.22, 0.74, 0.97) * wGlow * 0.26;
+  col = mix(col, vec3(0.28, 0.82, 1.0), wLine * 0.95);
+  float ph = smoothstep(0.0045, 0.0, abs(u - prog));
+  col += vec3(0.16, 0.92, 0.68) * exp(-abs(u - prog) * 140.0) * 0.4;
+  col += vec3(0.95, 0.99, 1.0) * ph * 0.85;
+  return col;
+}
+vec4 fb_audio_view(float u, float v, float style) {
+  float prog = clamp((u_time + u_offsets.z) / max(${glslFloat(program.init.identity.duration)}, 0.001), 0.0, 1.0);
+  if (style >= 1.5) {
+    if (v < 0.48) return vec4(fb_draw_wave_panel(u, v / 0.48, prog), 1.0);
+    if (v > 0.50) return vec4(fb_draw_spec_panel(u, (v - 0.50) / 0.50, prog), 1.0);
+    return vec4(0.12, 0.20, 0.30, 1.0);
+  }
+  if (style >= 0.5) return vec4(fb_draw_spec_panel(u, v, prog), 1.0);
+  return vec4(fb_draw_wave_panel(u, v, prog), 1.0);
+}`
+    : '';
+
+  const helpersBlock = [emitUsedHelpers(fullRefText), feedbackHeader, imageHeader, audioScopeHeader, ...bufferHelperLines, ...paletteHelperLines]
     .filter(Boolean)
     .join('\n');
   const uniformDecls = [
@@ -1570,17 +1725,28 @@ ${bodyBlock}
       usesAudioReactive: hasAudioUniforms,
       usesPointer: hasPointerUniforms,
       usesImageInput: imageInputUsed,
+      usesAudioScope: audioScopeUsed,
     };
   };
 
   const bufferPasses = declaredBuffers.map((buf) => compilePass(buf.name, buf.operations, false));
   const mainPass = compilePass('main', program.process.operations, true);
-  const allPasses = [...bufferPasses, mainPass];
+  const dryPassIndex = bufferPasses.length;
+  const postCompiled = compilePostGlslPasses(rawProgram, paramNames);
+  const allPasses: GlslPassSpec[] = postCompiled.hasVisualPost
+    ? [
+        ...bufferPasses,
+        { ...mainPass, isMain: false },
+        ...postCompiled.passes,
+      ]
+    : [...bufferPasses, mainPass];
 
   const anyFeedback = allPasses.some((p) => p.usesFeedback);
   const anyAudio = allPasses.some((p) => p.usesAudioReactive);
   const anyPointer = allPasses.some((p) => p.usesPointer);
   const anyImage = allPasses.some((p) => p.usesImageInput);
+  const anyAudioScope = allPasses.some((p) => p.usesAudioScope);
+  const hasMultiPass = bufferPasses.length > 0 || postCompiled.hasVisualPost;
 
   return {
     success: true,
@@ -1590,7 +1756,12 @@ ${bodyBlock}
     usesAudioReactive: anyAudio,
     usesPointer: anyPointer,
     usesImageInput: anyImage,
-    usesMultiPass: bufferPasses.length > 0,
-    ...(bufferPasses.length > 0 ? { passes: allPasses } : {}),
+    usesAudioScope: anyAudioScope,
+    usesMultiPass: hasMultiPass,
+    hasPost: Boolean(rawProgram.post?.present && rawProgram.post.items.length > 0),
+    hasVisualPost: postCompiled.hasVisualPost,
+    ...(hasMultiPass ? { dryPassIndex, passes: allPasses } : {}),
+    ...(postCompiled.asciiAtlases.length > 0 ? { asciiAtlases: postCompiled.asciiAtlases } : {}),
+    ...(postCompiled.kernelTextures.length > 0 ? { kernelTextures: postCompiled.kernelTextures } : {}),
   };
 }

@@ -64,6 +64,8 @@ npm run stage:msi
 
 `npm run desktop:dev` and `npm run stage:msi` need a stable [Rust toolchain](https://rustup.rs) and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). To try a packaged build without installing it, run `npm run stage:msi`, then open `dist-msi\Continuum-MMS.exe`. The executable looks for `languages/` and `samples/` next to itself, so running it directly from `src-tauri/target/` shows both language packs as not installed.
 
+> **Upgrade note (browser data):** Packaged desktop builds serve the studio from a fixed custom-protocol origin (`continuum://localhost/`, mapped to `http://continuum.localhost` in WebView2) rather than a random `http://localhost:<port>` address. Saved `localStorage` workspace scratch files, preferences, snapshots, and `IndexedDB` folder handles from earlier browser-origin sessions do not migrate automatically—save important files to a local folder or export them before switching, then re-link the folder via **Open Folder**.
+
 ## CLI Language Packs
 
 Each compiled language pack includes a standalone Node.js CLI:

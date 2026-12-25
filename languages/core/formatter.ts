@@ -146,8 +146,8 @@ function formatMslc(source: string): string {
     }
     blankStreak = 0;
 
-    // Ensure a single blank line before @process / @render section headers
-    if ((trimmed === '@process' || trimmed === '@render') && out.length > 0 && out[out.length - 1] !== '') {
+    // Ensure a single blank line before @process / @post / @render section headers
+    if ((trimmed === '@process' || trimmed === '@post' || trimmed === '@render') && out.length > 0 && out[out.length - 1] !== '') {
       out.push('');
     }
     out.push(trimmed);

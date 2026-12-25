@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Diamond,
   LayoutGrid,
   RotateCcw,
@@ -279,6 +280,7 @@ export default function App() {
   const [exportOverride, setExportOverride] = useState<ExportResolutionOverride>({
     preset: 'source',
     supersample: 1,
+    quality: 'high',
   });
   const [analysisActive, setAnalysisActive] = useState<boolean>(false);
   const [glslSource, setGlslSource] = useState<string | null>(null);
@@ -298,10 +300,20 @@ export default function App() {
   );
   const [playheadNorm, setPlayheadNorm] = useState<number>(0);
   const [paramLfos, setParamLfos] = useState<Record<string, LfoShape>>({});
+  const [diagnosticsCopied, setDiagnosticsCopied] = useState<boolean>(false);
+  const diagnosticsCopyTimerRef = useRef<number | null>(null);
   const splitContainerRef = useRef<HTMLDivElement>(null);
   const pendingShareParamsRef = useRef<Record<string, number> | null>(null);
   const lfoStartRef = useRef<number>(0);
   const playheadNormRef = useRef<number>(0);
+
+  useEffect(() => {
+    return () => {
+      if (diagnosticsCopyTimerRef.current !== null) {
+        window.clearTimeout(diagnosticsCopyTimerRef.current);
+      }
+    };
+  }, []);
 
   // Persist layout split sizes
   useEffect(() => {
@@ -2065,6 +2077,34 @@ export default function App() {
   const errorCount = allDiagnostics.filter((d) => d.severity === 'error').length;
   const paramCount = fbmslProgram?.init.params.length ?? 0;
 
+  const handleCopyDiagnostics = useCallback(async () => {
+    if (allDiagnostics.length === 0) return;
+    const text = allDiagnostics
+      .map((d) => `[${d.code} ${d.line}:${d.column}] ${d.message}`)
+      .join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        // ignore clipboard failure
+      }
+    }
+    setDiagnosticsCopied(true);
+    if (diagnosticsCopyTimerRef.current !== null) {
+      window.clearTimeout(diagnosticsCopyTimerRef.current);
+    }
+    diagnosticsCopyTimerRef.current = window.setTimeout(() => setDiagnosticsCopied(false), 1400);
+  }, [allDiagnostics]);
+
   return (
     <div
       className="h-screen w-screen flex flex-col overflow-hidden"
@@ -2158,6 +2198,8 @@ export default function App() {
             exportOptions={exportOptions}
             exportOverride={exportOverride}
             onExportOverrideChange={setExportOverride}
+            sourceWidth={sourceRenderConfig.width}
+            sourceHeight={sourceRenderConfig.height}
             onOpenFolder={() => void handleOpenFolder()}
             onOpenFile={handleOpenDiskClick}
             onSaveNative={() => void handleSaveNativeFile()}
@@ -2466,33 +2508,55 @@ export default function App() {
                       </span>
                     </div>
                   ) : (
-                    <div className="space-y-1">
-                      {errorCount === 0 && (
-                        <div className="flex items-center gap-1.5 mb-1" style={{ color: 'var(--text-secondary)' }}>
-                          <Check className="w-3.5 h-3.5 text-[#10b981]" />
-                          Valid {activeProgram.variant.toUpperCase()} with notices:
-                        </div>
-                      )}
-                      {allDiagnostics.map((d, i) => (
-                        <button
-                          key={i}
-                          type="button"
-                          onClick={() => editorRef.current?.jumpTo(d.line, d.column)}
-                          title={`Jump to line ${d.line}, column ${d.column}`}
-                          className={`w-full text-left flex items-start gap-1.5 font-mono-code text-[11px] rounded px-1 -mx-1 py-0.5 cursor-pointer transition-colors hover:bg-[var(--accent-soft)] focus:outline-none focus-visible:ring-1 ${
-                            d.severity === 'error' ? 'text-[#f43f5e]' : 'text-[#d97706]'
-                          }`}
-                        >
-                          {d.severity === 'error' ? (
-                            <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                          ) : (
-                            <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                          )}
-                          <span>
-                            [{d.code} {d.line}:{d.column}] {d.message}
-                          </span>
-                        </button>
-                      ))}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="space-y-1 min-w-0 flex-1">
+                        {errorCount === 0 && (
+                          <div className="flex items-center gap-1.5 mb-1" style={{ color: 'var(--text-secondary)' }}>
+                            <Check className="w-3.5 h-3.5 text-[#10b981]" />
+                            Valid {activeProgram.variant.toUpperCase()} with notices:
+                          </div>
+                        )}
+                        {allDiagnostics.map((d, i) => (
+                          <button
+                            key={i}
+                            type="button"
+                            onClick={() => editorRef.current?.jumpTo(d.line, d.column)}
+                            title={`Jump to line ${d.line}, column ${d.column}`}
+                            className={`w-full text-left flex items-start gap-1.5 font-mono-code text-[11px] rounded px-1 -mx-1 py-0.5 cursor-pointer transition-colors hover:bg-[var(--accent-soft)] focus:outline-none focus-visible:ring-1 ${
+                              d.severity === 'error' ? 'text-[#f43f5e]' : 'text-[#d97706]'
+                            }`}
+                          >
+                            {d.severity === 'error' ? (
+                              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                            ) : (
+                              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                            )}
+                            <span>
+                              [{d.code} {d.line}:{d.column}] {d.message}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyDiagnostics()}
+                        aria-label={diagnosticsCopied ? 'Copied errors' : 'Copy errors'}
+                        title={
+                          diagnosticsCopied
+                            ? 'Copied to clipboard'
+                            : allDiagnostics.length === 1
+                            ? 'Copy error to clipboard'
+                            : `Copy ${allDiagnostics.length} diagnostics to clipboard`
+                        }
+                        className="flex items-center justify-center w-6 h-6 rounded border transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-1"
+                        style={{
+                          backgroundColor: diagnosticsCopied ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                          borderColor: diagnosticsCopied ? 'var(--accent-primary)' : 'var(--border-strong)',
+                          color: diagnosticsCopied ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                        }}
+                      >
+                        {diagnosticsCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                      </button>
                     </div>
                   )}
                 </div>

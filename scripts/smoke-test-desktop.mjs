@@ -63,9 +63,10 @@ async function connect(url) {
       pending.set(id, { resolve, reject });
       socket.send(JSON.stringify({ id, method, params }));
     });
-  const evaluate = async (fn) => {
+  const evaluate = async (fn, ...args) => {
+    const serialized = args.map((arg) => JSON.stringify(arg)).join(', ');
     const { result, exceptionDetails } = await send('Runtime.evaluate', {
-      expression: `(${fn})()`,
+      expression: `(${fn})(${serialized})`,
       awaitPromise: true,
       returnByValue: true,
       userGesture: true,
@@ -119,6 +120,129 @@ async function checkApp({ send, evaluate }) {
   );
   assert.equal(ipc, 'Missing file name.', 'native save command');
 
+  // Preset Gallery: open, confirm live thumbnail renders, filter/search, return to Studio.
+  await evaluate(() => {
+    const btn = document.querySelector('button[aria-label="Open Preset Gallery"]');
+    if (!btn) throw new Error('Open Preset Gallery button missing');
+    btn.click();
+  });
+  await waitFor('Preset Gallery heading', () =>
+    evaluate(() =>
+      Array.from(document.querySelectorAll('h1')).some((h) => h.textContent?.trim() === 'Preset Gallery')
+    )
+  );
+  const galleryTotal = await evaluate(() =>
+    document.querySelectorAll('[role="button"]').length
+  );
+  assert.ok(galleryTotal > 0, 'Preset Gallery shows preset cards');
+  await waitFor('a rendered preset thumbnail', () =>
+    evaluate(() =>
+      Array.from(document.querySelectorAll('img')).some((img) => {
+        const src = img.getAttribute('src') ?? '';
+        return (src.startsWith('data:image/') || src.startsWith('blob:')) && img.complete;
+      })
+    )
+  );
+  const galleryFiltered = await evaluate(async () => {
+    const search = document.querySelector('input[aria-label="Search presets"]');
+    if (!search) throw new Error('Preset Gallery search input missing');
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(search, 'Harmonic');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 120));
+    const count = document.querySelectorAll('[role="button"]').length;
+    setter.call(search, '');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 80));
+    const back = Array.from(document.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Studio'
+    );
+    if (!back) throw new Error('Studio return button missing in Preset Gallery');
+    back.click();
+    return count;
+  });
+  assert.ok(
+    galleryFiltered > 0 && galleryFiltered < galleryTotal,
+    `Preset Gallery search narrows cards (${galleryFiltered} of ${galleryTotal})`
+  );
+  await waitFor('return to Studio editor', () =>
+    evaluate(() => Boolean(document.querySelector('textarea')))
+  );
+
+  // Emmet expansion: type vis:hsl:256x256 in the editor, press Tab, assert expansion, then restore.
+  const originalCode = await evaluate(() => {
+    const ta = document.querySelector('textarea');
+    if (!ta) throw new Error('Code editor textarea missing');
+    if (ta.readOnly || ta.disabled) return null;
+    const prev = ta.value;
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+    setter.call(ta, 'vis:hsl:256x256');
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+    return prev;
+  });
+  let emmetExpanded = false;
+  if (originalCode !== null) {
+    await sleep(100);
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+    await sleep(150);
+    const expandedText = await evaluate(() => document.querySelector('textarea')?.value ?? '');
+    emmetExpanded = /HSL/i.test(expandedText) && /256x256/.test(expandedText);
+    await evaluate((prev) => {
+      const ta = document.querySelector('textarea');
+      if (!ta) return;
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+      setter.call(ta, prev);
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+    }, originalCode);
+    assert.equal(emmetExpanded, true, 'Emmet Tab expansion for vis:hsl:256x256');
+  }
+
+  // Folder sync & storage surface: confirm Open Folder control, localStorage round-trip, and IndexedDB access.
+  const folderSync = await evaluate(async () => {
+    const hasOpenFolderBtn = Boolean(document.querySelector('button[aria-label="Open Folder"]'));
+    const probeKey = '__continuum_smoke_probe__';
+    let localStorageOk = false;
+    try {
+      localStorage.setItem(probeKey, '1');
+      localStorageOk = localStorage.getItem(probeKey) === '1';
+      localStorage.removeItem(probeKey);
+    } catch {
+      localStorageOk = false;
+    }
+    let indexedDbOk = false;
+    if (typeof indexedDB !== 'undefined') {
+      indexedDbOk = await new Promise((resolve) => {
+        try {
+          const req = indexedDB.open('continuum-mms-handles', 1);
+          req.onupgradeneeded = () => {
+            if (!req.result.objectStoreNames.contains('folders')) {
+              req.result.createObjectStore('folders');
+            }
+          };
+          req.onsuccess = () => {
+            req.result.close();
+            resolve(true);
+          };
+          req.onerror = () => resolve(false);
+        } catch {
+          resolve(false);
+        }
+      });
+    }
+    return {
+      hasOpenFolderBtn,
+      localStorageOk,
+      indexedDbOk,
+      directoryPicker: typeof window.showDirectoryPicker === 'function',
+    };
+  });
+  assert.equal(folderSync.hasOpenFolderBtn, true, 'Explorer Open Folder button');
+  assert.equal(folderSync.localStorageOk, true, 'localStorage read/write');
+  assert.equal(folderSync.indexedDbOk, true, 'IndexedDB handle store');
+
   const page = await evaluate(() => ({
     origin: location.origin,
     secure: isSecureContext,
@@ -132,7 +256,14 @@ async function checkApp({ send, evaluate }) {
     const { data } = await send('Page.captureScreenshot', { format: 'png' });
     fs.writeFileSync(values.screenshot, Buffer.from(data, 'base64'));
   }
-  return { packs: installed, samples: caps.samplesAvailable, ...page };
+  return {
+    packs: installed,
+    samples: caps.samplesAvailable,
+    gallery: { total: galleryTotal, filtered: galleryFiltered },
+    emmet: emmetExpanded,
+    folderSync,
+    ...page,
+  };
 }
 
 const [exe] = positionals;

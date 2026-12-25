@@ -9,10 +9,52 @@ import {
   FbmslProgram,
 } from './types';
 
-const SPATIAL_FUNCS = new Set(['sample', 'neighbor', 'gradx', 'grady', 'laplace', 'sample_img', 'sample_buf', 'sample_buf_uv']);
+import {
+  ARRAY_MATH_FUNCS,
+  KERNEL_GENERATORS,
+  POST_AUDIO_FUNCS,
+  POST_VISUAL_FUNCS,
+  evalConstArrayOrScalar,
+  inferArrayShape,
+  isArrayValue,
+} from './arrayMath';
+
+const SPATIAL_FUNCS = new Set([
+  'sample',
+  'neighbor',
+  'gradx',
+  'grady',
+  'laplace',
+  'sample_img',
+  'sample_buf',
+  'sample_buf_uv',
+  'convolve',
+  'convolve_x',
+  'convolve_y',
+  'convolve_luma',
+  'blur',
+  'motion_blur',
+  'edge_mag',
+  'ascii_mask',
+  'ascii_mask_at',
+]);
 const TEMPORAL_FUNCS = new Set(['prev', 'history', 'frame_prev', 'prev_frame', 'prev_frame_uv']);
 const TEMPORAL_VARS = new Set(['t', 'time', 'frame', 'dur']);
-const COORD_VARS = new Set(['x', 'y', 'u', 'v', 'r', 'theta', 's', 'i', 'sr', 'rms', 'bass', 'mid', 'high', 'mx', 'my', 'md', 'has_img']);
+const COORD_VARS = new Set([
+  'x', 'y', 'u', 'v', 'r', 'theta', 's', 'i', 'sr',
+  'rms', 'bass', 'mid', 'high',
+  'mx', 'my', 'md', 'mvx', 'mvy', 'click_x', 'click_y', 'click_t', 'hold_t', 'wheel', 'key_num',
+  'has_img',
+]);
+const INTERACTIVE_OR_AUDIO_VARS = new Set([
+  'rms', 'bass', 'mid', 'high',
+  'mx', 'my', 'md', 'mvx', 'mvy', 'click_x', 'click_y', 'click_t', 'hold_t', 'wheel', 'key_num',
+]);
+const LIVE_AUDIO_VIEW_FUNCS = new Set([
+  'audio_env_max', 'audio_env_min', 'audio_dry_max', 'audio_dry_min',
+  'audio_wave', 'audio_wave_dry', 'audio_fft', 'audio_fft_dry',
+  'audio_stft', 'audio_view',
+]);
 
 /**
  * Validates FBMSL semantic rules across BOTH MSLS and MSLC programs:
@@ -62,7 +104,7 @@ export function validateAndClassifyFbmsl(
   const isVideoMode = program.render.mode === 'visual' || program.render.mode === 'av';
   const hasExplicitLength =
     program.init.identity.durationExplicit || program.init.identity.frameCountExplicit;
-  if (isVideoMode && !hasExplicitLength && !isFbmslProgramStatic(program)) {
+  if (isVideoMode && !hasExplicitLength && hasFbmslTimelineDependency(program)) {
     diagnostics.push({
       severity: 'error',
       code: 'FBMSL_VIDEO_DURATION_REQUIRED',
@@ -182,6 +224,7 @@ export function validateAndClassifyFbmsl(
   ) => {
     switch (expr.type) {
       case 'number':
+      case 'string':
         return;
       case 'ident':
         if (!localSymbols.has(expr.name)) {
@@ -234,7 +277,25 @@ export function validateAndClassifyFbmsl(
             stage: 'semantic',
           });
         }
-        expr.elements.forEach((el) => checkExpr(el, localSymbols, orderIndex, activeStack));
+        // Verify rectangular shape for 2D arrays
+        let rowLen: number | null = null;
+        for (const el of expr.elements) {
+          if (el.type === 'array') {
+            if (rowLen === null) rowLen = el.elements.length;
+            else if (el.elements.length !== rowLen) {
+              diagnostics.push({
+                severity: 'error',
+                code: 'FBMSL_ARRAY_RAGGED',
+                message: `2D array rows must have equal length (expected ${rowLen}, got ${el.elements.length}).`,
+                line: el.span.line,
+                column: el.span.column,
+                variant: program.variant,
+                stage: 'semantic',
+              });
+            }
+          }
+          checkExpr(el, localSymbols, orderIndex, activeStack);
+        }
         return;
       }
       case 'index': {
@@ -297,8 +358,15 @@ export function validateAndClassifyFbmsl(
           }
           return;
         }
-        // Check built-in spatial/temporal pseudo-functions
-        if (SPATIAL_FUNCS.has(expr.name) || TEMPORAL_FUNCS.has(expr.name)) {
+        // Check built-in spatial/temporal, kernel, array-math, and post-processing builtins
+        if (
+          SPATIAL_FUNCS.has(expr.name) ||
+          TEMPORAL_FUNCS.has(expr.name) ||
+          KERNEL_GENERATORS.has(expr.name) ||
+          ARRAY_MATH_FUNCS.has(expr.name) ||
+          POST_VISUAL_FUNCS.has(expr.name) ||
+          POST_AUDIO_FUNCS.has(expr.name)
+        ) {
           expr.args.forEach((a) => checkExpr(a, localSymbols, orderIndex, activeStack));
           return;
         }
@@ -613,7 +681,7 @@ export function validateAndClassifyFbmsl(
       else if (hasOtherChannel) targetOp.executionStrategy = 'multi-pass';
       else targetOp.executionStrategy = 'pointwise-simd';
 
-      if (targetOp.kind === 'variable' || targetOp.kind === 'channel') {
+      if (targetOp.kind === 'variable' || targetOp.kind === 'channel' || targetOp.kind === 'mask' || targetOp.kind === 'kernel') {
         scopeSymbols.add(targetOp.target);
       }
       return { refs: aggRefs, calls: aggCalls };
@@ -677,34 +745,161 @@ export function validateAndClassifyFbmsl(
     }
   }
 
+  // Register shared masks declared in process
+  const sharedMaskNames = new Set<string>();
+  for (const m of program.process.masks ?? []) {
+    sharedMaskNames.add(m.name);
+  }
+  for (const op of program.process.operations) {
+    if (op.kind === 'mask') sharedMaskNames.add(op.target);
+  }
+
+  // Validate post-processing block (supports sequential ops, masks, kernels, and named stages)
+  if (program.post?.present && program.post.items.length > 0) {
+    const postSymbols = new Set<string>([
+      ...baseSymbols,
+      ...sharedMaskNames,
+      'src',
+      'in',
+      'orig',
+      'prev',
+      'out',
+      'sig',
+      'audio_in',
+      'texel_x',
+      'texel_y',
+      'dx',
+      'dy',
+    ]);
+    const postConsts = new Map<string, number | ReturnType<typeof evalConstArrayOrScalar>>();
+    const arrayShapes = new Map<string, [number] | [number, number]>();
+    const validChNames = new Set<string>([
+      ...channelNames,
+      ...(cs ? cs.defaultChannels : ['R', 'G', 'B']),
+      'R', 'G', 'B', 'A', 'all', 'ALL',
+    ]);
+
+    const validatePostOp = (targetOp: FbmslProgram['process']['operations'][number], scope: Set<string>, loopDepth: number) => {
+      if (targetOp.kind === 'break' || targetOp.kind === 'continue') {
+        if (loopDepth <= 0) {
+          diagnostics.push({
+            severity: 'error',
+            code: targetOp.kind === 'break' ? 'FBMSL_BREAK_OUTSIDE_LOOP' : 'FBMSL_CONTINUE_OUTSIDE_LOOP',
+            message: `'${targetOp.kind}' can only be used inside a bounded 'for' or 'repeat' loop.`,
+            line: targetOp.span.line,
+            column: targetOp.span.column,
+            variant: program.variant,
+            stage: 'semantic',
+          });
+        }
+        return;
+      }
+      if (targetOp.kind === 'if' && targetOp.branches) {
+        for (const br of targetOp.branches) {
+          checkExpr(br.condition, scope, Infinity, new Set());
+          const brScope = new Set(scope);
+          br.body.forEach((b) => validatePostOp(b, brScope, loopDepth));
+        }
+        if (targetOp.elseBody) {
+          const elScope = new Set(scope);
+          targetOp.elseBody.forEach((b) => validatePostOp(b, elScope, loopDepth));
+        }
+        return;
+      }
+      if (targetOp.kind === 'for' && targetOp.loop) {
+        checkExpr(targetOp.loop.start, scope, Infinity, new Set());
+        checkExpr(targetOp.loop.end, scope, Infinity, new Set());
+        if (targetOp.loop.step) checkExpr(targetOp.loop.step, scope, Infinity, new Set());
+        const loopScope = new Set(scope);
+        loopScope.add(targetOp.loop.varName);
+        (targetOp.body ?? []).forEach((b) => validatePostOp(b, loopScope, loopDepth + 1));
+        return;
+      }
+      const opLocals = new Set(scope);
+      targetOp.coords.forEach((c) => opLocals.add(c));
+      checkExpr(targetOp.expr, opLocals, Infinity, new Set());
+      const sh = inferArrayShape(targetOp.expr, arrayShapes);
+      if (sh) arrayShapes.set(targetOp.target, sh);
+      if (targetOp.kind === 'variable' || targetOp.kind === 'channel' || targetOp.kind === 'mask' || targetOp.kind === 'kernel') {
+        scope.add(targetOp.target);
+        postSymbols.add(targetOp.target);
+      }
+    };
+
+    for (const item of program.post.items) {
+      if (item.kind === 'mask' && item.mask) {
+        checkExpr(item.mask.expr, postSymbols, Infinity, new Set());
+        postSymbols.add(item.mask.name);
+        sharedMaskNames.add(item.mask.name);
+      } else if (item.kind === 'kernel' && item.kernel) {
+        checkExpr(item.kernel.expr, postSymbols, Infinity, new Set());
+        const envNum = new Map<string, number | import('./arrayMath').FbmslArrayValue>();
+        postConsts.forEach((v, k) => { if (v !== null) envNum.set(k, v); });
+        const evaluated = evalConstArrayOrScalar(item.kernel.expr, envNum);
+        if (evaluated !== null) {
+          postConsts.set(item.kernel.name, evaluated);
+          if (isArrayValue(evaluated)) {
+            arrayShapes.set(item.kernel.name, evaluated.dims);
+          }
+        }
+        postSymbols.add(item.kernel.name);
+      } else if (item.kind === 'op' && item.op) {
+        validatePostOp(item.op, postSymbols, 0);
+      } else if (item.kind === 'stage') {
+        if (item.maskExpr) {
+          checkExpr(item.maskExpr, postSymbols, Infinity, new Set());
+        }
+        if (item.channels) {
+          for (const chName of item.channels) {
+            if (!validChNames.has(chName)) {
+              diagnostics.push({
+                severity: 'warning',
+                code: 'FBMSL_UNKNOWN_POST_CHANNEL',
+                message: `Channel '${chName}' is not active in colour space ${program.init.identity.colorSpace}.`,
+                line: item.span.line,
+                column: item.span.column,
+                variant: program.variant,
+                stage: 'semantic',
+              });
+            }
+          }
+        }
+        const stageScope = new Set(postSymbols);
+        for (const sop of item.operations ?? []) {
+          validatePostOp(sop, stageScope, 0);
+        }
+      }
+    }
+  }
+
   return diagnostics;
 }
 
-/**
- * Returns true when a visual or curve program does not depend on any temporal
- * variable (t, time, frame) or temporal function (prev, history, frame_prev).
- * Audio and audiovisual programs are always temporal (non-static).
- */
-export function isFbmslProgramStatic(program: FbmslProgram | null): boolean {
-  if (!program) return false;
-  if (program.render.mode === 'audio' || program.render.mode === 'av') return false;
+function hasFbmslDynamicDependency(
+  program: FbmslProgram | null,
+  includeInteractive: boolean
+): boolean {
+  if (!program) return true;
+  if (program.render.mode === 'audio' || program.render.mode === 'av') return true;
 
   const isTempExpr = (expr: FbmslExpr): boolean => {
     const { refs, calls } = collectExprRefs(expr);
     for (const r of refs) {
       if (r === 't' || r === 'time' || r === 'frame') return true;
+      if (includeInteractive && INTERACTIVE_OR_AUDIO_VARS.has(r)) return true;
     }
     for (const c of calls) {
       if (TEMPORAL_FUNCS.has(c)) return true;
+      if (includeInteractive && LIVE_AUDIO_VIEW_FUNCS.has(c)) return true;
     }
     return false;
   };
 
   for (const v of program.init.variables) {
-    if (isTempExpr(v.expr)) return false;
+    if (isTempExpr(v.expr)) return true;
   }
   for (const fn of program.process.functions) {
-    if (isTempExpr(fn.body)) return false;
+    if (isTempExpr(fn.body)) return true;
   }
 
   const hasTempOp = (op: FbmslProgram['process']['operations'][number]): boolean => {
@@ -727,7 +922,7 @@ export function isFbmslProgramStatic(program: FbmslProgram | null): boolean {
   };
 
   for (const buf of program.process.buffers ?? []) {
-    if (buf.operations.some(hasTempOp)) return false;
+    if (buf.operations.some(hasTempOp)) return true;
     // Self-referencing buffer pass behaves like ping-pong feedback -> always dynamic
     const hasSelfRef = (ops: FbmslProgram['process']['operations']): boolean => {
       for (const op of ops) {
@@ -743,8 +938,157 @@ export function isFbmslProgramStatic(program: FbmslProgram | null): boolean {
       }
       return false;
     };
-    if (hasSelfRef(buf.operations)) return false;
+    if (hasSelfRef(buf.operations)) return true;
   }
 
-  return !program.process.operations.some(hasTempOp);
+  if (program.post?.present) {
+    for (const item of program.post.items) {
+      if (item.kind === 'mask' && item.mask && isTempExpr(item.mask.expr)) return true;
+      if (item.kind === 'kernel' && item.kernel && isTempExpr(item.kernel.expr)) return true;
+      if (item.kind === 'op' && item.op && hasTempOp(item.op)) return true;
+      if (item.kind === 'stage') {
+        if (item.maskExpr && isTempExpr(item.maskExpr)) return true;
+        if (item.operations?.some(hasTempOp)) return true;
+      }
+    }
+  }
+
+  for (const pm of program.process.masks ?? []) {
+    if (isTempExpr(pm.expr)) return true;
+  }
+
+  return program.process.operations.some(hasTempOp);
+}
+
+export function hasFbmslTimelineDependency(program: FbmslProgram | null): boolean {
+  return hasFbmslDynamicDependency(program, false);
+}
+
+export function isFbmslProgramStatic(program: FbmslProgram | null): boolean {
+  return !hasFbmslDynamicDependency(program, true);
+}
+
+function evalSimpleConst(expr: FbmslExpr): number | null {
+  if (expr.type === 'number' && Number.isFinite(expr.value)) return expr.value;
+  if (expr.type === 'unary' && expr.op === '-') {
+    const v = evalSimpleConst(expr.operand);
+    return v === null ? null : -v;
+  }
+  if (expr.type === 'binary' && (expr.op === '+' || expr.op === '-' || expr.op === '*' || expr.op === '/')) {
+    const l = evalSimpleConst(expr.left);
+    const r = evalSimpleConst(expr.right);
+    if (l === null || r === null) return null;
+    if (expr.op === '+') return l + r;
+    if (expr.op === '-') return l - r;
+    if (expr.op === '*') return l * r;
+    return r !== 0 ? l / r : null;
+  }
+  return null;
+}
+
+function isTimeIdent(expr: FbmslExpr): boolean {
+  return expr.type === 'ident' && (expr.name === 't' || expr.name === 'time');
+}
+
+/**
+ * Extracts sorted scene cut / transition timestamps (in seconds) from piecewise
+ * comparisons (`t < 2.4`, `time >= 5.1`) and smoothstep crossfades (`smoothstep(a, b, t)`),
+ * useful for displaying clickable cut markers on the viewport timeline scrubber.
+ */
+export function extractTimelineCuts(program: FbmslProgram | null): number[] {
+  if (!program) return [];
+  const dur = Math.max(
+    0.1,
+    program.init.identity.lengthMode === 'frames' && program.init.identity.frameCount !== null
+      ? program.init.identity.frameCount / Math.max(1, program.init.identity.fps)
+      : program.init.identity.duration
+  );
+  const raw: number[] = [];
+  const visitExpr = (expr: FbmslExpr): void => {
+    if (expr.type === 'binary') {
+      if (expr.op === '<' || expr.op === '<=' || expr.op === '>' || expr.op === '>=') {
+        if (isTimeIdent(expr.left)) {
+          const c = evalSimpleConst(expr.right);
+          if (c !== null && c > 0.05 && c < dur - 0.05) raw.push(c);
+        } else if (isTimeIdent(expr.right)) {
+          const c = evalSimpleConst(expr.left);
+          if (c !== null && c > 0.05 && c < dur - 0.05) raw.push(c);
+        }
+      }
+      visitExpr(expr.left);
+      visitExpr(expr.right);
+    } else if (expr.type === 'ternary') {
+      visitExpr(expr.condition);
+      visitExpr(expr.consequent);
+      visitExpr(expr.alternate);
+    } else if (expr.type === 'unary') {
+      visitExpr(expr.operand);
+    } else if (expr.type === 'call') {
+      if (expr.name === 'smoothstep' && expr.args.length === 3 && isTimeIdent(expr.args[2])) {
+        const lo = evalSimpleConst(expr.args[0]);
+        const hi = evalSimpleConst(expr.args[1]);
+        if (lo !== null && hi !== null) {
+          const mid = (lo + hi) * 0.5;
+          if (mid > 0.05 && mid < dur - 0.05 && Math.abs(hi - lo) <= 1.2) {
+            raw.push(mid);
+          }
+        }
+      }
+      expr.args.forEach(visitExpr);
+    } else if (expr.type === 'array') {
+      expr.elements.forEach(visitExpr);
+    } else if (expr.type === 'index') {
+      visitExpr(expr.target);
+      visitExpr(expr.index);
+    } else if (expr.type === 'member') {
+      visitExpr(expr.object);
+    } else if (expr.type === 'compose') {
+      expr.steps.forEach((s) => visitExpr(s.expr));
+    }
+  };
+  const visitOp = (op: FbmslProgram['process']['operations'][number]): void => {
+    if (op.kind === 'if') {
+      op.branches?.forEach((b) => {
+        visitExpr(b.condition);
+        b.body.forEach(visitOp);
+      });
+      op.elseBody?.forEach(visitOp);
+      return;
+    }
+    if (op.kind === 'for') {
+      if (op.loop) {
+        visitExpr(op.loop.start);
+        visitExpr(op.loop.end);
+        if (op.loop.step) visitExpr(op.loop.step);
+      }
+      op.body?.forEach(visitOp);
+      return;
+    }
+    if (op.kind === 'break' || op.kind === 'continue') return;
+    visitExpr(op.expr);
+  };
+
+  program.process.operations.forEach(visitOp);
+  program.process.masks?.forEach((m) => visitExpr(m.expr));
+  program.process.buffers?.forEach((b) => b.operations.forEach(visitOp));
+  if (program.post?.present) {
+    program.post.items.forEach((it) => {
+      if (it.kind === 'mask' && it.mask) visitExpr(it.mask.expr);
+      if (it.kind === 'op' && it.op) visitOp(it.op);
+      if (it.kind === 'stage') {
+        if (it.maskExpr) visitExpr(it.maskExpr);
+        it.operations?.forEach(visitOp);
+      }
+    });
+  }
+
+  raw.sort((a, b) => a - b);
+  const out: number[] = [];
+  for (const val of raw) {
+    if (out.length === 0 || val - out[out.length - 1] >= 0.08) {
+      out.push(Number(val.toFixed(3)));
+    }
+    if (out.length >= 16) break;
+  }
+  return out;
 }

@@ -31,6 +31,8 @@ function cloneExpr(expr: FbmslExpr): FbmslExpr {
   switch (expr.type) {
     case 'number':
       return { type: 'number', value: expr.value, span: expr.span };
+    case 'string':
+      return { type: 'string', value: expr.value, span: expr.span };
     case 'ident':
       return { type: 'ident', name: expr.name, span: expr.span };
     case 'unary':
@@ -139,8 +141,26 @@ function cloneProgram(program: FbmslProgram): FbmslProgram {
         ...b,
         operations: b.operations.map(cloneOp),
       })),
+      masks: program.process.masks?.map((m) => ({ ...m, expr: cloneExpr(m.expr) })),
       operations: program.process.operations.map(cloneOp),
     },
+    ...(program.post
+      ? {
+          post: {
+            present: program.post.present,
+            span: program.post.span,
+            items: program.post.items.map((it) => ({
+              ...it,
+              ...(it.maskExpr ? { maskExpr: cloneExpr(it.maskExpr) } : {}),
+              ...(it.channels ? { channels: [...it.channels] } : {}),
+              ...(it.operations ? { operations: it.operations.map(cloneOp) } : {}),
+              ...(it.op ? { op: cloneOp(it.op) } : {}),
+              ...(it.mask ? { mask: { ...it.mask, expr: cloneExpr(it.mask.expr) } } : {}),
+              ...(it.kernel ? { kernel: { ...it.kernel, expr: cloneExpr(it.kernel.expr) } } : {}),
+            })),
+          },
+        }
+      : {}),
     render: {
       ...program.render,
       outputTargets: [...program.render.outputTargets],
@@ -154,6 +174,7 @@ function cloneProgram(program: FbmslProgram): FbmslProgram {
 function countExprNodes(expr: FbmslExpr): number {
   switch (expr.type) {
     case 'number':
+    case 'string':
     case 'ident':
       return 1;
     case 'unary':
@@ -246,6 +267,8 @@ function exprKey(expr: FbmslExpr): string {
   switch (expr.type) {
     case 'number':
       return `N:${expr.value}`;
+    case 'string':
+      return `S:${JSON.stringify(expr.value)}`;
     case 'ident':
       return `I:${expr.name}`;
     case 'unary':
@@ -270,6 +293,7 @@ function exprKey(expr: FbmslExpr): string {
 function exprCost(expr: FbmslExpr): number {
   switch (expr.type) {
     case 'number':
+    case 'string':
     case 'ident':
       return 0;
     case 'unary':
@@ -325,6 +349,7 @@ function exprCost(expr: FbmslExpr): number {
 function isPureExpr(expr: FbmslExpr, userFnNames: Set<string>): boolean {
   switch (expr.type) {
     case 'number':
+    case 'string':
     case 'ident':
       return true;
     case 'unary':
@@ -446,6 +471,8 @@ function substituteParams(expr: FbmslExpr, map: Map<string, FbmslExpr>): FbmslEx
   switch (expr.type) {
     case 'number':
       return { type: 'number', value: expr.value, span: expr.span };
+    case 'string':
+      return { type: 'string', value: expr.value, span: expr.span };
     case 'ident': {
       const rep = map.get(expr.name);
       return rep ? cloneExpr(rep) : { type: 'ident', name: expr.name, span: expr.span };
@@ -523,6 +550,7 @@ function replaceSubexpr(expr: FbmslExpr, targetKey: string, replacement: FbmslEx
   }
   switch (expr.type) {
     case 'number':
+    case 'string':
     case 'ident':
       return expr;
     case 'unary':
@@ -575,6 +603,7 @@ function replaceSubexpr(expr: FbmslExpr, targetKey: string, replacement: FbmslEx
 function countParamUses(expr: FbmslExpr, name: string): number {
   switch (expr.type) {
     case 'number':
+    case 'string':
       return 0;
     case 'ident':
       return expr.name === name ? 1 : 0;
@@ -672,6 +701,7 @@ export function optimizeFbmslProgram(input: FbmslProgram): OptimizedProgramResul
   const foldExpr = (expr: FbmslExpr, consts: Map<string, number>): FbmslExpr => {
     switch (expr.type) {
       case 'number':
+      case 'string':
         return expr;
       case 'ident': {
         if (expr.name in MATH_CONSTANTS) {
@@ -929,6 +959,7 @@ export function optimizeFbmslProgram(input: FbmslProgram): OptimizedProgramResul
     if (depth > 4) return expr;
     switch (expr.type) {
       case 'number':
+      case 'string':
       case 'ident':
         return expr;
       case 'unary':
@@ -1299,6 +1330,9 @@ export function optimizeFbmslProgram(input: FbmslProgram): OptimizedProgramResul
       if (e.type === 'member') {
         return { ...e, object: reuseFromAvail(e.object) };
       }
+      if (e.type === 'string') {
+        return e;
+      }
       return {
         ...e,
         steps: e.steps.map((s) => ({ ...s, expr: reuseFromAvail(s.expr) })),
@@ -1485,7 +1519,12 @@ export function optimizeFbmslProgram(input: FbmslProgram): OptimizedProgramResul
       } else {
         const isLastAudioResult = protectLastAsResult && i === ops.length - 1;
         const isNeeded =
-          op.kind === 'channel' || live.has(op.target) || isLastAudioResult || hasStatefulCalls(op.expr);
+          op.kind === 'channel' ||
+          op.kind === 'mask' ||
+          op.kind === 'kernel' ||
+          live.has(op.target) ||
+          isLastAudioResult ||
+          hasStatefulCalls(op.expr);
         if (!isNeeded) {
           stats.eliminatedDeadCode++;
           continue;
@@ -1515,6 +1554,7 @@ export function optimizeFbmslProgram(input: FbmslProgram): OptimizedProgramResul
     ops = licmOps(ops);
     ops = cseBlock(ops);
     const liveAtExit = new Set<string>(channelNames);
+    for (const m of program.process.masks ?? []) liveAtExit.add(m.name);
     if (program.render.mode === 'av') {
       liveAtExit.add('audio');
       liveAtExit.add('sound');
