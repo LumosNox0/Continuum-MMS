@@ -2947,6 +2947,11 @@ test('60. A/V Showcase "Hello from Continuum." narrates 6 scenes with pure-math 
   assert.ok(glsl.fragmentShader!.includes('u_audioStftTex'), 'Missing u_audioStftTex');
   assert.ok(glsl.fragmentShader!.includes('u_time + u_offsets.z'), 'fb_audio_view must use global u_time');
   assert.ok(!glsl.fragmentShader!.includes('clamp(v_t / max(v_dur'), 'fb_audio_view must not reference local v_t/v_dur');
+  // Dead audio-only speech synthesis must be pruned from the visual GLSL fragment shader
+  assert.ok(glsl.fragmentShader!.length < 28000, `Expected pruned shader < 28 KB, got ${glsl.fragmentShader!.length}`);
+  for (const deadVar of ['v_lt_s', 'v_f0_base', 'v_f0_int', 'v_bw1', 'v_voiced', 'v_n_air', 'v_inhale', 'v_vf_buzz']) {
+    assert.ok(!glsl.fragmentShader!.includes(deadVar), `Expected dead audio var ${deadVar} to be pruned from GLSL`);
+  }
 
   // Verify piecewise cut extraction finds the 5 scene cuts
   const cuts = extractTimelineCuts(compiled.parseResult.program!);
@@ -3189,4 +3194,310 @@ test('65. Audio-only Human Voice & Breath preset synthesizes inhale, speech, lip
   assert.ok(rmsWindow(8.88, 9.00) < 0.03, 'Expected clean decay tail');
 });
 
+test('66. exportVideo fails loudly with explicit error when WebCodecs is unavailable (no silent broken fallback)', async () => {
+  const { exportVideo } = await import('../ide/src/engine/mediaExport');
+  await assert.rejects(
+    () =>
+      exportVideo({
+        format: 'mp4',
+        width: 640,
+        height: 360,
+        fps: 30,
+        duration: 15.5,
+        renderFrameAt: () => null,
+      }),
+    /WebCodecs/i
+  );
+});
+
+test('67. exportVideo defers encoder configure until ready, closes video before audio init, and retries with prefer-software on codec reclamation', async () => {
+  const { exportVideo, isCodecReclaimedError } = await import('../ide/src/engine/mediaExport');
+
+  assert.equal(isCodecReclaimedError(new Error('Codec reclaimed due to inactivity.')), true);
+  assert.equal(isCodecReclaimedError({ name: 'QuotaExceededError', message: 'busy' }), true);
+  assert.equal(isCodecReclaimedError(new Error('Invalid codec string')), false);
+  assert.equal(isCodecReclaimedError(null), false);
+
+  const g = globalThis as Record<string, unknown>;
+  const origVE = g.VideoEncoder;
+  const origVF = g.VideoFrame;
+  const origAE = g.AudioEncoder;
+  const origAD = g.AudioData;
+  const origEVC = g.EncodedVideoChunk;
+  const origEAC = g.EncodedAudioChunk;
+  const origWarn = console.warn;
+
+  const events: string[] = [];
+  const videoConfigs: VideoEncoderConfig[] = [];
+  let attempt = 0;
+
+  class FakeEncodedChunk {
+    type: string;
+    timestamp: number;
+    duration: number;
+    byteLength: number;
+    private payload: Uint8Array;
+    constructor(init: { type: string; timestamp: number; duration: number; data: Uint8Array }) {
+      this.type = init.type;
+      this.timestamp = init.timestamp;
+      this.duration = init.duration;
+      this.payload = init.data;
+      this.byteLength = init.data.byteLength;
+    }
+    copyTo(dest: Uint8Array) {
+      dest.set(this.payload);
+    }
+  }
+
+  class FakeVideoFrame {
+    timestamp: number;
+    duration: number;
+    constructor(_src: unknown, init: { timestamp: number; duration: number }) {
+      this.timestamp = init.timestamp;
+      this.duration = init.duration;
+    }
+    close() { /* noop */ }
+  }
+
+  class FakeAudioData {
+    timestamp: number;
+    numberOfFrames: number;
+    constructor(init: { timestamp: number; numberOfFrames: number }) {
+      this.timestamp = init.timestamp;
+      this.numberOfFrames = init.numberOfFrames;
+    }
+    close() { /* noop */ }
+  }
+
+  class FakeVideoEncoder {
+    state = 'unconfigured';
+    encodeQueueSize = 0;
+    private outCb: (chunk: unknown, meta?: unknown) => void;
+    private errCb: (err: unknown) => void;
+    private myAttempt: number;
+
+    static async isConfigSupported(cfg: VideoEncoderConfig) {
+      return { supported: true, config: cfg };
+    }
+
+    constructor(init: { output: (chunk: unknown, meta?: unknown) => void; error: (err: unknown) => void }) {
+      this.outCb = init.output;
+      this.errCb = init.error;
+      this.myAttempt = ++attempt;
+    }
+    configure(cfg: VideoEncoderConfig) {
+      this.state = 'configured';
+      videoConfigs.push(cfg);
+      events.push(`ve:configure:${this.myAttempt}:${cfg.hardwareAcceleration ?? 'default'}`);
+    }
+    encode(frame: FakeVideoFrame, opts?: { keyFrame?: boolean }) {
+      if (this.myAttempt === 1) {
+        this.state = 'closed';
+        this.errCb(new Error('Codec reclaimed due to inactivity.'));
+        return;
+      }
+      const payload = new Uint8Array(256);
+      payload[0] = 0x00;
+      this.outCb(
+        new FakeEncodedChunk({
+          type: opts?.keyFrame ? 'key' : 'delta',
+          timestamp: frame.timestamp,
+          duration: frame.duration,
+          data: payload,
+        }),
+        opts?.keyFrame
+          ? {
+              decoderConfig: {
+                codec: 'avc1.64002a',
+                codedWidth: 64,
+                codedHeight: 64,
+                description: new Uint8Array([1, 0x64, 0, 0x2a, 0xff, 0xe1, 0, 4, 0x67, 0x64, 0, 0x2a, 1, 0, 2, 0x68, 0xce]),
+              },
+            }
+          : undefined
+      );
+    }
+    async flush() {
+      events.push(`ve:flush:${this.myAttempt}`);
+    }
+    close() {
+      this.state = 'closed';
+      events.push(`ve:close:${this.myAttempt}`);
+    }
+    addEventListener() { /* noop */ }
+  }
+
+  class FakeAudioEncoder {
+    state = 'unconfigured';
+    encodeQueueSize = 0;
+    private outCb: (chunk: unknown, meta?: unknown) => void;
+
+    static async isConfigSupported(cfg: AudioEncoderConfig) {
+      return { supported: true, config: cfg };
+    }
+
+    constructor(init: { output: (chunk: unknown, meta?: unknown) => void; error: (err: unknown) => void }) {
+      this.outCb = init.output;
+    }
+    configure() {
+      this.state = 'configured';
+      events.push('ae:configure');
+    }
+    encode(data: FakeAudioData) {
+      const payload = new Uint8Array(64);
+      this.outCb(
+        new FakeEncodedChunk({
+          type: 'key',
+          timestamp: data.timestamp,
+          duration: 23220,
+          data: payload,
+        }),
+        {
+          decoderConfig: {
+            codec: 'mp4a.40.2',
+            sampleRate: 44100,
+            numberOfChannels: 1,
+            description: new Uint8Array([0x12, 0x08]),
+          },
+        }
+      );
+    }
+    async flush() {
+      events.push('ae:flush');
+    }
+    close() {
+      this.state = 'closed';
+      events.push('ae:close');
+    }
+    addEventListener() { /* noop */ }
+  }
+
+  g.VideoEncoder = FakeVideoEncoder;
+  g.VideoFrame = FakeVideoFrame;
+  g.AudioEncoder = FakeAudioEncoder;
+  g.AudioData = FakeAudioData;
+  g.EncodedVideoChunk = FakeEncodedChunk;
+  g.EncodedAudioChunk = FakeEncodedChunk;
+  console.warn = () => { /* suppress expected retry warn in test */ };
+
+  try {
+    const fakeCanvas = { width: 64, height: 64 } as HTMLCanvasElement;
+    const pcm = new Float32Array(2048);
+    const res = await exportVideo({
+      format: 'mp4',
+      width: 64,
+      height: 64,
+      fps: 10,
+      duration: 0.3,
+      audioBuffer: pcm,
+      sampleRate: 44100,
+      renderFrameAt: (t) => {
+        if (t === 0) events.push(`render:0:${attempt + 1}`);
+        return fakeCanvas;
+      },
+    });
+
+    assert.ok(res.blob.size >= 512, `Expected valid MP4 output, got ${res.blob.size} bytes`);
+    assert.equal(videoConfigs.length, 2, 'Expected initial attempt + 1 prefer-software retry');
+    assert.equal(videoConfigs[1].hardwareAcceleration, 'prefer-software');
+
+    // Frame 0 must be rendered BEFORE VideoEncoder.configure on both attempts
+    assert.ok(
+      events.indexOf('render:0:1') < events.indexOf('ve:configure:1:default'),
+      `Expected render:0 before ve:configure on attempt 1: ${events.join(', ')}`
+    );
+    assert.ok(
+      events.indexOf('render:0:2') < events.indexOf('ve:configure:2:prefer-software'),
+      `Expected render:0 before ve:configure on attempt 2: ${events.join(', ')}`
+    );
+
+    // AudioEncoder must only be configured AFTER VideoEncoder flush & close
+    assert.ok(
+      events.indexOf('ve:close:2') < events.indexOf('ae:configure'),
+      `Expected AudioEncoder configured only after VideoEncoder closed: ${events.join(', ')}`
+    );
+  } finally {
+    g.VideoEncoder = origVE;
+    g.VideoFrame = origVF;
+    g.AudioEncoder = origAE;
+    g.AudioData = origAD;
+    g.EncodedVideoChunk = origEVC;
+    g.EncodedAudioChunk = origEAC;
+    console.warn = origWarn;
+  }
+});
+
+test('68. audioSpectrum and mediaAnalysis handle NaN, Infinity, empty buffers, and invalid sampleRate without poisoning output', async () => {
+  const {
+    computeLogSpectrumDb,
+    buildAudioEnvelopeRow,
+    updateAudioLiveRow,
+    buildAudioStftTexture,
+  } = await import('../ide/src/engine/audioSpectrum');
+  const { analyzeAudioBuffer, computeAudioBands } = await import('../ide/src/engine/mediaAnalysis');
+
+  const dirty = new Float32Array(2048);
+  dirty.fill(NaN);
+  dirty[10] = Infinity;
+  dirty[20] = -Infinity;
+  dirty[100] = 0.5;
+  dirty[101] = -0.5;
+
+  // computeLogSpectrumDb: finite outputs with valid and invalid sampleRate
+  const spec = new Float32Array(64);
+  spec.fill(99);
+  computeLogSpectrumDb(dirty, 100, 1024, 64, 75, 7200, 44100, spec);
+  for (let i = 0; i < spec.length; i++) {
+    assert.ok(Number.isFinite(spec[i]) && spec[i] >= 0 && spec[i] <= 1, `spec[${i}]=${spec[i]}`);
+  }
+  computeLogSpectrumDb(dirty, NaN, 1024, 64, 75, 7200, 0, spec);
+  for (let i = 0; i < spec.length; i++) {
+    assert.equal(spec[i], 0, `expected 0 on sampleRate=0 at ${i}`);
+  }
+
+  // buildAudioEnvelopeRow: all-NaN bucket must collapse to 0, not stuck -1/1 or NaN
+  const allNan = new Float32Array(64).fill(NaN);
+  const scopeOut = new Float32Array(16 * 2 * 4);
+  buildAudioEnvelopeRow(allNan, allNan, scopeOut, 16);
+  for (let i = 0; i < 16 * 4; i++) {
+    assert.equal(scopeOut[i], 0, `expected 0 in all-NaN envelope slot ${i}, got ${scopeOut[i]}`);
+  }
+
+  // updateAudioLiveRow: finite outputs even with NaN/Infinity samples & bad playhead/sampleRate
+  updateAudioLiveRow(dirty, allNan, 0, NaN, 1, scopeOut, 16);
+  for (let i = 16 * 4; i < scopeOut.length; i++) {
+    assert.ok(Number.isFinite(scopeOut[i]), `non-finite live row value at ${i}: ${scopeOut[i]}`);
+  }
+
+  // buildAudioStftTexture: produces valid RGBA8 bytes on dirty buffer
+  const stft = buildAudioStftTexture(dirty, 44100, 8, 8);
+  assert.equal(stft.length, 8 * 8 * 4);
+
+  // analyzeAudioBuffer: finite metrics on dirty buffer and safe zeros on sampleRate <= 0
+  const mDirty = analyzeAudioBuffer(dirty, 44100);
+  assert.ok(Number.isFinite(mDirty.peak) && Math.abs(mDirty.peak - 0.5) < 1e-6);
+  assert.ok(Number.isFinite(mDirty.rms));
+  assert.ok(Number.isFinite(mDirty.rmsDb));
+  assert.ok(Number.isFinite(mDirty.crestFactor));
+  assert.ok(Number.isFinite(mDirty.zeroCrossingRate));
+  assert.ok(Number.isFinite(mDirty.spectralCentroidHz));
+  assert.ok(Number.isFinite(mDirty.estimatedFreqHz));
+  for (let i = 0; i < mDirty.spectrum.length; i++) {
+    assert.ok(Number.isFinite(mDirty.spectrum[i]), `non-finite spectrum[${i}]`);
+  }
+
+  const mZeroSr = analyzeAudioBuffer(dirty, 0);
+  assert.equal(mZeroSr.zeroCrossingRate, 0);
+  assert.equal(mZeroSr.peak, 0);
+
+  // computeAudioBands: finite metrics on dirty buffer & non-finite time
+  const bands = computeAudioBands(dirty, 44100, NaN);
+  assert.ok(Number.isFinite(bands.rms));
+  assert.ok(Number.isFinite(bands.bass));
+  assert.ok(Number.isFinite(bands.mid));
+  assert.ok(Number.isFinite(bands.high));
+  for (let i = 0; i < bands.bins.length; i++) {
+    assert.ok(Number.isFinite(bands.bins[i]), `non-finite bands.bins[${i}]`);
+  }
+});
 

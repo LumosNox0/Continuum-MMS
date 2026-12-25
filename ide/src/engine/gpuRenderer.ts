@@ -144,8 +144,19 @@ export class WebGl2FieldRenderer {
   private audioDataH = 0;
   private audioStftTex: WebGLTexture | null = null;
   private maxTextureSize = 2048;
+  private contextLost = false;
+  private readonly onContextLost: (e: Event) => void;
+  private readonly onContextRestored: () => void;
 
   constructor(private readonly canvas: HTMLCanvasElement, preserveDrawingBuffer = true) {
+    this.onContextLost = (e: Event) => {
+      e.preventDefault();
+      this.contextLost = true;
+    };
+    this.onContextRestored = () => {
+      this.contextLost = false;
+      this.initGlState();
+    };
     const gl = canvas.getContext('webgl2', {
       antialias: false,
       depth: false,
@@ -156,18 +167,56 @@ export class WebGl2FieldRenderer {
     });
     if (gl) {
       this.gl = gl;
-      this.vao = gl.createVertexArray();
-      const vs = this.compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER_SOURCE);
-      this.vertexShader = vs.shader;
-      const maxTex = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 2048;
-      const maxRb = Number(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)) || 2048;
-      this.maxTextureSize = Math.max(512, Math.min(maxTex, maxRb));
-      this.supportsHalfFloat = Boolean(gl.getExtension('EXT_color_buffer_float'));
+      canvas.addEventListener('webglcontextlost', this.onContextLost, false);
+      canvas.addEventListener('webglcontextrestored', this.onContextRestored, false);
+      this.initGlState();
     }
   }
 
+  private initGlState(): void {
+    const gl = this.gl;
+    if (!gl || gl.isContextLost()) return;
+    this.programCache.clear();
+    this.activeProgram = null;
+    this.activePasses = null;
+    this.dryPassIndex = -1;
+    this.fb = [null, null];
+    this.fbTex = [null, null];
+    this.fbWidth = 0;
+    this.fbHeight = 0;
+    this.fbReadIdx = 0;
+    this.bufTargets.clear();
+    this.bufWidth = 0;
+    this.bufHeight = 0;
+    this.postColorFbo = [null, null];
+    this.postColorTex = [null, null];
+    this.postMaskTargets.clear();
+    this.postWidth = 0;
+    this.postHeight = 0;
+    this.asciiTextures.clear();
+    this.kernelTextures.clear();
+    this.userTex = null;
+    this.hasUserImageFlag = false;
+    this.audioDataTex = null;
+    this.audioDataW = 0;
+    this.audioDataH = 0;
+    this.audioStftTex = null;
+
+    this.vao = gl.createVertexArray();
+    const vs = this.compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER_SOURCE);
+    this.vertexShader = vs.shader;
+    const maxTex = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 2048;
+    const maxRb = Number(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)) || 2048;
+    this.maxTextureSize = Math.max(512, Math.min(maxTex, maxRb));
+    this.supportsHalfFloat = Boolean(gl.getExtension('EXT_color_buffer_float'));
+  }
+
+  isContextLost(): boolean {
+    return this.contextLost || !this.gl || this.gl.isContextLost();
+  }
+
   isAvailable(): boolean {
-    return this.gl !== null && this.vertexShader !== null;
+    return this.gl !== null && this.vertexShader !== null && !this.contextLost && !this.gl.isContextLost();
   }
 
   getMaxTextureSize(): number {
@@ -472,7 +521,7 @@ export class WebGl2FieldRenderer {
 
   setUserImage(source: TexImageSource | null): void {
     const gl = this.gl;
-    if (!gl) return;
+    if (!gl || this.contextLost || gl.isContextLost()) return;
     if (!source) {
       if (this.userTex) {
         gl.deleteTexture(this.userTex);
@@ -487,7 +536,13 @@ export class WebGl2FieldRenderer {
     if (!this.userTex) return;
     gl.bindTexture(gl.TEXTURE_2D, this.userTex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    try {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    } catch {
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      this.hasUserImageFlag = false;
+      return;
+    }
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -787,7 +842,7 @@ export class WebGl2FieldRenderer {
 
   draw(u: GpuDrawUniforms): void {
     const gl = this.gl;
-    if (!gl || !this.vao) return;
+    if (!gl || !this.vao || this.contextLost || gl.isContextLost()) return;
 
     if (this.canvas.width !== u.width || this.canvas.height !== u.height) {
       this.canvas.width = u.width;
@@ -948,6 +1003,12 @@ export class WebGl2FieldRenderer {
               readSlot = 1 - readSlot;
             }
           }
+          if (lastColorPassIdx === -1 && this.postColorFbo[0]) {
+            gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.postColorFbo[0]);
+            gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+            gl.blitFramebuffer(0, 0, u.width, u.height, 0, 0, u.width, u.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          }
         }
 
         gl.bindVertexArray(null);
@@ -1062,13 +1123,16 @@ export class WebGl2FieldRenderer {
   /** Reads rendered pixels back for inspector luminance/color metrics (call throttled). */
   readPixels(width: number, height: number, out: Uint8ClampedArray): boolean {
     const gl = this.gl;
-    if (!gl || out.length < width * height * 4) return false;
+    if (!gl || this.contextLost || gl.isContextLost() || out.length < width * height * 4) return false;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     const temp = new Uint8Array(out.buffer, out.byteOffset, width * height * 4);
     gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, temp);
     return true;
   }
 
   dispose(): void {
+    this.canvas.removeEventListener('webglcontextlost', this.onContextLost, false);
+    this.canvas.removeEventListener('webglcontextrestored', this.onContextRestored, false);
     const gl = this.gl;
     if (!gl) return;
     this.disposeFeedbackBuffers();

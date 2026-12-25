@@ -63,14 +63,19 @@ export function computeLogSpectrumDb(
   sampleRate: number,
   out: Float32Array
 ): void {
+  if (fftSize <= 0 || numBins <= 0 || !Number.isFinite(sampleRate) || sampleRate <= 0) {
+    out.fill(0, 0, Math.max(0, Math.min(numBins, out.length)));
+    return;
+  }
   const re = new Float32Array(fftSize);
   const im = new Float32Array(fftSize);
   const win = getHannWindow(fftSize);
   const half = fftSize >> 1;
-  const start = Math.floor(centerSample - half);
+  const start = Math.floor((Number.isFinite(centerSample) ? centerSample : 0) - half);
   for (let i = 0; i < fftSize; i++) {
     const idx = start + i;
-    const s = idx >= 0 && idx < samples.length ? samples[idx] : 0;
+    const raw = idx >= 0 && idx < samples.length ? samples[idx] : 0;
+    const s = Number.isFinite(raw) ? raw : 0;
     re[i] = s * win[i];
   }
   fftRadix2(re, im);
@@ -78,7 +83,7 @@ export function computeLogSpectrumDb(
   const nyq = sampleRate * 0.5;
   const hi = Math.min(maxHz, nyq * 0.98);
   const lo = Math.max(20, Math.min(minHz, hi * 0.5));
-  const ratio = hi / lo;
+  const ratio = hi / Math.max(1e-6, lo);
   const scale = 2.0 / fftSize;
 
   for (let b = 0; b < numBins; b++) {
@@ -91,16 +96,16 @@ export function computeLogSpectrumDb(
     let peak = 0;
     for (let k = k0; k <= k1; k++) {
       const mag = Math.hypot(re[k], im[k]) * scale;
-      if (mag > peak) peak = mag;
+      if (Number.isFinite(mag) && mag > peak) peak = mag;
     }
     const db = 20 * Math.log10(Math.max(1e-5, peak));
     // Map [-68 dB, -2 dB] -> [0, 1]
-    out[b] = Math.max(0, Math.min(1, (db + 68) / 66));
+    out[b] = Number.isFinite(db) ? Math.max(0, Math.min(1, (db + 68) / 66)) : 0;
   }
 }
 
 function heatColor(v: number): [number, number, number] {
-  const t = Math.max(0, Math.min(1, v));
+  const t = Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
   // Deep slate -> indigo -> teal -> amber -> warm ivory (high-contrast spectrogram)
   if (t < 0.22) {
     const u = t / 0.22;
@@ -227,22 +232,32 @@ export function buildAudioEnvelopeRow(
   for (let px = 0; px < width; px++) {
     const ws = Math.floor(px * wetStep);
     const we = Math.min(wLen, Math.max(ws + 1, Math.floor((px + 1) * wetStep)));
-    let wMax = -1;
-    let wMin = 1;
+    let wMax = -Infinity;
+    let wMin = Infinity;
     for (let i = ws; i < we; i++) {
       const s = wetBuf[i];
+      if (!Number.isFinite(s)) continue;
       if (s > wMax) wMax = s;
       if (s < wMin) wMin = s;
+    }
+    if (!Number.isFinite(wMax) || !Number.isFinite(wMin)) {
+      wMax = 0;
+      wMin = 0;
     }
 
     const ds = Math.floor(px * dryStep);
     const de = Math.min(dLen, Math.max(ds + 1, Math.floor((px + 1) * dryStep)));
-    let dMax = -1;
-    let dMin = 1;
+    let dMax = -Infinity;
+    let dMin = Infinity;
     for (let i = ds; i < de; i++) {
       const s = dSrc[i];
+      if (!Number.isFinite(s)) continue;
       if (s > dMax) dMax = s;
       if (s < dMin) dMin = s;
+    }
+    if (!Number.isFinite(dMax) || !Number.isFinite(dMin)) {
+      dMax = 0;
+      dMin = 0;
     }
 
     const p = px * 4;
@@ -276,17 +291,21 @@ export function updateAudioLiveRow(
     return;
   }
   const dSrc = dryBuf && dryBuf.length === wLen ? dryBuf : wetBuf;
-  const prog = Math.max(0, Math.min(1, durationSec > 0 ? playheadSec / durationSec : 0));
+  const prog =
+    durationSec > 0 && Number.isFinite(playheadSec)
+      ? Math.max(0, Math.min(1, playheadSec / durationSec))
+      : 0;
   const winLen = Math.min(wLen, width);
   const winStart = Math.max(0, Math.min(wLen - winLen, Math.floor(prog * (wLen - winLen))));
   const center = Math.floor(prog * (wLen - 1));
-  const maxHz = Math.min(7200, sampleRate * 0.48);
+  const safeSr = Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : 44100;
+  const maxHz = Math.min(7200, safeSr * 0.48);
 
   const wetBins = width === AUDIO_SCOPE_WIDTH ? liveWetBinsScratch : new Float32Array(width);
   const dryBins = width === AUDIO_SCOPE_WIDTH ? liveDryBinsScratch : new Float32Array(width);
-  computeLogSpectrumDb(wetBuf, center, 1024, width, 75, maxHz, sampleRate, wetBins);
+  computeLogSpectrumDb(wetBuf, center, 1024, width, 75, maxHz, safeSr, wetBins);
   if (dSrc !== wetBuf) {
-    computeLogSpectrumDb(dSrc, center, 1024, width, 75, maxHz, sampleRate, dryBins);
+    computeLogSpectrumDb(dSrc, center, 1024, width, 75, maxHz, safeSr, dryBins);
   } else {
     dryBins.set(wetBins);
   }
@@ -294,10 +313,14 @@ export function updateAudioLiveRow(
   for (let px = 0; px < width; px++) {
     const sIdx = winStart + Math.min(winLen - 1, Math.floor((px / Math.max(1, width - 1)) * (winLen - 1)));
     const p = rowOffset + px * 4;
-    out[p] = wetBuf[sIdx];
-    out[p + 1] = dSrc[sIdx];
-    out[p + 2] = wetBins[px];
-    out[p + 3] = dryBins[px];
+    const ws = wetBuf[sIdx];
+    const ds = dSrc[sIdx];
+    const wb = wetBins[px];
+    const db = dryBins[px];
+    out[p] = Number.isFinite(ws) ? ws : 0;
+    out[p + 1] = Number.isFinite(ds) ? ds : 0;
+    out[p + 2] = Number.isFinite(wb) ? wb : 0;
+    out[p + 3] = Number.isFinite(db) ? db : 0;
   }
 }
 

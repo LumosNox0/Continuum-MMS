@@ -125,6 +125,14 @@ export function yieldToUi(): Promise<void> {
   return new Promise<void>((resolve) => setTimeout(resolve, 0));
 }
 
+/**
+ * Fast non-vsync yield for inner encoding loops so Cancel and progress updates
+ * stay responsive without stalling throughput to display refresh cadence.
+ */
+export function yieldMacrotask(): Promise<void> {
+  return new Promise<void>((resolve) => setTimeout(resolve, 0));
+}
+
 export async function encodeMp3(
   samples: Float32Array,
   sampleRate: number,
@@ -160,9 +168,9 @@ export async function encodeMp3(
     const buf = encoder.encodeBuffer(chunk);
     if (buf.length > 0) chunks.push(new Uint8Array(buf));
     const now = typeof performance !== 'undefined' ? performance.now() : 0;
-    if (now - lastYield >= 12 || i % (blockSize * 12) === 0) {
+    if (now - lastYield >= 24 || i % (blockSize * 24) === 0) {
       onProgress?.(Math.round((i / int16.length) * 100));
-      await yieldToUi();
+      await yieldMacrotask();
       lastYield = typeof performance !== 'undefined' ? performance.now() : 0;
     }
   }
@@ -610,10 +618,24 @@ export interface VideoExportOptions {
 }
 
 /**
+ * Detects browser/Chromium codec reclamation errors (e.g., idle hardware slot
+ * reclaimed during slow renders or background tabs).
+ */
+export function isCodecReclaimedError(err: unknown): boolean {
+  if (!err) return false;
+  const obj = typeof err === 'object' ? (err as { name?: unknown; message?: unknown }) : null;
+  const name = typeof obj?.name === 'string' ? obj.name : '';
+  const msg = typeof obj?.message === 'string' ? obj.message : String(err);
+  return /reclaim|inactiv|QuotaExceeded/i.test(`${name} ${msg}`);
+}
+
+/**
  * Exports exact-length MP4 or WebM video using WebCodecs + mp4-muxer / webm-muxer
  * (with optional synchronized audio track for audiovisual programs).
  * Uses a zero-copy GPU VideoFrame path when the source canvas already matches
- * even encoder dimensions. Falls back cleanly to MediaRecorder if unavailable.
+ * even encoder dimensions. Defers encoder configuration until immediately before
+ * encoding and automatically retries once with software encoding if Chromium
+ * reclaims a hardware codec due to inactivity.
  */
 export async function exportVideo(opts: VideoExportOptions): Promise<ExportResult> {
   const evenW = opts.width % 2 === 0 ? opts.width : opts.width + 1;
@@ -647,380 +669,387 @@ export async function exportVideo(opts: VideoExportOptions): Promise<ExportResul
     return { canvas: stageCanvas, ctx: stageCtx! };
   };
 
-  // Try WebCodecs first for offline, frame-accurate GPU-backed encoding
+  // Require WebCodecs for exact-length, offline, frame-accurate encoding.
+  // Never silently fall back to wall-clock MediaRecorder (which truncates slow renders!).
   const hasWebCodecs =
     typeof VideoEncoder !== 'undefined' && typeof VideoFrame !== 'undefined';
+  if (!hasWebCodecs) {
+    throw new Error(
+      `Video export (${opts.format.toUpperCase()}) requires WebCodecs support in this browser or runtime.`
+    );
+  }
 
-  if (hasWebCodecs) {
-    try {
-      const candidates = pickVideoCodecCandidates(opts.format, evenW, evenH, fps);
-      const bitrateTiers = [
-        targetBitrate,
-        Math.round(targetBitrate * 0.6),
-      ];
-      let chosenConfig: VideoEncoderConfig | null = null;
-      let chosenCodec = '';
+  const renderFrameSource = (t: number): HTMLCanvasElement => {
+    const srcCanvas = opts.renderFrameAt(t);
+    if (!srcCanvas) {
+      throw new Error('Frame renderer returned no canvas.');
+    }
+    if (srcCanvas.width !== evenW || srcCanvas.height !== evenH) {
+      const st = ensureStage();
+      st.ctx.fillStyle = '#090d14';
+      st.ctx.fillRect(0, 0, evenW, evenH);
+      st.ctx.drawImage(srcCanvas, 0, 0, evenW, evenH);
+      return st.canvas;
+    }
+    return srcCanvas;
+  };
 
-      outer: for (const codec of candidates) {
-        for (const br of bitrateTiers) {
-          const configs: VideoEncoderConfig[] = [
-            {
-              codec,
-              width: evenW,
-              height: evenH,
-              bitrate: br,
-              framerate: fps,
-              latencyMode: 'quality',
-              bitrateMode: 'variable',
-              ...(opts.format === 'mp4' ? { avc: { format: 'avc' as const } } : {}),
-            },
-            {
-              codec,
-              width: evenW,
-              height: evenH,
-              bitrate: br,
-              framerate: fps,
-              ...(opts.format === 'mp4' ? { avc: { format: 'avc' as const } } : {}),
-            },
-          ];
-          for (const cfg of configs) {
-            try {
-              const sup = await VideoEncoder.isConfigSupported(cfg);
-              if (sup.supported) {
-                chosenConfig = sup.config ?? cfg;
-                chosenCodec = codec;
-                break outer;
-              }
-            } catch {
-              // Try next config variant
+  const waitForEncoderQueue = async (
+    encoder: {
+      readonly encodeQueueSize: number;
+      readonly state: string;
+      addEventListener?: (
+        type: 'dequeue',
+        listener: () => void,
+        options?: AddEventListenerOptions
+      ) => void;
+    },
+    limit: number,
+    getErr: () => unknown
+  ) => {
+    while (encoder.encodeQueueSize > limit) {
+      throwIfAborted();
+      const err = getErr();
+      if (err) throw err;
+      if (encoder.state !== 'configured') {
+        throw new Error('Media encoder stopped unexpectedly.');
+      }
+      await new Promise<void>((resolve) => {
+        const ac = new AbortController();
+        let settled = false;
+        const done = () => {
+          if (!settled) {
+            settled = true;
+            ac.abort();
+            resolve();
+          }
+        };
+        const timer = setTimeout(done, 16);
+        encoder.addEventListener?.(
+          'dequeue',
+          () => {
+            clearTimeout(timer);
+            done();
+          },
+          { once: true, signal: ac.signal }
+        );
+        opts.signal?.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(timer);
+            done();
+          },
+          { once: true, signal: ac.signal }
+        );
+      });
+    }
+    const err = getErr();
+    if (err) throw err;
+    if (encoder.state !== 'configured') {
+      throw new Error('Media encoder stopped unexpectedly.');
+    }
+  };
+
+  const probeVideoConfig = async (
+    preferSoftware: boolean
+  ): Promise<{ config: VideoEncoderConfig; codec: string } | null> => {
+    const candidates = pickVideoCodecCandidates(opts.format, evenW, evenH, fps);
+    const bitrateTiers = [targetBitrate, Math.round(targetBitrate * 0.6)];
+
+    for (const codec of candidates) {
+      for (const br of bitrateTiers) {
+        const baseHw = preferSoftware ? { hardwareAcceleration: 'prefer-software' as const } : {};
+        const configs: VideoEncoderConfig[] = [
+          {
+            codec,
+            width: evenW,
+            height: evenH,
+            bitrate: br,
+            framerate: fps,
+            latencyMode: 'quality',
+            bitrateMode: 'variable',
+            ...baseHw,
+            ...(opts.format === 'mp4' ? { avc: { format: 'avc' as const } } : {}),
+          },
+          {
+            codec,
+            width: evenW,
+            height: evenH,
+            bitrate: br,
+            framerate: fps,
+            ...baseHw,
+            ...(opts.format === 'mp4' ? { avc: { format: 'avc' as const } } : {}),
+          },
+        ];
+        for (const cfg of configs) {
+          try {
+            const sup = await VideoEncoder.isConfigSupported(cfg);
+            if (sup.supported) {
+              const resolved = sup.config ?? cfg;
+              return {
+                config: preferSoftware
+                  ? { ...resolved, hardwareAcceleration: 'prefer-software' }
+                  : resolved,
+                codec,
+              };
             }
+          } catch {
+            // Try next config variant
           }
         }
       }
+    }
+    return null;
+  };
 
-      if (chosenConfig) {
-        let useAudio = false;
-        const audioSr = opts.sampleRate ?? 44100;
-        const hasAudioInput = Boolean(opts.audioBuffer && opts.audioBuffer.length > 0);
-        const audioCodec = opts.format === 'mp4' ? 'mp4a.40.2' : 'opus';
-        let chosenAudioSr = opts.format === 'webm' ? 48000 : audioSr < 44100 ? 48000 : audioSr;
-        let chosenAudioBitrate = quality === 'master' ? 256_000 : 192_000;
+  const encodeWithMode = async (preferSoftware: boolean): Promise<ExportResult> => {
+    throwIfAborted();
+    const videoSelection = await probeVideoConfig(preferSoftware);
+    if (!videoSelection) {
+      throw new Error(
+        `No supported ${opts.format.toUpperCase()} encoder found for ${evenW}×${evenH} @ ${fps} fps. Try a lower resolution or switch between MP4 and WebM.`
+      );
+    }
+    const { config: chosenConfig, codec: chosenCodec } = videoSelection;
 
-        if (hasAudioInput && typeof AudioEncoder !== 'undefined' && typeof AudioData !== 'undefined') {
-          const srCandidates =
-            opts.format === 'webm'
-              ? [48000]
-              : Array.from(new Set([chosenAudioSr, 44100, audioSr]));
-          const brCandidates = [chosenAudioBitrate, 192_000, 128_000];
-          audioOuter: for (const sr of srCandidates) {
-            for (const abr of brCandidates) {
-              try {
-                const aSupport = await AudioEncoder.isConfigSupported({
-                  codec: audioCodec,
-                  sampleRate: sr,
-                  numberOfChannels: 1,
-                  bitrate: abr,
-                });
-                if (aSupport.supported) {
-                  useAudio = true;
-                  chosenAudioSr = sr;
-                  chosenAudioBitrate = abr;
-                  break audioOuter;
-                }
-              } catch {
-                // Continue probing audio configs
-              }
+    let useAudio = false;
+    const audioSr = opts.sampleRate ?? 44100;
+    const hasAudioInput = Boolean(opts.audioBuffer && opts.audioBuffer.length > 0);
+    const audioCodec = opts.format === 'mp4' ? 'mp4a.40.2' : 'opus';
+    let chosenAudioSr = opts.format === 'webm' ? 48000 : audioSr < 44100 ? 48000 : audioSr;
+    let chosenAudioBitrate = quality === 'master' ? 256_000 : 192_000;
+
+    if (hasAudioInput && typeof AudioEncoder !== 'undefined' && typeof AudioData !== 'undefined') {
+      const srCandidates =
+        opts.format === 'webm'
+          ? [48000]
+          : Array.from(new Set([chosenAudioSr, 44100, audioSr]));
+      const brCandidates = [chosenAudioBitrate, 192_000, 128_000];
+      audioOuter: for (const sr of srCandidates) {
+        for (const abr of brCandidates) {
+          try {
+            const aSupport = await AudioEncoder.isConfigSupported({
+              codec: audioCodec,
+              sampleRate: sr,
+              numberOfChannels: 1,
+              bitrate: abr,
+            });
+            if (aSupport.supported) {
+              useAudio = true;
+              chosenAudioSr = sr;
+              chosenAudioBitrate = abr;
+              break audioOuter;
             }
+          } catch {
+            // Continue probing audio configs
           }
         }
+      }
+    }
 
-        const isVp9 = chosenCodec.startsWith('vp09') || chosenCodec.startsWith('vp9');
-        const mp4Target = opts.format === 'mp4' ? new Mp4ArrayBufferTarget() : null;
-        const webmTarget = opts.format === 'webm' ? new WebmArrayBufferTarget() : null;
+    const isVp9 = chosenCodec.startsWith('vp09') || chosenCodec.startsWith('vp9');
+    const mp4Target = opts.format === 'mp4' ? new Mp4ArrayBufferTarget() : null;
+    const webmTarget = opts.format === 'webm' ? new WebmArrayBufferTarget() : null;
 
-        const muxer =
-          opts.format === 'mp4'
-            ? new Mp4Muxer({
-                target: mp4Target!,
-                video: { codec: 'avc', width: evenW, height: evenH },
-                audio: useAudio ? { codec: 'aac', sampleRate: chosenAudioSr, numberOfChannels: 1 } : undefined,
-                fastStart: 'in-memory',
-              })
-            : new WebmMuxer({
-                target: webmTarget!,
-                video: { codec: isVp9 ? 'V_VP9' : 'V_VP8', width: evenW, height: evenH, frameRate: fps },
-                audio: useAudio ? { codec: 'A_OPUS', sampleRate: chosenAudioSr, numberOfChannels: 1 } : undefined,
-              });
+    const muxer =
+      opts.format === 'mp4'
+        ? new Mp4Muxer({
+            target: mp4Target!,
+            video: { codec: 'avc', width: evenW, height: evenH },
+            audio: useAudio
+              ? { codec: 'aac', sampleRate: chosenAudioSr, numberOfChannels: 1 }
+              : undefined,
+            fastStart: 'in-memory',
+          })
+        : new WebmMuxer({
+            target: webmTarget!,
+            video: { codec: isVp9 ? 'V_VP9' : 'V_VP8', width: evenW, height: evenH, frameRate: fps },
+            audio: useAudio
+              ? { codec: 'A_OPUS', sampleRate: chosenAudioSr, numberOfChannels: 1 }
+              : undefined,
+          });
 
-        let videoEncoderError: unknown = null;
-        let audioEncoderError: unknown = null;
+    let videoEncoderError: unknown = null;
+    let audioEncoderError: unknown = null;
+    let videoEncoder: VideoEncoder | null = null;
+    let audioEncoder: AudioEncoder | null = null;
 
-        const videoEncoder = new VideoEncoder({
+    const videoQueueLimit = evenW * evenH >= 2560 * 1440 ? 1 : 2;
+    const videoMaxPct = useAudio ? 85 : 98;
+
+    try {
+      // Pre-render frame 0 BEFORE configuring VideoEncoder so shader compilation,
+      // texture upload, or first-frame GPU warmup cannot leave the codec idle.
+      throwIfAborted();
+      const firstFrameSource = renderFrameSource(0);
+      throwIfAborted();
+
+      videoEncoder = new VideoEncoder({
+        output: (chunk, meta) => {
+          if (opts.format === 'mp4') {
+            (muxer as Mp4Muxer<Mp4ArrayBufferTarget>).addVideoChunk(chunk, meta);
+          } else {
+            (muxer as WebmMuxer<WebmArrayBufferTarget>).addVideoChunk(chunk, meta);
+          }
+        },
+        error: (e) => {
+          videoEncoderError = e;
+          if (!preferSoftware && isCodecReclaimedError(e)) {
+            console.warn('VideoEncoder reclaimed; retrying with software encoding:', e);
+          } else {
+            console.error('VideoEncoder error:', e);
+          }
+        },
+      });
+
+      videoEncoder.configure(chosenConfig);
+
+      // Encode video frames offline at exact timestamps (zero-copy when canvas matches even dims)
+      let lastYieldMs = performance.now();
+      for (let f = 0; f < totalFrames; f++) {
+        throwIfAborted();
+        if (f > 0) {
+          await waitForEncoderQueue(videoEncoder, videoQueueLimit, () => videoEncoderError);
+        } else if (videoEncoderError) {
+          throw videoEncoderError;
+        }
+        const frameSource = f === 0 ? firstFrameSource : renderFrameSource(f / fps);
+        if (videoEncoderError) throw videoEncoderError;
+        const frame = new VideoFrame(frameSource, {
+          timestamp: Math.round((f * 1_000_000) / fps),
+          duration: Math.round(1_000_000 / fps),
+        });
+        videoEncoder.encode(frame, { keyFrame: f % fps === 0 });
+        frame.close();
+
+        const nowMs = performance.now();
+        const shouldYield = nowMs - lastYieldMs >= 20 || f === totalFrames - 1;
+        if (shouldYield) {
+          opts.onProgress?.(Math.round(((f + 1) / totalFrames) * videoMaxPct));
+          await yieldMacrotask();
+          lastYieldMs = performance.now();
+        }
+      }
+      throwIfAborted();
+      await videoEncoder.flush();
+      if (videoEncoderError) throw videoEncoderError;
+      videoEncoder.close();
+      videoEncoder = null;
+
+      // Create & configure AudioEncoder ONLY after video finishes so it never sits
+      // idle across the entire video render loop (which can trigger reclamation).
+      if (useAudio && opts.audioBuffer) {
+        throwIfAborted();
+        const pcm = resampleLinear(opts.audioBuffer, audioSr, chosenAudioSr);
+        audioEncoder = new AudioEncoder({
           output: (chunk, meta) => {
             if (opts.format === 'mp4') {
-              (muxer as Mp4Muxer<Mp4ArrayBufferTarget>).addVideoChunk(chunk, meta);
+              (muxer as Mp4Muxer<Mp4ArrayBufferTarget>).addAudioChunk(chunk, meta);
             } else {
-              (muxer as WebmMuxer<WebmArrayBufferTarget>).addVideoChunk(chunk, meta);
+              (muxer as WebmMuxer<WebmArrayBufferTarget>).addAudioChunk(chunk, meta);
             }
           },
           error: (e) => {
-            videoEncoderError = e;
-            console.error('VideoEncoder error:', e);
+            audioEncoderError = e;
+            if (!preferSoftware && isCodecReclaimedError(e)) {
+              console.warn('AudioEncoder reclaimed; retrying with software encoding:', e);
+            } else {
+              console.error('AudioEncoder error:', e);
+            }
           },
         });
+        audioEncoder.configure({
+          codec: audioCodec,
+          sampleRate: chosenAudioSr,
+          numberOfChannels: 1,
+          bitrate: chosenAudioBitrate,
+        });
 
-        videoEncoder.configure(chosenConfig);
-
-        let audioEncoder: AudioEncoder | null = null;
-        if (useAudio && opts.audioBuffer) {
-          audioEncoder = new AudioEncoder({
-            output: (chunk, meta) => {
-              if (opts.format === 'mp4') {
-                (muxer as Mp4Muxer<Mp4ArrayBufferTarget>).addAudioChunk(chunk, meta);
-              } else {
-                (muxer as WebmMuxer<WebmArrayBufferTarget>).addAudioChunk(chunk, meta);
-              }
-            },
-            error: (e) => {
-              audioEncoderError = e;
-              console.error('AudioEncoder error:', e);
-            },
-          });
-          audioEncoder.configure({
-            codec: audioCodec,
-            sampleRate: chosenAudioSr,
-            numberOfChannels: 1,
-            bitrate: chosenAudioBitrate,
-          });
-        }
-
-        const videoQueueLimit = evenW * evenH >= 2560 * 1440 ? 1 : 2;
-        const waitForEncoderQueue = async (
-          encoder: { readonly encodeQueueSize: number; readonly state: string; addEventListener: (type: 'dequeue', listener: () => void, options?: AddEventListenerOptions) => void },
-          limit: number,
-          getErr: () => unknown
-        ) => {
-          while (encoder.encodeQueueSize > limit) {
-            throwIfAborted();
-            const err = getErr();
-            if (err) throw err;
-            if (encoder.state !== 'configured') {
-              throw new Error('Media encoder stopped unexpectedly.');
-            }
-            await new Promise<void>((resolve) => {
-              const ac = new AbortController();
-              let settled = false;
-              const done = () => {
-                if (!settled) {
-                  settled = true;
-                  ac.abort();
-                  resolve();
-                }
-              };
-              const timer = setTimeout(done, 16);
-              encoder.addEventListener(
-                'dequeue',
-                () => {
-                  clearTimeout(timer);
-                  done();
-                },
-                { once: true, signal: ac.signal }
-              );
-              opts.signal?.addEventListener(
-                'abort',
-                () => {
-                  clearTimeout(timer);
-                  done();
-                },
-                { once: true, signal: ac.signal }
-              );
-            });
-          }
-          const err = getErr();
-          if (err) throw err;
-          if (encoder.state !== 'configured') {
-            throw new Error('Media encoder stopped unexpectedly.');
-          }
-        };
-
-        try {
-          // Encode video frames offline at exact timestamps (zero-copy when canvas matches even dims)
-          const videoMaxPct = useAudio ? 85 : 98;
-          let lastYieldMs = performance.now();
-          for (let f = 0; f < totalFrames; f++) {
-            throwIfAborted();
-            await waitForEncoderQueue(videoEncoder, videoQueueLimit, () => videoEncoderError);
-            const frameStartMs = performance.now();
-            const t = f / fps;
-            const srcCanvas = opts.renderFrameAt(t);
-            if (!srcCanvas) {
-              throw new Error('Frame renderer returned no canvas.');
-            }
-            let frameSource: HTMLCanvasElement = srcCanvas;
-            if (srcCanvas.width !== evenW || srcCanvas.height !== evenH) {
-              const st = ensureStage();
-              st.ctx.fillStyle = '#090d14';
-              st.ctx.fillRect(0, 0, evenW, evenH);
-              st.ctx.drawImage(srcCanvas, 0, 0, evenW, evenH);
-              frameSource = st.canvas;
-            }
-            const frame = new VideoFrame(frameSource, {
-              timestamp: Math.round((f * 1_000_000) / fps),
-              duration: Math.round(1_000_000 / fps),
-            });
-            videoEncoder.encode(frame, { keyFrame: f % fps === 0 });
-            frame.close();
-
-            const nowMs = performance.now();
-            const frameDurMs = nowMs - frameStartMs;
-            const shouldYield = frameDurMs >= 8 || nowMs - lastYieldMs >= 12 || f === totalFrames - 1;
-            if (shouldYield) {
-              opts.onProgress?.(Math.round(((f + 1) / totalFrames) * videoMaxPct));
-              await yieldToUi();
-              lastYieldMs = performance.now();
-            }
-          }
+        const chunkLen = 1024;
+        const totalSamples = pcm.length;
+        let lastAudioYieldMs = performance.now();
+        let chunkCount = 0;
+        for (let i = 0; i < totalSamples; i += chunkLen) {
           throwIfAborted();
-          await videoEncoder.flush();
-          if (videoEncoderError) throw videoEncoderError;
-          videoEncoder.close();
-
-          if (audioEncoder && opts.audioBuffer) {
-            throwIfAborted();
-            const pcm = resampleLinear(opts.audioBuffer, audioSr, chosenAudioSr);
-            const chunkLen = 1024;
-            const totalSamples = pcm.length;
-            let lastAudioYieldMs = performance.now();
-            let chunkCount = 0;
-            for (let i = 0; i < totalSamples; i += chunkLen) {
-              throwIfAborted();
-              await waitForEncoderQueue(audioEncoder, 16, () => audioEncoderError);
-              const slice = pcm.slice(i, Math.min(totalSamples, i + chunkLen));
-              const data = new AudioData({
-                format: 'f32',
-                sampleRate: chosenAudioSr,
-                numberOfFrames: slice.length,
-                numberOfChannels: 1,
-                timestamp: Math.round((i / chosenAudioSr) * 1_000_000),
-                data: slice,
-              });
-              audioEncoder.encode(data);
-              data.close();
-              chunkCount++;
-              const nowMs = performance.now();
-              if (chunkCount % 32 === 0 || nowMs - lastAudioYieldMs >= 12) {
-                const frac = Math.min(1, (i + chunkLen) / Math.max(1, totalSamples));
-                opts.onProgress?.(Math.round(85 + frac * 12));
-                await yieldToUi();
-                lastAudioYieldMs = performance.now();
-              }
-            }
-            throwIfAborted();
-            await audioEncoder.flush();
-            if (audioEncoderError) throw audioEncoderError;
-            audioEncoder.close();
-            opts.onProgress?.(98);
+          await waitForEncoderQueue(audioEncoder, 16, () => audioEncoderError);
+          const slice = pcm.slice(i, Math.min(totalSamples, i + chunkLen));
+          const data = new AudioData({
+            format: 'f32',
+            sampleRate: chosenAudioSr,
+            numberOfFrames: slice.length,
+            numberOfChannels: 1,
+            timestamp: Math.round((i / chosenAudioSr) * 1_000_000),
+            data: slice,
+          });
+          audioEncoder.encode(data);
+          data.close();
+          chunkCount++;
+          const nowMs = performance.now();
+          if (chunkCount % 32 === 0 || nowMs - lastAudioYieldMs >= 20) {
+            const frac = Math.min(1, (i + chunkLen) / Math.max(1, totalSamples));
+            opts.onProgress?.(Math.round(85 + frac * 12));
+            await yieldMacrotask();
+            lastAudioYieldMs = performance.now();
           }
-
-          muxer.finalize();
-          opts.onProgress?.(100);
-
-          const buf = opts.format === 'mp4' ? mp4Target!.buffer : webmTarget!.buffer;
-          const mime = opts.format === 'mp4' ? 'video/mp4' : 'video/webm';
-          return {
-            blob: new Blob([buf], { type: mime }),
-            ext: opts.format,
-            mime,
-          };
-        } catch (innerErr) {
-          try { if (videoEncoder.state !== 'closed') videoEncoder.close(); } catch { /* ignore */ }
-          try { if (audioEncoder && audioEncoder.state !== 'closed') audioEncoder.close(); } catch { /* ignore */ }
-          throw innerErr;
         }
+        throwIfAborted();
+        await audioEncoder.flush();
+        if (audioEncoderError) throw audioEncoderError;
+        audioEncoder.close();
+        audioEncoder = null;
+        opts.onProgress?.(98);
       }
-    } catch (err) {
+
+      muxer.finalize();
+      opts.onProgress?.(100);
+
+      const buf = opts.format === 'mp4' ? mp4Target!.buffer : webmTarget!.buffer;
+      if (!buf || buf.byteLength < 512) {
+        throw new Error(
+          `Video export produced an empty or incomplete ${opts.format.toUpperCase()} file (${buf?.byteLength ?? 0} bytes).`
+        );
+      }
+      const mime = opts.format === 'mp4' ? 'video/mp4' : 'video/webm';
+      return {
+        blob: new Blob([buf], { type: mime }),
+        ext: opts.format,
+        mime,
+      };
+    } catch (innerErr) {
+      try {
+        if (videoEncoder && videoEncoder.state !== 'closed') videoEncoder.close();
+      } catch {
+        /* ignore */
+      }
+      try {
+        if (audioEncoder && audioEncoder.state !== 'closed') audioEncoder.close();
+      } catch {
+        /* ignore */
+      }
       if (opts.signal?.aborted) {
         throw new DOMException('Export cancelled.', 'AbortError');
       }
-      // Fall through to MediaRecorder fallback on encoder/codec errors
+      const primaryErr = videoEncoderError ?? audioEncoderError ?? innerErr;
+      if (!preferSoftware && isCodecReclaimedError(primaryErr)) {
+        opts.onProgress?.(0);
+        return await encodeWithMode(true);
+      }
+      if (videoEncoderError) {
+        throw new Error(
+          `Video encoding failed: ${String((videoEncoderError as Error)?.message ?? videoEncoderError)}`
+        );
+      }
+      if (audioEncoderError) {
+        throw new Error(
+          `Audio encoding failed: ${String((audioEncoderError as Error)?.message ?? audioEncoderError)}`
+        );
+      }
+      if (innerErr instanceof Error) throw innerErr;
+      throw new Error(`Video encoding failed: ${String(innerErr)}`);
     }
-  }
-
-  throwIfAborted();
-
-  // Fallback: real-time MediaRecorder capture (with explicit high bitrate!)
-  if (typeof MediaRecorder === 'undefined') {
-    throw new Error('Video encoding is not supported in this runtime.');
-  }
-
-  const st = ensureStage();
-  const preferredMimes =
-    opts.format === 'mp4'
-      ? ['video/mp4;codecs=avc1.640033', 'video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm']
-      : ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
-  const pickedMime =
-    preferredMimes.find((m) => MediaRecorder.isTypeSupported(m)) ?? 'video/webm';
-  const actualExt = pickedMime.includes('mp4') ? 'mp4' : 'webm';
-
-  const stream = st.canvas.captureStream(fps);
-  let recorder: MediaRecorder;
-  try {
-    recorder = new MediaRecorder(stream, {
-      mimeType: pickedMime,
-      videoBitsPerSecond: Math.min(targetBitrate, 100_000_000),
-      audioBitsPerSecond: quality === 'master' ? 256_000 : 192_000,
-    });
-  } catch {
-    recorder = new MediaRecorder(stream, { mimeType: pickedMime });
-  }
-  const chunks: Blob[] = [];
-  recorder.ondataavailable = (e) => {
-    if (e.data.size > 0) chunks.push(e.data);
   };
 
-  const done = new Promise<ExportResult>((resolve, reject) => {
-    recorder.onstop = () => {
-      if (opts.signal?.aborted) {
-        reject(new DOMException('Export cancelled.', 'AbortError'));
-        return;
-      }
-      opts.onProgress?.(100);
-      resolve({
-        blob: new Blob(chunks, { type: pickedMime }),
-        ext: actualExt,
-        mime: pickedMime,
-      });
-    };
-  });
-
-  recorder.start();
-  const startMs = performance.now();
-  await new Promise<void>((resolve) => {
-    const step = () => {
-      if (opts.signal?.aborted) {
-        resolve();
-        return;
-      }
-      const elapsed = (performance.now() - startMs) / 1000;
-      const clamped = Math.min(duration, elapsed);
-      const src = opts.renderFrameAt(clamped);
-      if (src) {
-        st.ctx.fillStyle = '#090d14';
-        st.ctx.fillRect(0, 0, evenW, evenH);
-        st.ctx.drawImage(src, 0, 0, evenW, evenH);
-      }
-      opts.onProgress?.(Math.min(99, Math.round((clamped / duration) * 100)));
-      if (elapsed >= duration) {
-        resolve();
-        return;
-      }
-      requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
-  });
-
-  if (recorder.state !== 'inactive') recorder.stop();
-  return done;
+  return await encodeWithMode(false);
 }
 
 export function encodeGlslFile(glslSource: string): ExportResult {
@@ -1074,9 +1103,9 @@ export async function exportAnimatedGif(opts: GifExportOptions): Promise<ExportR
     const img = ctx.getImageData(0, 0, targetW, targetH);
     frames.push({ rgba: new Uint8ClampedArray(img.data), delayCs });
     const nowMs = performance.now();
-    if (nowMs - frameStartMs >= 8 || nowMs - lastYieldMs >= 12 || i === totalFrames - 1) {
+    if (nowMs - lastYieldMs >= 20 || i === totalFrames - 1) {
       opts.onProgress?.(Math.round(((i + 1) / totalFrames) * 65));
-      await yieldToUi();
+      await yieldMacrotask();
       lastYieldMs = performance.now();
     }
   }
@@ -1085,7 +1114,7 @@ export async function exportAnimatedGif(opts: GifExportOptions): Promise<ExportR
     throw new DOMException('Export cancelled.', 'AbortError');
   }
   opts.onProgress?.(75);
-  await yieldToUi();
+  await yieldMacrotask();
   const bytes = encodeAnimatedGifBytes({
     width: targetW,
     height: targetH,
@@ -1141,9 +1170,9 @@ export async function exportSpriteSheet(opts: SpriteSheetExportOptions): Promise
       ctx.drawImage(src, col * cellW, row * cellH, cellW, cellH);
     }
     const nowMs = performance.now();
-    if (nowMs - frameStartMs >= 8 || nowMs - lastYieldMs >= 12 || i === count - 1) {
+    if (nowMs - lastYieldMs >= 20 || i === count - 1) {
       opts.onProgress?.(Math.round(((i + 1) / count) * 90));
-      await yieldToUi();
+      await yieldMacrotask();
       lastYieldMs = performance.now();
     }
   }

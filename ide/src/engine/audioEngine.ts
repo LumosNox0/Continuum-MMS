@@ -10,7 +10,7 @@ export class ContinuumAudioEngine {
   private onEndCallback: (() => void) | null = null;
 
   private ensureContext(): AudioContext {
-    if (!this.ctx) {
+    if (!this.ctx || this.ctx.state === 'closed') {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.ctx = new AudioCtx();
     }
@@ -30,18 +30,27 @@ export class ContinuumAudioEngine {
     rate = 1
   ) {
     this.stop();
+    if (!samples || samples.length === 0) return;
     const ctx = this.ensureContext();
-    const audioBuffer = ctx.createBuffer(1, samples.length, sampleRate);
+    let bufSr = Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : ctx.sampleRate;
+    let audioBuffer: AudioBuffer;
+    try {
+      audioBuffer = ctx.createBuffer(1, samples.length, bufSr);
+    } catch {
+      bufSr = ctx.sampleRate;
+      audioBuffer = ctx.createBuffer(1, samples.length, bufSr);
+    }
     audioBuffer.copyToChannel(samples as Float32Array<ArrayBuffer>, 0);
 
     const safeRate = Math.max(0.25, Math.min(4, Number.isFinite(rate) ? rate : 1));
+    const safeVol = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 0.6;
     const src = ctx.createBufferSource();
     src.buffer = audioBuffer;
     src.loop = loop;
     src.playbackRate.value = safeRate;
 
     const gain = ctx.createGain();
-    gain.gain.value = Math.max(0, Math.min(1, volume));
+    gain.gain.value = safeVol;
 
     src.connect(gain);
     gain.connect(ctx.destination);
@@ -55,7 +64,7 @@ export class ContinuumAudioEngine {
       }
     };
 
-    const dur = samples.length / sampleRate;
+    const dur = samples.length / bufSr;
     const safeOffset =
       dur > 0 && Number.isFinite(offsetSeconds)
         ? ((offsetSeconds % dur) + dur) % dur

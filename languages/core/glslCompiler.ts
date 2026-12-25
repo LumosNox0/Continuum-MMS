@@ -1044,6 +1044,9 @@ export function compileFbmslToGlsl(
       }
 
       case 'call': {
+        if (expr.name === 'formant_bank' || expr.name === 'band_noise' || expr.name === 'fof') {
+          return '0.0';
+        }
         const userFn = fnMap.get(expr.name);
         if (userFn) {
           const nextBindings = new Map(bindings);
@@ -1294,7 +1297,156 @@ export function compileFbmslToGlsl(
     }
   };
 
+  const GLSL_AUDIO_ONLY_BUILTINS = new Set(['formant_bank', 'band_noise', 'fof']);
+  const COLOR_OUT_NAMES = new Set(['rgb', 'rgba', 'gray', 'hsv', 'hsl', 'yuv', 'cmyk', 'hex', 'palette', 'gradient']);
+  const isColorOutputExpr = (e: FbmslExpr): boolean =>
+    e.type === 'call' && COLOR_OUT_NAMES.has(e.name);
+
+  const collectExprReads = (
+    expr: FbmslExpr | undefined,
+    out: Set<string>,
+    shadowed: Set<string>,
+    visitedFns: Set<string>
+  ): void => {
+    if (!expr) return;
+    switch (expr.type) {
+      case 'number':
+      case 'string':
+        return;
+      case 'ident':
+        if (!shadowed.has(expr.name)) out.add(expr.name);
+        return;
+      case 'unary':
+        collectExprReads(expr.operand, out, shadowed, visitedFns);
+        return;
+      case 'binary':
+        collectExprReads(expr.left, out, shadowed, visitedFns);
+        collectExprReads(expr.right, out, shadowed, visitedFns);
+        return;
+      case 'ternary':
+        collectExprReads(expr.condition, out, shadowed, visitedFns);
+        collectExprReads(expr.consequent, out, shadowed, visitedFns);
+        collectExprReads(expr.alternate, out, shadowed, visitedFns);
+        return;
+      case 'array':
+        for (const el of expr.elements) collectExprReads(el, out, shadowed, visitedFns);
+        return;
+      case 'index':
+        collectExprReads(expr.target, out, shadowed, visitedFns);
+        collectExprReads(expr.index, out, shadowed, visitedFns);
+        return;
+      case 'member':
+        collectExprReads(expr.object, out, shadowed, visitedFns);
+        return;
+      case 'compose': {
+        const inner = new Set(shadowed);
+        for (const p of expr.params) inner.add(p);
+        for (const st of expr.steps) collectExprReads(st.expr, out, inner, visitedFns);
+        return;
+      }
+      case 'call': {
+        if (GLSL_AUDIO_ONLY_BUILTINS.has(expr.name)) return;
+        for (const a of expr.args) collectExprReads(a, out, shadowed, visitedFns);
+        const ufn = fnMap.get(expr.name);
+        if (ufn && !visitedFns.has(ufn.name)) {
+          visitedFns.add(ufn.name);
+          const fnShadow = new Set(shadowed);
+          for (const p of ufn.params) fnShadow.add(p);
+          collectExprReads(ufn.body, out, fnShadow, visitedFns);
+        }
+        return;
+      }
+    }
+  };
+
+  const hasNonJumpEffect = (list: typeof passOps): boolean =>
+    list.some((op) => op.kind !== 'break' && op.kind !== 'continue');
+
+  const pruneDeadOps = (
+    list: typeof passOps,
+    liveOut: Set<string>,
+    inLoop: boolean
+  ): { ops: typeof passOps; liveIn: Set<string> } => {
+    const live = new Set(liveOut);
+    const keptRev: typeof passOps = [];
+
+    for (let i = list.length - 1; i >= 0; i--) {
+      const op = list[i];
+      if (op.kind === 'kernel') continue;
+      if (op.kind === 'break' || op.kind === 'continue') {
+        if (inLoop) keptRev.push(op);
+        continue;
+      }
+      if (op.kind === 'output') {
+        if (isColorOutputExpr(op.expr)) {
+          collectExprReads(op.expr, live, new Set(), new Set());
+          keptRev.push(op);
+        }
+        continue;
+      }
+      if (op.kind === 'if' && op.branches && op.branches.length > 0) {
+        const branchResults = op.branches.map((br) => pruneDeadOps(br.body, live, inLoop));
+        const elseRes = op.elseBody && op.elseBody.length > 0 ? pruneDeadOps(op.elseBody, live, inLoop) : null;
+        const anyKept =
+          branchResults.some((r) => r.ops.length > 0) ||
+          Boolean(elseRes && elseRes.ops.length > 0);
+        if (!anyKept) continue;
+
+        const nextLive = new Set(live);
+        for (let b = 0; b < op.branches.length; b++) {
+          for (const name of branchResults[b].liveIn) nextLive.add(name);
+          collectExprReads(op.branches[b].condition, nextLive, new Set(), new Set());
+        }
+        if (elseRes) {
+          for (const name of elseRes.liveIn) nextLive.add(name);
+        }
+        live.clear();
+        for (const name of nextLive) live.add(name);
+
+        keptRev.push({
+          ...op,
+          branches: op.branches.map((br, b) => ({ ...br, body: branchResults[b].ops })),
+          elseBody: elseRes ? elseRes.ops : undefined,
+        });
+        continue;
+      }
+      if (op.kind === 'for' && op.loop) {
+        const loopBody = op.body ?? [];
+        const loopLive = new Set(live);
+        let prunedBody: typeof passOps = [];
+        for (let iter = 0; iter < 8; iter++) {
+          const prevSize = loopLive.size;
+          const res = pruneDeadOps(loopBody, loopLive, true);
+          prunedBody = res.ops;
+          for (const name of res.liveIn) loopLive.add(name);
+          if (loopLive.size === prevSize && iter > 0) break;
+        }
+        if (!hasNonJumpEffect(prunedBody)) continue;
+
+        collectExprReads(op.loop.start, loopLive, new Set(), new Set());
+        collectExprReads(op.loop.end, loopLive, new Set(), new Set());
+        if (op.loop.step) collectExprReads(op.loop.step, loopLive, new Set(), new Set());
+        loopLive.delete(op.loop.varName);
+        for (const name of loopLive) live.add(name);
+
+        keptRev.push({ ...op, body: prunedBody });
+        continue;
+      }
+
+      // Variable / channel / mask assignment
+      if (live.has(op.target)) {
+        live.delete(op.target);
+        collectExprReads(op.expr, live, new Set(), new Set());
+        keptRev.push(op);
+      }
+    }
+
+    keptRev.reverse();
+    return { ops: keptRev, liveIn: live };
+  };
+
   // Initialize channels
+  const channelNames = new Set(program.init.channels.map((ch) => ch.variableName));
   for (const ch of program.init.channels) {
     const id = safeIdent(ch.variableName);
     const initVal = ch.canonicalName === 'A' ? '1.0' : '0.0';
@@ -1302,15 +1454,26 @@ export function compileFbmslToGlsl(
     declaredLocals.add(ch.variableName);
   }
 
-  // Init user definitions
-  for (const v of program.init.variables) {
+  const rawOps = [...passOps].sort((a, b) => a.orderIndex - b.orderIndex);
+  const prunedPass = pruneDeadOps(rawOps, channelNames, false);
+  const ops = prunedPass.ops;
+
+  // Prune dead init variables using live-in set from process ops + channels
+  const initLive = new Set(prunedPass.liveIn);
+  for (const ch of channelNames) initLive.add(ch);
+  const keptInitVarsRev: typeof program.init.variables = [];
+  for (let i = program.init.variables.length - 1; i >= 0; i--) {
+    const v = program.init.variables[i];
+    if (initLive.has(v.name)) {
+      initLive.delete(v.name);
+      collectExprReads(v.expr, initLive, new Set(), new Set());
+      keptInitVarsRev.push(v);
+    }
+  }
+  keptInitVarsRev.reverse();
+  for (const v of keptInitVarsRev) {
     emitBinding(v.name, v.expr, declaredLocals, '  ');
   }
-
-  const ops = [...passOps].sort((a, b) => a.orderIndex - b.orderIndex);
-  const COLOR_OUT_NAMES = new Set(['rgb', 'rgba', 'gray', 'hsv', 'hsl', 'yuv', 'cmyk', 'hex', 'palette', 'gradient']);
-  const isColorOutputExpr = (e: FbmslExpr): boolean =>
-    e.type === 'call' && COLOR_OUT_NAMES.has(e.name);
 
   const hasAnyColorOutput = (list: typeof ops): boolean => {
     for (const op of list) {

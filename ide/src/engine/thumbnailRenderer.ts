@@ -155,11 +155,20 @@ function drawCurveThumbnail(
     ctx.strokeStyle = accentCol;
     ctx.lineWidth = 1.75;
     ctx.beginPath();
+    let started = false;
     for (let i = 0; i < points.length / 2; i++) {
       const px = cx + points[i * 2] * scale;
       const py = cy - points[i * 2 + 1] * scale;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
+      if (!Number.isFinite(px) || !Number.isFinite(py)) {
+        started = false;
+        continue;
+      }
+      if (!started) {
+        ctx.moveTo(px, py);
+        started = true;
+      } else {
+        ctx.lineTo(px, py);
+      }
     }
     ctx.stroke();
   }
@@ -201,7 +210,8 @@ function drawAudioThumbnail(
     const s1 = Math.min(samples.length, Math.floor((x + 1) * step) + 1);
     let max = 0;
     for (let i = s0; i < s1; i++) {
-      if (samples[i] > max) max = samples[i];
+      const s = samples[i];
+      if (Number.isFinite(s) && s > max) max = s;
     }
     const y = midY - Math.min(1, max) * amp;
     if (x === 0) ctx.moveTo(x, y);
@@ -212,7 +222,8 @@ function drawAudioThumbnail(
     const s1 = Math.min(samples.length, Math.floor((x + 1) * step) + 1);
     let min = 0;
     for (let i = s0; i < s1; i++) {
-      if (samples[i] < min) min = samples[i];
+      const s = samples[i];
+      if (Number.isFinite(s) && s < min) min = s;
     }
     ctx.lineTo(x, midY - Math.max(-1, min) * amp);
   }
@@ -226,7 +237,9 @@ function drawAudioThumbnail(
   ctx.beginPath();
   for (let x = 0; x < THUMB_W; x++) {
     const idx = Math.min(samples.length - 1, Math.floor(x * step));
-    const y = midY - Math.max(-1, Math.min(1, samples[idx])) * amp;
+    const raw = samples[idx];
+    const s = Number.isFinite(raw) ? raw : 0;
+    const y = midY - Math.max(-1, Math.min(1, s)) * amp;
     if (x === 0) ctx.moveTo(x, y);
     else ctx.lineTo(x, y);
   }

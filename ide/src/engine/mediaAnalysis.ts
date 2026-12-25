@@ -173,17 +173,19 @@ export function computeAudioBands(
 ): AudioBands {
   const binCount = outBins ? outBins.length : 48;
   const bins = outBins ?? new Float32Array(binCount);
-  if (!samples || samples.length === 0 || sampleRate <= 0) {
+  if (!samples || samples.length === 0 || !Number.isFinite(sampleRate) || sampleRate <= 0) {
     bins.fill(0);
     return { rms: 0, bass: 0, mid: 0, high: 0, bins };
   }
 
-  const center = Math.floor(timeSeconds * sampleRate);
+  const safeTime = Number.isFinite(timeSeconds) ? timeSeconds : 0;
+  const center = Math.floor(safeTime * sampleRate);
   const start = center - (bandFftSize >> 1);
   let sumSq = 0;
   for (let i = 0; i < bandFftSize; i++) {
     const idx = start + i;
-    const s = idx >= 0 && idx < samples.length ? samples[idx] : 0;
+    const raw = idx >= 0 && idx < samples.length ? samples[idx] : 0;
+    const s = Number.isFinite(raw) ? raw : 0;
     sumSq += s * s;
     bandReal[i] = s * bandHann[i];
     bandImag[i] = 0;
@@ -238,7 +240,7 @@ export function computeAudioBands(
 
 export function analyzeAudioBuffer(samples: Float32Array, sampleRate: number): AudioMetrics {
   const n = samples.length;
-  if (n === 0) {
+  if (n === 0 || !Number.isFinite(sampleRate) || sampleRate <= 0) {
     return {
       peak: 0,
       rms: 0,
@@ -254,14 +256,17 @@ export function analyzeAudioBuffer(samples: Float32Array, sampleRate: number): A
   let peak = 0;
   let sumSq = 0;
   let crossings = 0;
+  let prev = Number.isFinite(samples[0]) ? samples[0] : 0;
   for (let i = 0; i < n; i++) {
-    const s = samples[i];
+    const raw = samples[i];
+    const s = Number.isFinite(raw) ? raw : 0;
     const abs = Math.abs(s);
     if (abs > peak) peak = abs;
     sumSq += s * s;
-    if (i > 0 && ((samples[i - 1] >= 0 && s < 0) || (samples[i - 1] < 0 && s >= 0))) {
+    if (i > 0 && ((prev >= 0 && s < 0) || (prev < 0 && s >= 0))) {
       crossings++;
     }
+    prev = s;
   }
 
   const rms = Math.sqrt(sumSq / n);
@@ -276,7 +281,8 @@ export function analyzeAudioBuffer(samples: Float32Array, sampleRate: number): A
   const start = Math.max(0, Math.min(n - fftSize, Math.floor(n * 0.2)));
   for (let i = 0; i < fftSize; i++) {
     const w = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (fftSize - 1)));
-    real[i] = (samples[start + i] ?? 0) * w;
+    const raw = samples[start + i] ?? 0;
+    real[i] = (Number.isFinite(raw) ? raw : 0) * w;
   }
   fftRadix2(real, imag);
 

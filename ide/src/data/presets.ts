@@ -1996,7 +1996,7 @@ process {
   }
 
   execute {
-    // ── Timeline scene cuts (piecewise(t) drives clickable scrubber ticks) ──
+    // ── Scene selector (piecewise(t) expression) ──
     let t_scene = piecewise(t) { < 2.45: 0.0, < 5.15: 1.0, < 8.05: 2.0, < 10.85: 3.0, < 13.45: 4.0, else: 5.0 };
     let scene = key_num >= 1.0 && key_num <= 6.0 ? key_num - 1.0 : t_scene;
 

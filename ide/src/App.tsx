@@ -1210,7 +1210,23 @@ export default function App() {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const rawSource = await file.text();
+    let rawSource: string;
+    try {
+      rawSource = await file.text();
+    } catch (err) {
+      setConvertNotice([
+        {
+          severity: 'error',
+          code: 'FBMSL_FILE_READ_FAILED',
+          message: err instanceof Error ? err.message : `Failed to read '${file.name}'.`,
+          line: 1,
+          column: 1,
+          variant: 'fbmsl',
+          stage: 'io',
+        },
+      ]);
+      return;
+    }
     const extVariant = detectVariantFromFilename(file.name);
     const notices: FbmslDiagnostic[] = [];
     let variant: FbmslVariant = extVariant ?? 'msls';

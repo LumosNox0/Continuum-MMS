@@ -36,7 +36,6 @@ import {
   GlslPassSpec,
   MediaDomain,
   compileFbmslToGlsl,
-  extractTimelineCuts,
   isFbmslProgramStatic,
 } from '@languages';
 import {
@@ -294,6 +293,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
     const audioWetBufferRef = useRef<Float32Array | null>(null);
     const audioDryBufferRef = useRef<Float32Array | null>(null);
     const audioKeyRef = useRef<string>('');
+    const audioExecRef = useRef<CompiledExecutor | null>(null);
     const audioScopeDataRef = useRef<Float32Array>(new Float32Array(AUDIO_SCOPE_WIDTH * 2 * 4));
     const audioScopeKeyRef = useRef<string>('');
     const audioStftDataRef = useRef<{ key: string; rgba: Uint8Array } | null>(null);
@@ -442,10 +442,6 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
     const effectiveHasVisual = hasVisual && !effectiveAudioView;
     const isStatic = useMemo(
       () => (fbmslProgram ? isFbmslProgramStatic(fbmslProgram) : false),
-      [fbmslProgram]
-    );
-    const timelineCuts = useMemo(
-      () => (fbmslProgram ? extractTimelineCuts(fbmslProgram) : []),
       [fbmslProgram]
     );
 
@@ -830,10 +826,12 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
         audioWetBufferRef.current = null;
         audioDryBufferRef.current = null;
         audioKeyRef.current = '';
+        audioExecRef.current = null;
         return;
       }
       const nextKey = `${programName}:${srcDuration}:${srcSampleRate}:${JSON.stringify(params)}`;
-      if (audioKeyRef.current !== nextKey || !audioWetBufferRef.current) {
+      if (audioExecRef.current !== executor || audioKeyRef.current !== nextKey || !audioWetBufferRef.current) {
+        audioExecRef.current = executor;
         audioKeyRef.current = nextKey;
         const count = Math.max(1, Math.floor(srcDuration * srcSampleRate));
         const wetBuf = executor.renderAudioBuffer(count, srcSampleRate, params);
@@ -1285,10 +1283,12 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                   for (let px = 0; px < w; px++) {
                     const start = Math.floor(px * samplesPerPx);
                     const end = Math.min(src.length, Math.floor((px + 1) * samplesPerPx) + 1);
-                    let max = -1;
+                    let max = -Infinity;
                     for (let i = start; i < end; i++) {
-                      if (src[i] > max) max = src[i];
+                      const s = src[i];
+                      if (Number.isFinite(s) && s > max) max = s;
                     }
+                    if (!Number.isFinite(max)) max = 0;
                     const y = h / 2 - max * (h * 0.42);
                     if (px === 0) bctx.moveTo(px, y);
                     else bctx.lineTo(px, y);
@@ -1296,10 +1296,12 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                   for (let px = w - 1; px >= 0; px--) {
                     const start = Math.floor(px * samplesPerPx);
                     const end = Math.min(src.length, Math.floor((px + 1) * samplesPerPx) + 1);
-                    let min = 1;
+                    let min = Infinity;
                     for (let i = start; i < end; i++) {
-                      if (src[i] < min) min = src[i];
+                      const s = src[i];
+                      if (Number.isFinite(s) && s < min) min = s;
                     }
+                    if (!Number.isFinite(min)) min = 0;
                     const y = h / 2 - min * (h * 0.42);
                     bctx.lineTo(px, y);
                   }
@@ -1354,7 +1356,11 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
           ctx.drawImage(audioBgCacheRef.current.canvas, 0, 0);
 
           if (buf && buf.length > 0) {
-            const prog = audioPlaying ? audioEngine.getProgress() : Math.min(1, currentTime / srcDuration);
+            const prog = audioPlaying
+              ? audioEngine.getProgress()
+              : srcDuration > 0 && Number.isFinite(currentTime)
+              ? Math.max(0, Math.min(1, currentTime / srcDuration))
+              : 0;
             const px = Math.max(0, Math.min(w, prog * w));
 
             if (specOn) {
@@ -1374,7 +1380,8 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                 ctx.beginPath();
                 for (let b = 0; b < bins; b++) {
                   const x = (b / (bins - 1)) * w;
-                  const y = h - drySpec[b] * (h * 0.42) - 8;
+                  const val = Number.isFinite(drySpec[b]) ? drySpec[b] : 0;
+                  const y = h - val * (h * 0.42) - 8;
                   if (b === 0) ctx.moveTo(x, y);
                   else ctx.lineTo(x, y);
                 }
@@ -1388,7 +1395,8 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
               ctx.beginPath();
               for (let b = 0; b < bins; b++) {
                 const x = (b / (bins - 1)) * w;
-                const y = h - wetSpec[b] * (h * 0.42) - 8;
+                const val = Number.isFinite(wetSpec[b]) ? wetSpec[b] : 0;
+                const y = h - val * (h * 0.42) - 8;
                 if (b === 0) ctx.moveTo(x, y);
                 else ctx.lineTo(x, y);
               }
@@ -1400,6 +1408,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                 0,
                 Math.min(buf.length - winLen, Math.floor(prog * (buf.length - winLen)))
               );
+              const denom = Math.max(1, winLen - 1);
               if (hasAudioPost && ppOn && dryBuf) {
                 ctx.save();
                 ctx.setLineDash([3, 3]);
@@ -1407,8 +1416,9 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                 ctx.lineWidth = 1.1;
                 ctx.beginPath();
                 for (let i = 0; i < winLen; i++) {
-                  const x = (i / (winLen - 1)) * w;
-                  const y = h / 2 - dryBuf[winOffset + i] * (h * 0.36);
+                  const x = (i / denom) * w;
+                  const raw = dryBuf[winOffset + i];
+                  const y = h / 2 - (Number.isFinite(raw) ? raw : 0) * (h * 0.36);
                   if (i === 0) ctx.moveTo(x, y);
                   else ctx.lineTo(x, y);
                 }
@@ -1419,8 +1429,9 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
               ctx.lineWidth = 1.6;
               ctx.beginPath();
               for (let i = 0; i < winLen; i++) {
-                const x = (i / (winLen - 1)) * w;
-                const y = h / 2 - buf[winOffset + i] * (h * 0.36);
+                const x = (i / denom) * w;
+                const raw = buf[winOffset + i];
+                const y = h / 2 - (Number.isFinite(raw) ? raw : 0) * (h * 0.36);
                 if (i === 0) ctx.moveTo(x, y);
                 else ctx.lineTo(x, y);
               }
@@ -1499,11 +1510,20 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             ctx.lineWidth = Math.max(1.5, Math.min(w, h) / 256);
             ctx.lineJoin = 'round';
             ctx.beginPath();
+            let started = false;
             for (let i = 0; i < count; i++) {
               const px = cx + points[i * 2] * scale;
               const py = cy - points[i * 2 + 1] * scale;
-              if (i === 0) ctx.moveTo(px, py);
-              else ctx.lineTo(px, py);
+              if (!Number.isFinite(px) || !Number.isFinite(py)) {
+                started = false;
+                continue;
+              }
+              if (!started) {
+                ctx.moveTo(px, py);
+                started = true;
+              } else {
+                ctx.lineTo(px, py);
+              }
             }
             ctx.stroke();
           }
@@ -1513,10 +1533,12 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             const markerIdx = Math.floor(((currentTime * 0.25) % 1) * (count - 1));
             const mx = cx + points[markerIdx * 2] * scale;
             const my = cy - points[markerIdx * 2 + 1] * scale;
-            ctx.fillStyle = textPrimary;
-            ctx.beginPath();
-            ctx.arc(mx, my, Math.max(3, Math.min(w, h) / 110), 0, Math.PI * 2);
-            ctx.fill();
+            if (Number.isFinite(mx) && Number.isFinite(my)) {
+              ctx.fillStyle = textPrimary;
+              ctx.beginPath();
+              ctx.arc(mx, my, Math.max(3, Math.min(w, h) / 110), 0, Math.PI * 2);
+              ctx.fill();
+            }
           }
 
           if (!isStatic) {
@@ -1660,29 +1682,34 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
     }, [inspectAnalysisActive, executor, isStatic]);
 
     const handleToggleAudio = () => {
-      if (!audioBufferRef.current) return;
       if (audioPlaying) {
         // Freeze exact synced timestamp before stopping audio so Pause holds both video & audio
-        if (loopDuration > 0) {
+        if (loopDuration > 0 && audioEngine.isPlaying()) {
           const pausedAt = audioEngine.getProgress() * loopDuration;
           timeRef.current = pausedAt;
           setTime(pausedAt);
         }
         audioEngine.stop();
         setAudioPlaying(false);
-      } else {
-        const startAt = loopDuration > 0 ? timeRef.current % loopDuration : 0;
-        audioEngine.play(
-          audioBufferRef.current,
-          srcSampleRate,
-          volume,
-          loopEnabledRef.current,
-          () => setAudioPlaying(false),
-          startAt,
-          playbackRateRef.current
-        );
-        setAudioPlaying(true);
+        return;
       }
+      if (!audioBufferRef.current) return;
+      let startAt = loopDuration > 0 ? timeRef.current % loopDuration : 0;
+      if (!loopEnabledRef.current && loopDuration > 0 && timeRef.current >= loopDuration - 0.02) {
+        startAt = 0;
+        timeRef.current = 0;
+        setTime(0);
+      }
+      audioEngine.play(
+        audioBufferRef.current,
+        srcSampleRate,
+        volume,
+        loopEnabledRef.current,
+        () => setAudioPlaying(false),
+        startAt,
+        playbackRateRef.current
+      );
+      setAudioPlaying(true);
     };
 
     const handleResetTime = () => {
@@ -1777,26 +1804,40 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       ctx?.drawImage(src, 0, 0);
     }, [compareActive]);
 
+    const keyStateRef = useRef({
+      isStatic,
+      isActivelyPlaying,
+      hasVisual,
+      handleStepFrame,
+    });
+    keyStateRef.current = {
+      isStatic,
+      isActivelyPlaying,
+      hasVisual,
+      handleStepFrame,
+    };
+
     useEffect(() => {
       const onKey = (e: KeyboardEvent) => {
         const tag = (e.target as HTMLElement)?.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.metaKey || e.ctrlKey || e.altKey) return;
-        if (e.key === 'ArrowLeft' && !isStatic) {
+        const ks = keyStateRef.current;
+        if (e.key === 'ArrowLeft' && !ks.isStatic) {
           e.preventDefault();
-          handleStepFrame(-1);
-        } else if (e.key === 'ArrowRight' && !isStatic) {
+          ks.handleStepFrame(-1);
+        } else if (e.key === 'ArrowRight' && !ks.isStatic) {
           e.preventDefault();
-          handleStepFrame(1);
+          ks.handleStepFrame(1);
         } else if (/^[0-9]$/.test(e.key)) {
           pointerRef.current.keyNum = Number(e.key);
-          if (!isActivelyPlaying && hasVisual && glslInfoRef.current?.usesPointer) {
-            renderFrameFnRef.current?.(isStatic ? 0 : timeRef.current, false);
+          if (!ks.isActivelyPlaying && ks.hasVisual && glslInfoRef.current?.usesPointer) {
+            renderFrameFnRef.current?.(ks.isStatic ? 0 : timeRef.current, false);
           }
         }
       };
       window.addEventListener('keydown', onKey);
       return () => window.removeEventListener('keydown', onKey);
-    });
+    }, []);
 
     const handleScrubStart = () => {
       if (isScrubbingRef.current) return;
@@ -1829,8 +1870,9 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       setTime(t);
       syncScrubberUi(t);
       renderFrameFnRef.current?.(t, true);
-      if (hasAudio && wasPlayingBeforeScrubRef.current && audioBufferRef.current) {
-        wasPlayingBeforeScrubRef.current = false;
+      const shouldResume = wasPlayingBeforeScrubRef.current;
+      wasPlayingBeforeScrubRef.current = false;
+      if (hasAudio && shouldResume && audioBufferRef.current) {
         audioEngine.play(audioBufferRef.current, srcSampleRate, volume, loopEnabledRef.current, () => setAudioPlaying(false), t, playbackRateRef.current);
       }
     };
@@ -1976,7 +2018,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       if (domain === 'audio') {
         return [
           { id: 'wav', label: 'WAV', group: 'Audio', note: 'Lossless 16-bit' },
-          { id: 'mp3', label: 'MP3', group: 'Audio', note: '192 kbps' },
+          { id: 'mp3', label: 'MP3', group: 'Audio', note: '320 kbps' },
           { id: 'csv', label: 'CSV', group: 'Data', note: 'PCM samples' },
         ];
       }
@@ -1992,7 +2034,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             { id: 'jpg', label: 'JPG', group: 'Image', note: 'Compressed' },
             { id: 'webp', label: 'WebP', group: 'Image', note: 'Modern raster' },
             { id: 'wav', label: 'WAV', group: 'Audio', note: 'Lossless 16-bit' },
-            { id: 'mp3', label: 'MP3', group: 'Audio', note: '192 kbps' },
+            { id: 'mp3', label: 'MP3', group: 'Audio', note: '320 kbps' },
             { id: 'csv', label: 'CSV', group: 'Data', note: 'XY points' },
           ];
         }
@@ -2020,7 +2062,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
           { id: 'svg', label: 'SVG', group: 'Image', note: 'Wrapped SVG' },
           { id: 'glsl', label: 'GLSL', group: 'Code', note: '.frag shader' },
           { id: 'wav', label: 'WAV', group: 'Audio', note: 'Lossless 16-bit' },
-          { id: 'mp3', label: 'MP3', group: 'Audio', note: '192 kbps' },
+          { id: 'mp3', label: 'MP3', group: 'Audio', note: '320 kbps' },
         ];
       }
       return [
@@ -2068,7 +2110,8 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
           targetW: number,
           targetH: number,
           renderW = targetW,
-          renderH = targetH
+          renderH = targetH,
+          requireGpu = false
         ): ((t: number) => HTMLCanvasElement | null) => {
           const glsl = glslInfoRef.current;
           const needsDownsample = renderW !== targetW || renderH !== targetH;
@@ -2088,7 +2131,12 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             glC.width = renderW;
             glC.height = renderH;
             const gpu = new WebGl2FieldRenderer(glC, true);
-            if (gpu.isAvailable()) {
+            if (!gpu.isAvailable()) {
+              gpu.dispose();
+              if (requireGpu) {
+                throw new Error('WebGL2 GPU acceleration is unavailable for video export.');
+              }
+            } else {
               const linked =
                 glsl.usesMultiPass && glsl.passes && glsl.passes.length > 0
                   ? gpu.setPasses(glsl.passes, glsl.dryPassIndex ?? -1, glsl.asciiAtlases, glsl.kernelTextures)
@@ -2118,9 +2166,18 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                   gpu.setAudioStftTexture(audioStftDataRef.current.rgba, AUDIO_STFT_COLS, AUDIO_STFT_ROWS);
                 }
                 const renderRaw = (t: number) => {
+                  if (gpu.isContextLost()) {
+                    throw new Error('WebGL2 context was lost during export.');
+                  }
                   const bands =
                     userAudioBufRef.current
-                      ? computeAudioBands(userAudioBufRef.current, userAudioSrRef.current, t)
+                      ? computeAudioBands(
+                          userAudioBufRef.current,
+                          userAudioSrRef.current,
+                          userAudioBufRef.current.length > 0
+                            ? t % (userAudioBufRef.current.length / Math.max(1, userAudioSrRef.current))
+                            : t
+                        )
                       : hasAudio && audioBufferRef.current
                       ? computeAudioBands(audioBufferRef.current, srcSampleRate, t)
                       : null;
@@ -2162,6 +2219,9 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                     skipPost: !ppEnabledRef.current,
                     params,
                   });
+                  if (gpu.isContextLost()) {
+                    throw new Error('WebGL2 context was lost during export.');
+                  }
                 };
                 return (t: number) => {
                   renderRaw(t);
@@ -2180,7 +2240,11 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                   return sourceEl;
                 };
               }
+              const linkErr = linked.error || 'Failed to compile GPU shader for export.';
               gpu.dispose();
+              if (requireGpu) {
+                throw new Error(`GPU shader failed during video export: ${linkErr}`);
+              }
             }
           }
 
@@ -2224,11 +2288,20 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                 ctx.lineWidth = Math.max(1.5, Math.min(renderW, renderH) / 256);
                 const pts = executor.renderCurvePoints(720, isStatic ? 0 : t, params);
                 ctx.beginPath();
+                let started = false;
                 for (let i = 0; i < pts.length / 2; i++) {
                   const px = cx + pts[i * 2] * sc;
                   const py = cy - pts[i * 2 + 1] * sc;
-                  if (i === 0) ctx.moveTo(px, py);
-                  else ctx.lineTo(px, py);
+                  if (!Number.isFinite(px) || !Number.isFinite(py)) {
+                    started = false;
+                    continue;
+                  }
+                  if (!started) {
+                    ctx.moveTo(px, py);
+                    started = true;
+                  } else {
+                    ctx.lineTo(px, py);
+                  }
                 }
                 ctx.stroke();
               }
@@ -2365,7 +2438,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             const dims = resolveDims(true);
             const vidDur = Math.max(0.5, isStatic ? Math.min(2.0, srcDuration) : srcDuration);
             job.update({ status: 'rendering', progress: 2 });
-            const renderAt = createDedicatedRenderer(dims.targetWidth, dims.targetHeight, dims.renderWidth, dims.renderHeight);
+            const renderAt = createDedicatedRenderer(dims.targetWidth, dims.targetHeight, dims.renderWidth, dims.renderHeight, true);
             await yieldToUi();
             const res = await exportVideo({
               format,
@@ -2989,24 +3062,6 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                       onChange={(e) => handleScrub(Number(e.target.value))}
                       className={`continuum-slider relative z-10 w-full ${domain !== 'audio' ? 'continuum-slider-cached' : ''}`}
                     />
-                    {timelineCuts.map((cut) => {
-                      const pct = loopDuration > 0 ? Math.max(0, Math.min(100, (cut / loopDuration) * 100)) : 0;
-                      if (pct <= 0.5 || pct >= 99.5) return null;
-                      return (
-                        <button
-                          key={`fs-cut-${cut}`}
-                          type="button"
-                          title={`Jump to cut at ${cut.toFixed(2)}s`}
-                          aria-label={`Jump to cut at ${cut.toFixed(2)} seconds`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleScrub(cut);
-                          }}
-                          className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 z-20 w-[3px] h-3 rounded-full cursor-pointer transition-transform hover:scale-125"
-                          style={{ left: `${pct}%`, backgroundColor: '#f59e0b' }}
-                        />
-                      );
-                    })}
                   </div>
                   <span
                     ref={fullscreenCacheReadoutRef}
@@ -3252,24 +3307,6 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                 onChange={(e) => handleScrub(Number(e.target.value))}
                 className={`continuum-slider relative z-10 w-full min-w-0 ${domain !== 'audio' ? 'continuum-slider-cached' : ''}`}
               />
-              {timelineCuts.map((cut) => {
-                const pct = loopDuration > 0 ? Math.max(0, Math.min(100, (cut / loopDuration) * 100)) : 0;
-                if (pct <= 0.5 || pct >= 99.5) return null;
-                return (
-                  <button
-                    key={`cut-${cut}`}
-                    type="button"
-                    title={`Jump to cut at ${cut.toFixed(2)}s`}
-                    aria-label={`Jump to cut at ${cut.toFixed(2)} seconds`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleScrub(cut);
-                    }}
-                    className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 z-20 w-[3px] h-3 rounded-full cursor-pointer transition-transform hover:scale-125"
-                    style={{ left: `${pct}%`, backgroundColor: '#f59e0b' }}
-                  />
-                );
-              })}
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
