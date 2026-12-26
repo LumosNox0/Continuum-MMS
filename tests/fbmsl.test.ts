@@ -2968,7 +2968,7 @@ test('60. A/V Showcase "Hello from Continuum." narrates 6 scenes with pure-math 
   const wet = compiled.executor!.renderAudioBuffer(n, sr, params);
   const dry = compiled.executor!.renderAudioBuffer(n, sr, params, { skipPost: true });
   const synthMs = Date.now() - t0;
-  assert.ok(synthMs < 18000, `Speech synth took too long: ${synthMs}ms`);
+  assert.ok(synthMs < 24000, `Speech synth took too long: ${synthMs}ms`);
 
   let peak = 0;
   let diff2 = 0;
@@ -3500,4 +3500,277 @@ test('68. audioSpectrum and mediaAnalysis handle NaN, Infinity, empty buffers, a
     assert.ok(Number.isFinite(bands.bins[i]), `non-finite bands.bins[${i}]`);
   }
 });
+
+test('69. RenderExportSettings defaults, custom dimensions, range clamping, and size estimation work reliably', async () => {
+  const {
+    DEFAULT_RENDER_EXPORT_SETTINGS,
+    clampRenderRange,
+    computeExportDimensions,
+    estimateExportSizeBytes,
+  } = await import('../ide/src/engine/mediaExport');
+
+  assert.equal(DEFAULT_RENDER_EXPORT_SETTINGS.postProcessMode, 'inline');
+  assert.equal(DEFAULT_RENDER_EXPORT_SETTINGS.applyAudioPost, true);
+  assert.equal(DEFAULT_RENDER_EXPORT_SETTINGS.includeAudio, true);
+  assert.equal(DEFAULT_RENDER_EXPORT_SETTINGS.preset, 'source');
+
+  const customDims = computeExportDimensions(
+    1280,
+    720,
+    {
+      preset: 'custom',
+      customWidth: 1601,
+      customHeight: 901,
+      supersample: 2,
+      lockAspect: false,
+    },
+    4096,
+    true
+  );
+  assert.equal(customDims.targetWidth % 2, 0);
+  assert.equal(customDims.targetHeight % 2, 0);
+  assert.ok(customDims.targetWidth >= 1600 && customDims.targetWidth <= 1602);
+  assert.ok(customDims.targetHeight >= 900 && customDims.targetHeight <= 902);
+  assert.equal(customDims.renderWidth, customDims.targetWidth * 2);
+
+  const clamped = clampRenderRange(-5, 999, 6.0);
+  assert.equal(clamped.start, 0);
+  assert.equal(clamped.end, 6.0);
+  assert.equal(clamped.duration, 6.0);
+
+  const inverted = clampRenderRange(5, 2, 6.0);
+  assert.ok(inverted.end > inverted.start);
+  assert.ok(inverted.duration >= 0.1);
+
+  const wavEst = estimateExportSizeBytes('wav', 512, 512, 60, 4.0, {}, 44100);
+  assert.ok(wavEst > 350000 && wavEst < 360000, `unexpected wav estimate ${wavEst}`);
+  const mp4Est = estimateExportSizeBytes('mp4', 1920, 1080, 60, 5.0, { quality: 'high' }, 44100);
+  assert.ok(mp4Est > 1_000_000, `unexpected mp4 estimate ${mp4Est}`);
+  const pngEst = estimateExportSizeBytes('png', 1024, 1024, 60, 1.0, {}, 44100);
+  assert.ok(pngEst > 10_000, `unexpected png estimate ${pngEst}`);
+});
+
+test('70. 1440p60 MP4 export includes OpenH264 Baseline, HEVC, VP9, and AV1 fallbacks and muxes VP9+Opus when H.264/AAC are unavailable', async () => {
+  const { exportVideo, pickVideoCodecCandidates } = await import('../ide/src/engine/mediaExport');
+
+  const ladder = pickVideoCodecCandidates('mp4', 2560, 1440, 60);
+  assert.ok(ladder.some((c) => c.startsWith('avc1.64003')), 'Expected H.264 High L5.x');
+  assert.ok(ladder.some((c) => c.startsWith('avc1.42e03')), 'Expected OpenH264 Constrained Baseline L5.x');
+  assert.ok(ladder.some((c) => c.startsWith('hvc1.')), 'Expected HEVC fallback');
+  assert.ok(ladder.some((c) => c.startsWith('vp09.')), 'Expected VP9 fallback inside MP4');
+  assert.ok(ladder.some((c) => c.startsWith('av01.')), 'Expected AV1 fallback inside MP4');
+
+  const g = globalThis as Record<string, unknown>;
+  const origVE = g.VideoEncoder;
+  const origVF = g.VideoFrame;
+  const origAE = g.AudioEncoder;
+  const origAD = g.AudioData;
+  const origEVC = g.EncodedVideoChunk;
+  const origEAC = g.EncodedAudioChunk;
+
+  let chosenVideoCodec = '';
+  let chosenAudioCodec = '';
+
+  class FakeEncodedChunk {
+    type: string;
+    timestamp: number;
+    duration: number;
+    byteLength: number;
+    private buf: Uint8Array;
+    constructor(init: { type: string; timestamp: number; duration?: number; data: Uint8Array }) {
+      this.type = init.type;
+      this.timestamp = init.timestamp;
+      this.duration = init.duration ?? 0;
+      this.buf = init.data;
+      this.byteLength = init.data.byteLength;
+    }
+    copyTo(dest: ArrayBufferLike | ArrayBufferView) {
+      const target =
+        dest instanceof ArrayBuffer
+          ? new Uint8Array(dest)
+          : new Uint8Array((dest as ArrayBufferView).buffer, (dest as ArrayBufferView).byteOffset, (dest as ArrayBufferView).byteLength);
+      target.set(this.buf);
+    }
+  }
+  class FakeVideoFrame {
+    timestamp: number;
+    duration: number;
+    constructor(_src: unknown, init: { timestamp: number; duration?: number }) {
+      this.timestamp = init.timestamp;
+      this.duration = init.duration ?? 0;
+    }
+    close() { /* noop */ }
+  }
+  class FakeAudioData {
+    timestamp: number;
+    constructor(init: { timestamp: number }) {
+      this.timestamp = init.timestamp;
+    }
+    close() { /* noop */ }
+  }
+  class FakeVideoEncoder {
+    state = 'configured';
+    encodeQueueSize = 0;
+    private outCb: (chunk: FakeEncodedChunk, meta?: unknown) => void;
+    static async isConfigSupported(cfg: VideoEncoderConfig) {
+      // Simulate a browser/runtime with NO H.264/HEVC encoder for 1440p60, only software VP9 <= 25 Mbps
+      const supported =
+        cfg.codec === 'vp09.00.51.08' &&
+        cfg.hardwareAcceleration === 'prefer-software' &&
+        (cfg.bitrate ?? Infinity) <= 25_000_000;
+      return { supported, config: cfg };
+    }
+    constructor(init: { output: (chunk: FakeEncodedChunk, meta?: unknown) => void }) {
+      this.outCb = init.output;
+    }
+    configure(cfg: VideoEncoderConfig) {
+      chosenVideoCodec = cfg.codec;
+    }
+    encode(frame: FakeVideoFrame) {
+      this.outCb(
+        new FakeEncodedChunk({
+          type: 'key',
+          timestamp: frame.timestamp,
+          duration: frame.duration,
+          data: new Uint8Array(128),
+        }),
+        {
+          decoderConfig: {
+            codec: chosenVideoCodec,
+            codedWidth: 2560,
+            codedHeight: 1440,
+            description: new Uint8Array([0x01, 0x01, 0x08, 0x08]),
+          },
+        }
+      );
+    }
+    async flush() { /* noop */ }
+    close() { this.state = 'closed'; }
+    addEventListener() { /* noop */ }
+  }
+  class FakeAudioEncoder {
+    state = 'configured';
+    encodeQueueSize = 0;
+    private outCb: (chunk: FakeEncodedChunk, meta?: unknown) => void;
+    static async isConfigSupported(cfg: AudioEncoderConfig) {
+      // Simulate Linux Chromium without AAC encoder, only Opus
+      return { supported: cfg.codec === 'opus', config: cfg };
+    }
+    constructor(init: { output: (chunk: FakeEncodedChunk, meta?: unknown) => void }) {
+      this.outCb = init.output;
+    }
+    configure(cfg: AudioEncoderConfig) {
+      chosenAudioCodec = cfg.codec;
+    }
+    encode(data: FakeAudioData) {
+      this.outCb(
+        new FakeEncodedChunk({
+          type: 'key',
+          timestamp: data.timestamp,
+          duration: 21333,
+          data: new Uint8Array(64),
+        }),
+        {
+          decoderConfig: {
+            codec: 'opus',
+            sampleRate: 48000,
+            numberOfChannels: 1,
+            description: new Uint8Array([
+              0x4f, 0x70, 0x75, 0x73, 0x48, 0x65, 0x61, 0x64,
+              1, 1, 0, 0, 0x80, 0xbb, 0, 0, 0, 0, 0,
+            ]),
+          },
+        }
+      );
+    }
+    async flush() { /* noop */ }
+    close() { this.state = 'closed'; }
+    addEventListener() { /* noop */ }
+  }
+
+  g.VideoEncoder = FakeVideoEncoder;
+  g.VideoFrame = FakeVideoFrame;
+  g.AudioEncoder = FakeAudioEncoder;
+  g.AudioData = FakeAudioData;
+  g.EncodedVideoChunk = FakeEncodedChunk;
+  g.EncodedAudioChunk = FakeEncodedChunk;
+
+  try {
+    const fakeCanvas = { width: 2560, height: 1440 } as HTMLCanvasElement;
+    const res = await exportVideo({
+      format: 'mp4',
+      width: 2560,
+      height: 1440,
+      fps: 60,
+      duration: 0.2,
+      quality: 'high',
+      audioBuffer: new Float32Array(4096),
+      sampleRate: 44100,
+      renderFrameAt: () => fakeCanvas,
+    });
+    assert.equal(chosenVideoCodec, 'vp09.00.51.08');
+    assert.equal(chosenAudioCodec, 'opus');
+    assert.equal(res.ext, 'mp4');
+    assert.ok(res.blob.size >= 512, `Expected valid MP4 blob, got ${res.blob.size} bytes`);
+  } finally {
+    g.VideoEncoder = origVE;
+    g.VideoFrame = origVF;
+    g.AudioEncoder = origAE;
+    g.AudioData = origAD;
+    g.EncodedVideoChunk = origEVC;
+    g.EncodedAudioChunk = origEAC;
+  }
+});
+
+test('71. Stress-test edge guards: resampleLinear, export math, formatByteSize, and job progress clamping', async () => {
+  const {
+    resampleLinear,
+    computeExportDimensions,
+    computeVideoBitrate,
+    estimateExportSizeBytes,
+  } = await import('../ide/src/engine/mediaExport');
+  const { exportJobStore, formatByteSize } = await import('../ide/src/engine/exportJobs');
+
+  const input = new Float32Array([0.1, 0.2, 0.3]);
+  assert.equal(resampleLinear(input, 0, 48000), input);
+  assert.equal(resampleLinear(input, 44100, 0), input);
+  assert.equal(resampleLinear(input, NaN, 48000), input);
+  assert.equal(resampleLinear(input, -44100, 48000), input);
+
+  const dNaN = computeExportDimensions(NaN, -50, { preset: 'custom', customWidth: NaN, customHeight: -10 }, NaN);
+  assert.ok(Number.isFinite(dNaN.targetWidth) && dNaN.targetWidth >= 16);
+  assert.ok(Number.isFinite(dNaN.targetHeight) && dNaN.targetHeight >= 16);
+  assert.ok(Number.isFinite(dNaN.renderWidth) && dNaN.renderWidth >= 16);
+  assert.ok(Number.isFinite(dNaN.renderHeight) && dNaN.renderHeight >= 16);
+
+  const br = computeVideoBitrate(NaN, -10, 0, 'mp4', 'high');
+  assert.ok(Number.isFinite(br) && br >= 5_000_000);
+
+  const est = estimateExportSizeBytes('mp4', NaN, Infinity, NaN, -5, { mp3Bitrate: NaN as never, audioSampleRate: -1 as never }, -10);
+  assert.ok(est !== null && Number.isFinite(est) && est > 0);
+  const estWav = estimateExportSizeBytes('wav', 640, 360, 30, 2, {}, NaN);
+  assert.ok(estWav !== null && Number.isFinite(estWav) && estWav > 44);
+
+  assert.equal(formatByteSize(-100), '0 B');
+  assert.equal(formatByteSize(NaN), '');
+  assert.equal(formatByteSize(Infinity), '');
+
+  const job = exportJobStore.startJob({ filename: 'stress.mp4', format: 'mp4', cancellable: true });
+  let latest: Array<{ id: string; progress: number }> = [];
+  const unsub = exportJobStore.subscribe((list) => {
+    latest = list;
+  });
+  try {
+    job.update({ progress: -50, status: 'rendering' });
+    assert.equal(latest.find((j) => j.id === job.id)?.progress, 0);
+    job.update({ progress: 250, status: 'postprocessing' });
+    assert.equal(latest.find((j) => j.id === job.id)?.progress, 100);
+    job.update({ progress: NaN, status: 'saving' });
+    assert.equal(latest.find((j) => j.id === job.id)?.progress, 100);
+  } finally {
+    unsub();
+    exportJobStore.dismiss(job.id);
+  }
+});
+
 

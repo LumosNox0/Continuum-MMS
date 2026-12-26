@@ -10,7 +10,10 @@ import {
   ChevronRight,
   Copy,
   Diamond,
+  FileCode2,
+  FolderOpen,
   LayoutGrid,
+  Loader2,
   RotateCcw,
   Search,
   Shuffle,
@@ -50,7 +53,13 @@ import {
 } from './workspace/tree';
 import { AudioMetrics, CurveMetrics, FieldMetrics } from './engine/mediaAnalysis';
 import { exportJobStore } from './engine/exportJobs';
-import { ExportFormatId, ExportResolutionOverride } from './engine/mediaExport';
+import {
+  DEFAULT_RENDER_EXPORT_SETTINGS,
+  ExportFormatId,
+  ExportResolutionOverride,
+  RenderExportSettings,
+  sanitizeBaseName,
+} from './engine/mediaExport';
 import {
   KeyframeStore,
   cycleKeyframeEase,
@@ -98,6 +107,10 @@ import { PresetGallery } from './components/PresetGallery';
 import { SettingsPopover } from './components/SettingsPopover';
 import { ExportOptionItem, FileExportMenu } from './components/FileExportMenu';
 import { ExportProgressTray } from './components/ExportProgressTray';
+import {
+  RenderDialogTarget,
+  RenderPropertiesDialog,
+} from './components/RenderPropertiesDialog';
 
 const FILES_STORAGE_KEY = 'continuum-fbmsl-files-v2';
 const WORKSPACE_STORAGE_KEY = 'continuum-workspace-tree-v2';
@@ -266,7 +279,7 @@ export default function App() {
   const [samplesAvailable, setSamplesAvailable] = useState<boolean>(true);
   const [packVersion, setPackVersion] = useState<number>(0);
 
-  const [activeId, setActiveId] = useState<string>(PRESET_PROGRAMS[0].id);
+  const [activeId, setActiveId] = useState<string | null>(PRESET_PROGRAMS[0].id);
   const [openTabIds, setOpenTabIds] = useState<string[]>([PRESET_PROGRAMS[0].id]);
   const [isAnimating, setIsAnimating] = useState<boolean>(true);
   const [paramsOpen, setParamsOpen] = useState<boolean>(false); // Collapsed by default
@@ -277,11 +290,43 @@ export default function App() {
   const [curveMetrics, setCurveMetrics] = useState<CurveMetrics | null>(null);
   const [renderBackend, setRenderBackend] = useState<string>('WebGL2 GPU');
   const [exportOptions, setExportOptions] = useState<ExportOptionItem[]>([]);
-  const [exportOverride, setExportOverride] = useState<ExportResolutionOverride>({
-    preset: 'source',
-    supersample: 1,
-    quality: 'high',
+  const [renderSettings, setRenderSettings] = useState<RenderExportSettings>({
+    ...DEFAULT_RENDER_EXPORT_SETTINGS,
   });
+  const [renderDialogOpen, setRenderDialogOpen] = useState<boolean>(false);
+  const [renderDialogTarget, setRenderDialogTarget] = useState<RenderDialogTarget>({
+    kind: 'media',
+    format: 'png',
+  });
+  const exportOverride: ExportResolutionOverride = useMemo(
+    () => ({
+      preset: renderSettings.preset,
+      supersample: renderSettings.supersample,
+      quality: renderSettings.quality,
+      customWidth: renderSettings.customWidth,
+      customHeight: renderSettings.customHeight,
+      lockAspect: renderSettings.lockAspect,
+    }),
+    [
+      renderSettings.preset,
+      renderSettings.supersample,
+      renderSettings.quality,
+      renderSettings.customWidth,
+      renderSettings.customHeight,
+      renderSettings.lockAspect,
+    ]
+  );
+  const handleExportOverrideChange = useCallback((next: ExportResolutionOverride) => {
+    setRenderSettings((prev) => ({
+      ...prev,
+      preset: next.preset,
+      supersample: next.supersample,
+      quality: next.quality ?? prev.quality,
+      customWidth: next.customWidth ?? prev.customWidth,
+      customHeight: next.customHeight ?? prev.customHeight,
+      lockAspect: next.lockAspect ?? prev.lockAspect,
+    }));
+  }, []);
   const [analysisActive, setAnalysisActive] = useState<boolean>(false);
   const [glslSource, setGlslSource] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
@@ -353,6 +398,7 @@ export default function App() {
 
   // Keep open file tabs synced with active document
   useEffect(() => {
+    if (!activeId) return;
     setOpenTabIds((prev) => (prev.includes(activeId) ? prev : [...prev, activeId]));
   }, [activeId]);
 
@@ -453,6 +499,7 @@ export default function App() {
       setPackVersion((v) => v + 1);
       // If active preset belongs to a missing pack, switch to first available preset
       setActiveId((curId) => {
+        if (!curId) return curId;
         const cur = PRESET_PROGRAMS.find((p) => p.id === curId);
         if (cur && boot.packStatus[cur.variant] === 'missing') {
           const fallback = PRESET_PROGRAMS.find((p) => boot.packStatus[p.variant] === 'installed');
@@ -486,25 +533,26 @@ export default function App() {
   );
 
   const activeProgram = useMemo(
-    () => allPrograms.find((p) => p.id === activeId) ?? PRESET_PROGRAMS[0],
+    () => (activeId ? allPrograms.find((p) => p.id === activeId) ?? null : null),
     [allPrograms, activeId]
   );
+  const activeVariant: FbmslVariant = activeProgram?.variant ?? 'msls';
 
-  const [code, setCode] = useState<string>(activeProgram.code);
-  const [debouncedCode, setDebouncedCode] = useState<string>(activeProgram.code);
-  const activeVariantRef = useRef<FbmslVariant>(activeProgram.variant);
+  const [code, setCode] = useState<string>(activeProgram?.code ?? '');
+  const [debouncedCode, setDebouncedCode] = useState<string>(activeProgram?.code ?? '');
+  const activeVariantRef = useRef<FbmslVariant>(activeVariant);
   const editorRef = useRef<CodeEditorHandle>(null);
 
   const dirtyFileIds = useMemo(() => {
     const dirty = new Set<string>();
     for (const f of customPrograms) {
       const snap = savedSnapshots[f.id];
-      const current = f.id === activeProgram.id ? code : f.code;
+      const current = f.id === activeProgram?.id ? code : f.code;
       if (snap !== undefined ? current !== snap : !f.diskPath) {
         dirty.add(f.id);
       }
     }
-    if (activeProgram.isPreset && code !== activeProgram.code) {
+    if (activeProgram?.isPreset && code !== activeProgram.code) {
       dirty.add(activeProgram.id);
     }
     return dirty;
@@ -522,6 +570,14 @@ export default function App() {
 
   // Switch active document immediately without debounce lag
   useEffect(() => {
+    if (!activeProgram) {
+      setCode('');
+      setDebouncedCode('');
+      setParamValues({});
+      setParamLfos({});
+      setConvertNotice([]);
+      return;
+    }
     activeVariantRef.current = activeProgram.variant;
     setCode(activeProgram.code);
     setDebouncedCode(activeProgram.code);
@@ -533,7 +589,8 @@ export default function App() {
     }
     setParamLfos({});
     setConvertNotice([]);
-  }, [activeProgram.id]); // eslint-disable-line react-hooks/exhaustive-deps
+    setRenderSettings((prev) => (prev.filenameBase ? { ...prev, filenameBase: '' } : prev));
+  }, [activeProgram?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Debounce live compilation during typing so expensive programs never stall keystrokes
   useEffect(() => {
@@ -558,7 +615,7 @@ export default function App() {
 
   // Debounced auto-save directly to disk for files linked to the opened computer folder
   useEffect(() => {
-    if (!openedFolder || !autoSaveEnabled) return;
+    if (!openedFolder || !autoSaveEnabled || !activeProgram) return;
     if (activeProgram.isPreset || !activeProgram.diskPath) return;
     const snap = savedSnapshots[activeProgram.id];
     if (snap === undefined || code === snap) return;
@@ -594,21 +651,37 @@ export default function App() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [openedFolder, autoSaveEnabled, activeProgram.id, activeProgram.isPreset, activeProgram.diskPath, code, savedSnapshots]);
+  }, [openedFolder, autoSaveEnabled, activeProgram?.id, activeProgram?.isPreset, activeProgram?.diskPath, code, savedSnapshots]);
 
-  const activePackStatus = packStatus[activeProgram.variant];
-  const activePack = packRegistry.get(activeProgram.variant);
+  const activePackStatus = packStatus[activeVariant];
+  const activePack = packRegistry.get(activeVariant);
 
   const compiled = useMemo<FbmslCompileResult>(() => {
+    if (!activeProgram) {
+      return {
+        variant: activeVariant,
+        success: false,
+        parseResult: {
+          variant: activeVariant,
+          program: null,
+          diagnostics: [],
+          rawSource: '',
+        },
+        executor: null,
+        optimization: null,
+        diagnostics: [],
+        compileMs: 0,
+      };
+    }
     if (activePack) {
       return compileWithPack(debouncedCode, activePack);
     }
     if (activePackStatus === 'loading') {
       return {
-        variant: activeProgram.variant,
+        variant: activeVariant,
         success: false,
         parseResult: {
-          variant: activeProgram.variant,
+          variant: activeVariant,
           program: null,
           diagnostics: [],
           rawSource: debouncedCode,
@@ -620,11 +693,11 @@ export default function App() {
       };
     }
     const unavailable = packRegistry.createUnavailableParseResult(
-      activeProgram.variant,
+      activeVariant,
       debouncedCode
     );
     return {
-      variant: activeProgram.variant,
+      variant: activeVariant,
       success: false,
       parseResult: unavailable,
       executor: null,
@@ -632,7 +705,7 @@ export default function App() {
       diagnostics: unavailable.diagnostics,
       compileMs: 0,
     };
-  }, [debouncedCode, activeProgram.variant, activePack, activePackStatus, packRegistry, packVersion]);
+  }, [activeProgram, debouncedCode, activeVariant, activePack, activePackStatus, packRegistry, packVersion]);
 
   const fbmslProgram = compiled.parseResult.program;
   const isStaticProgram = useMemo(
@@ -640,7 +713,7 @@ export default function App() {
     [fbmslProgram]
   );
   const effectiveMediaKind: FbmslMediaKind =
-    fbmslProgram?.render.mode ?? activeProgram.domain;
+    fbmslProgram?.render.mode ?? activeProgram?.domain ?? 'visual';
   const viewportDomain: 'field' | 'audio' | 'curve' | 'av' =
     effectiveMediaKind === 'av'
       ? 'av'
@@ -701,6 +774,7 @@ export default function App() {
   }, [hasActiveLfo, isAnimating, prefs.viewMode, fbmslProgram, paramLfos]);
 
   const handleCodeChange = (next: string) => {
+    if (!activeProgram) return;
     setCode(next);
     setConvertNotice([]);
     if (!activeProgram.isPreset) {
@@ -713,6 +787,7 @@ export default function App() {
   };
 
   const handleFormatCode = () => {
+    if (!activeProgram) return;
     const formatted = formatFbmsl(code, activeProgram.variant, prefs.editorTabSize);
     if (formatted !== code) {
       handleCodeChange(formatted);
@@ -721,19 +796,18 @@ export default function App() {
 
   const handleCloseTab = (id: string) => {
     setOpenTabIds((prev) => {
-      if (prev.length <= 1) return prev;
       const idx = prev.indexOf(id);
       if (idx === -1) return prev;
       const next = prev.filter((tid) => tid !== id);
       if (activeId === id) {
-        const fallback = next[Math.min(idx, next.length - 1)] ?? PRESET_PROGRAMS[0].id;
+        const fallback = next.length > 0 ? next[Math.min(idx, next.length - 1)] : null;
         setActiveId(fallback);
       }
       return next;
     });
   };
 
-  const activeKeyframes = keyframesByProgram[activeProgram.id] ?? {};
+  const activeKeyframes = activeProgram ? (keyframesByProgram[activeProgram.id] ?? {}) : {};
   const activeKeyframesRef = useRef(activeKeyframes);
   activeKeyframesRef.current = activeKeyframes;
   const paramsOpenRef = useRef(paramsOpen);
@@ -776,20 +850,24 @@ export default function App() {
   }, []);
 
   const handleToggleKeyframe = (paramName: string, currentVal: number) => {
+    if (!activeProgram) return;
     const normT = playheadNormRef.current;
+    const progId = activeProgram.id;
     setKeyframesByProgram((prev) => {
-      const progTracks = { ...(prev[activeProgram.id] ?? {}) };
+      const progTracks = { ...(prev[progId] ?? {}) };
       const updated = toggleKeyframeAt(progTracks[paramName], normT, currentVal);
       if (updated.length === 0) delete progTracks[paramName];
       else progTracks[paramName] = updated;
-      return { ...prev, [activeProgram.id]: progTracks };
+      return { ...prev, [progId]: progTracks };
     });
     setPlayheadNorm(normT);
   };
 
   const handleCycleKeyframeEaseAt = (paramName: string, kfT: number, remove: boolean) => {
+    if (!activeProgram) return;
+    const progId = activeProgram.id;
     setKeyframesByProgram((prev) => {
-      const progTracks = { ...(prev[activeProgram.id] ?? {}) };
+      const progTracks = { ...(prev[progId] ?? {}) };
       const list = progTracks[paramName];
       if (!list) return prev;
       if (remove) {
@@ -801,7 +879,7 @@ export default function App() {
         if (!updated) return prev;
         progTracks[paramName] = updated;
       }
-      return { ...prev, [activeProgram.id]: progTracks };
+      return { ...prev, [progId]: progTracks };
     });
   };
 
@@ -831,13 +909,13 @@ export default function App() {
     parentId: string | null
   ): { ok: boolean; error?: string } => {
     const preferredVariant: FbmslVariant =
-      packStatus[activeProgram.variant] === 'installed'
-        ? activeProgram.variant
+      packStatus[activeVariant] === 'installed'
+        ? activeVariant
         : packStatus.msls === 'installed'
         ? 'msls'
         : packStatus.mslc === 'installed'
         ? 'mslc'
-        : activeProgram.variant;
+        : activeVariant;
     const { filename, variant } = normalizeFilenameForVariant(rawName, preferredVariant);
     const v = validateNodeName(filename, 'file', parentId, folders, customPrograms);
     if (!v.valid) return { ok: false, error: v.error };
@@ -1150,11 +1228,11 @@ export default function App() {
     });
     setOpenTabIds((prev) => {
       const next = prev.filter((tid) => tid !== id);
-      return next.length > 0 ? next : [PRESET_PROGRAMS[0].id];
+      if (activeId === id) {
+        setActiveId(next.length > 0 ? next[next.length - 1] : null);
+      }
+      return next;
     });
-    if (activeId === id) {
-      setActiveId(PRESET_PROGRAMS[0].id);
-    }
     if (openedFolder && relPath) {
       void (async () => {
         try {
@@ -1180,11 +1258,11 @@ export default function App() {
     setExpandedFolderIds((prev) => prev.filter((fid) => !res.removedFolderIds.has(fid)));
     setOpenTabIds((prev) => {
       const next = prev.filter((tid) => !res.removedFileIds.has(tid));
-      return next.length > 0 ? next : [PRESET_PROGRAMS[0].id];
+      if (activeId && res.removedFileIds.has(activeId)) {
+        setActiveId(next.length > 0 ? next[next.length - 1] : null);
+      }
+      return next;
     });
-    if (res.removedFileIds.has(activeId)) {
-      setActiveId(PRESET_PROGRAMS[0].id);
-    }
     if (openedFolder && relDir) {
       void (async () => {
         try {
@@ -1395,7 +1473,7 @@ export default function App() {
     if (/[\\/:*?"<>|]/.test(rawName)) {
       return { ok: false, error: 'Cannot contain \\ / : * ? " < > |' };
     }
-    const { filename, variant } = normalizeFilenameForVariant(rawName, activeProgram.variant);
+    const { filename, variant } = normalizeFilenameForVariant(rawName, activeVariant);
     const relPath = joinRelativePath(parentPath, filename);
     const templateCode = NEW_FILE_TEMPLATES[variant];
     try {
@@ -1530,7 +1608,7 @@ export default function App() {
   const handleSaveScratchFile = async (id: string) => {
     const file = customPrograms.find((p) => p.id === id);
     if (!file) return;
-    const currentCode = file.id === activeProgram.id ? code : file.code;
+    const currentCode = file.id === activeProgram?.id ? code : file.code;
     const payload = buildNativeExportPayload(file.filename, file.variant, currentCode);
 
     if (!openedFolder) {
@@ -1575,13 +1653,27 @@ export default function App() {
       await removeEntryFromDirectory(openedFolder.handle, relativePath, kind);
       const entries = await readDirectoryTree(openedFolder.handle);
       setOpenedFolder((prev) => (prev ? { ...prev, entries } : prev));
+      const removedIds = new Set<string>();
       setCustomPrograms((prev) =>
         prev.filter((p) => {
           if (!p.diskPath) return true;
-          if (kind === 'file') return p.diskPath !== relativePath;
-          return p.diskPath !== relativePath && !p.diskPath.startsWith(`${relativePath}/`);
+          const keep =
+            kind === 'file'
+              ? p.diskPath !== relativePath
+              : p.diskPath !== relativePath && !p.diskPath.startsWith(`${relativePath}/`);
+          if (!keep) removedIds.add(p.id);
+          return keep;
         })
       );
+      if (removedIds.size > 0) {
+        setOpenTabIds((prev) => {
+          const next = prev.filter((tid) => !removedIds.has(tid));
+          if (activeId && removedIds.has(activeId)) {
+            setActiveId(next.length > 0 ? next[next.length - 1] : null);
+          }
+          return next;
+        });
+      }
       setDiskSaveState('saved');
       return { ok: true };
     } catch (err) {
@@ -1666,6 +1758,7 @@ export default function App() {
   };
 
   const handleSaveNativeFile = async () => {
+    if (!activeProgram) return;
     const payload = buildNativeExportPayload(activeProgram.filename, activeProgram.variant, code);
 
     // Fallback path when no local folder is linked (or iframe blocks folder picker)
@@ -1775,11 +1868,11 @@ export default function App() {
       return;
     }
     const filesToSave = customPrograms.map((p) =>
-      p.id === activeProgram.id ? { ...p, code } : p
+      p.id === activeProgram?.id ? { ...p, code } : p
     );
     const job = exportJobStore.startJob({
       filename: `${openedFolder.name} (workspace)`,
-      format: activeProgram.variant,
+      format: activeVariant,
       cancellable: false,
     });
     try {
@@ -1790,7 +1883,7 @@ export default function App() {
       setOpenedFolder((prev) => (prev ? { ...prev, entries } : prev));
       setCustomPrograms((prev) =>
         prev.map((p) => {
-          const currentCode = p.id === activeProgram.id ? code : p.code;
+          const currentCode = p.id === activeProgram?.id ? code : p.code;
           return {
             ...p,
             code: currentCode,
@@ -1823,11 +1916,27 @@ export default function App() {
     void handleSaveAllToFolder();
   };
 
-  const handleExportMedia = (format: ExportFormatId) => {
-    void viewportRef.current?.exportFormat(format, exportOverride);
+  const handleOpenRenderDialog = (target: RenderDialogTarget) => {
+    if (!activeProgram) return;
+    const defaultBase = sanitizeBaseName(fbmslProgram?.name ?? activeProgram.name);
+    setRenderDialogTarget(target);
+    setRenderSettings((prev) => ({
+      ...prev,
+      filenameBase: prev.filenameBase.trim() ? prev.filenameBase : defaultBase,
+    }));
+    setRenderDialogOpen(true);
   };
 
-  const handleExportSource = async (targetVariant: FbmslVariant) => {
+  const handleExportMedia = (format: ExportFormatId) => {
+    if (!activeProgram) return;
+    handleOpenRenderDialog({ kind: 'media', format });
+  };
+
+  const handleExportSource = async (
+    targetVariant: FbmslVariant,
+    customFilenameBase?: string
+  ) => {
+    if (!activeProgram) return;
     let sourceText = code;
     let convertWarnings: FbmslDiagnostic[] = [];
 
@@ -1848,7 +1957,10 @@ export default function App() {
       convertWarnings = result.diagnostics.filter((d) => d.stage === 'convert');
     }
 
-    const payload = buildNativeExportPayload(activeProgram.filename, targetVariant, sourceText);
+    const sourceFilename = customFilenameBase?.trim()
+      ? `${sanitizeBaseName(customFilenameBase)}.${targetVariant}`
+      : activeProgram.filename;
+    const payload = buildNativeExportPayload(sourceFilename, targetVariant, sourceText);
     const job = exportJobStore.startJob({
       filename: payload.filename,
       format: targetVariant,
@@ -1868,7 +1980,21 @@ export default function App() {
     }
   };
 
+  const handleExecuteRenderDialog = (
+    target: RenderDialogTarget,
+    settings: RenderExportSettings
+  ) => {
+    setRenderSettings(settings);
+    setRenderDialogOpen(false);
+    if (target.kind === 'source') {
+      void handleExportSource(target.variant, settings.filenameBase);
+    } else {
+      void viewportRef.current?.exportFormat(target.format, settings);
+    }
+  };
+
   const handleExplicitConvert = () => {
+    if (!activeProgram) return;
     const target: FbmslVariant = activeProgram.variant === 'msls' ? 'mslc' : 'msls';
     const fromPack = packRegistry.get(activeProgram.variant);
     const toPack = packRegistry.get(target);
@@ -1939,7 +2065,7 @@ export default function App() {
   };
 
   const handleCopyShareLink = useCallback(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || !activeProgram) return;
     const url = buildShareUrl(window.location.href, {
       name: fbmslProgram?.name ?? activeProgram.name,
       code,
@@ -1964,7 +2090,7 @@ export default function App() {
     } else {
       fallbackCopy();
     }
-  }, [fbmslProgram?.name, activeProgram.name, code, currentParams]);
+  }, [fbmslProgram?.name, activeProgram, code, currentParams]);
 
   const handleRandomizeParams = () => {
     if (!fbmslProgram) return;
@@ -1979,13 +2105,15 @@ export default function App() {
   };
 
   const handleSnapshotClick = (slotIdx: number, saveMode: boolean) => {
-    const list = snapshotsByProgram[activeProgram.id] ?? [null, null, null, null];
+    if (!activeProgram) return;
+    const progId = activeProgram.id;
+    const list = snapshotsByProgram[progId] ?? [null, null, null, null];
     const existing = list[slotIdx] ?? null;
     if (saveMode || !existing) {
       const updated = [...list];
       while (updated.length < 4) updated.push(null);
       updated[slotIdx] = { ...currentParams };
-      setSnapshotsByProgram((prev) => ({ ...prev, [activeProgram.id]: updated }));
+      setSnapshotsByProgram((prev) => ({ ...prev, [progId]: updated }));
     } else {
       setParamValues({ ...existing });
     }
@@ -2136,7 +2264,7 @@ export default function App() {
 
       {/* Streamlined 3-Zone App Header */}
       <header
-        className="h-12 shrink-0 flex items-center justify-between gap-4 px-4 border-b"
+        className="h-12 shrink-0 flex items-center justify-between gap-2 sm:gap-4 px-2.5 sm:px-4 border-b"
         style={{
           backgroundColor: 'var(--bg-header)',
           borderColor: 'var(--border-subtle)',
@@ -2153,24 +2281,28 @@ export default function App() {
           style={{ color: 'var(--text-secondary)' }}
         >
           {prefs.viewMode === 'reference' ? (
-            <span className="font-medium">Language Reference</span>
+            <span className="font-medium truncate">Language Reference</span>
           ) : prefs.viewMode === 'gallery' ? (
-            <span className="font-medium">Preset Gallery</span>
-          ) : (
+            <span className="font-medium truncate">Preset Gallery</span>
+          ) : activeProgram ? (
             <>
               <span className="font-mono-code truncate" style={{ color: 'var(--text-primary)' }}>
                 {activeProgram.filename}
               </span>
               <span style={{ color: 'var(--text-muted)' }}>·</span>
-              <span style={{ color: 'var(--text-muted)' }}>
+              <span className="shrink-0" style={{ color: 'var(--text-muted)' }}>
                 {activeProgram.variant === 'msls' ? 'MSLS' : 'MSLC'}
               </span>
             </>
+          ) : (
+            <span className="truncate" style={{ color: 'var(--text-muted)' }}>
+              No file open
+            </span>
           )}
         </div>
 
         {/* Zone 3: Gallery Toggle + Command Palette Launcher + Unified File & Export Menu + Settings Cog */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={() =>
@@ -2206,14 +2338,14 @@ export default function App() {
             <Search className="w-3.5 h-3.5" />
           </button>
           <FileExportMenu
-            activeVariant={activeProgram.variant}
-            canExport={Boolean(compiled.executor)}
-            canSave={Boolean(openedFolder)}
+            activeVariant={activeVariant}
+            canExport={Boolean(activeProgram && compiled.executor)}
+            canSave={Boolean(activeProgram)}
             openedFolderName={openedFolder?.name ?? null}
             packStatus={packStatus}
             exportOptions={exportOptions}
             exportOverride={exportOverride}
-            onExportOverrideChange={setExportOverride}
+            onExportOverrideChange={handleExportOverrideChange}
             sourceWidth={sourceRenderConfig.width}
             sourceHeight={sourceRenderConfig.height}
             onOpenFolder={() => void handleOpenFolder()}
@@ -2222,7 +2354,7 @@ export default function App() {
             onSaveAll={() => void handleSaveAllToFolder()}
             onCreateFile={handleCreateFile}
             onExportFormat={handleExportMedia}
-            onExportSource={(variant) => void handleExportSource(variant)}
+            onExportSource={(variant) => handleOpenRenderDialog({ kind: 'source', variant })}
             onCopyShareLink={handleCopyShareLink}
           />
           <SettingsPopover
@@ -2251,8 +2383,8 @@ export default function App() {
                 programs={allPrograms}
                 folders={folders}
                 expandedFolderIds={expandedFolderIds}
-                activeId={activeProgram.id}
-                activeVariant={activeProgram.variant}
+                activeId={activeProgram?.id ?? ''}
+                activeVariant={activeVariant}
                 packStatus={packStatus}
                 onSelect={(id) => setActiveId(id)}
                 onToggleFolder={handleToggleFolder}
@@ -2355,7 +2487,7 @@ export default function App() {
                 presets={PRESET_PROGRAMS}
                 packRegistry={packRegistry}
                 themeKey={prefs.theme}
-                activeId={activeProgram.id}
+                activeId={activeProgram?.id ?? ''}
                 onSelectPreset={(id) => {
                   setActiveId(id);
                   updatePrefs({ viewMode: 'studio' });
@@ -2366,6 +2498,78 @@ export default function App() {
                 }}
                 onBackToStudio={() => updatePrefs({ viewMode: 'studio' })}
               />
+            </div>
+          ) : !activeProgram ? (
+            <div
+              className="flex-1 flex flex-col items-center justify-center px-6 py-12 min-w-0 min-h-0 overflow-y-auto"
+              style={{ backgroundColor: 'var(--bg-editor)' }}
+            >
+              <div className="max-w-md w-full flex flex-col items-center text-center gap-5">
+                <div
+                  className="w-12 h-12 rounded-xl border flex items-center justify-center"
+                  style={{
+                    backgroundColor: 'var(--bg-panel)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-muted)',
+                  }}
+                >
+                  <FileCode2 className="w-6 h-6" />
+                </div>
+                <div className="space-y-1.5">
+                  <h2
+                    className="text-base font-semibold tracking-tight"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    No file open
+                  </h2>
+                  <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                    All tabs are closed. Create a new Continuum source file or open one from your computer to begin.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    disabled={packStatus.msls === 'missing' || packStatus.msls === 'error'}
+                    onClick={() => handleCreateFile('msls')}
+                    className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md border text-xs font-medium cursor-pointer transition-colors disabled:opacity-40 whitespace-nowrap"
+                    style={{
+                      backgroundColor: 'var(--accent-primary)',
+                      borderColor: 'var(--accent-primary)',
+                      color: '#ffffff',
+                    }}
+                  >
+                    <FileCode2 className="w-3.5 h-3.5" />
+                    Create new .msls
+                  </button>
+                  <button
+                    type="button"
+                    disabled={packStatus.mslc === 'missing' || packStatus.mslc === 'error'}
+                    onClick={() => handleCreateFile('mslc')}
+                    className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md border text-xs font-medium cursor-pointer transition-colors disabled:opacity-40 whitespace-nowrap hover:border-[var(--border-strong)]"
+                    style={{
+                      backgroundColor: 'var(--bg-panel)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <FileCode2 className="w-3.5 h-3.5" />
+                    Create new .mslc
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenDiskClick}
+                    className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md border text-xs font-medium cursor-pointer transition-colors whitespace-nowrap hover:border-[var(--border-strong)]"
+                    style={{
+                      backgroundColor: 'var(--bg-panel)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                    Open new file
+                  </button>
+                </div>
+              </div>
             </div>
           ) : (
             <div
@@ -2380,9 +2584,24 @@ export default function App() {
                   flexBasis: `${(layout.editorRatio * 100).toFixed(2)}%`,
                 }}
               >
-                {(activePackStatus === 'missing' || activePackStatus === 'error') && (
+                {activePackStatus === 'loading' && (
                   <div
                     className="shrink-0 flex items-center gap-2 px-3 py-1.5 border-b text-[11.5px]"
+                    style={{
+                      backgroundColor: 'var(--bg-header)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" style={{ color: 'var(--accent-primary)' }} />
+                    <span className="truncate">
+                      Loading {activeProgram.variant.toUpperCase()} language pack…
+                    </span>
+                  </div>
+                )}
+                {(activePackStatus === 'missing' || activePackStatus === 'error') && (
+                  <div
+                    className="shrink-0 flex items-center gap-2 px-3 py-1.5 border-b text-[11.5px] min-w-0"
                     style={{
                       backgroundColor: 'rgba(245, 158, 11, 0.08)',
                       borderColor: 'rgba(245, 158, 11, 0.35)',
@@ -2390,7 +2609,7 @@ export default function App() {
                     }}
                   >
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                    <span>
+                    <span className="min-w-0 break-words">
                       <strong>{activeProgram.variant.toUpperCase()} Language Pack</strong> is not
                       installed. Re-run Setup and enable it to compile{' '}
                       <span className="font-mono-code">.{activeProgram.variant}</span> files.
@@ -2402,7 +2621,7 @@ export default function App() {
                   <div
                     role="tablist"
                     aria-label="Open files"
-                    className="flex items-center h-8 border-b shrink-0 overflow-x-auto"
+                    className="flex items-center h-8 border-b shrink-0 overflow-x-auto min-w-0"
                     style={{
                       backgroundColor: 'var(--bg-header)',
                       borderColor: 'var(--border-subtle)',
@@ -2412,7 +2631,6 @@ export default function App() {
                       const tabProg = allPrograms.find((p) => p.id === tid);
                       if (!tabProg) return null;
                       const isActive = tabProg.id === activeProgram.id;
-                      const canClose = openTabIds.length > 1;
                       return (
                         <div
                           key={tabProg.id}
@@ -2441,19 +2659,17 @@ export default function App() {
                             }}
                           />
                           <span className="truncate whitespace-nowrap">{tabProg.filename}</span>
-                          {canClose && (
-                            <button
-                              type="button"
-                              aria-label={`Close ${tabProg.filename}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleCloseTab(tabProg.id);
-                              }}
-                              className="flex items-center justify-center w-4 h-4 rounded opacity-55 group-hover:opacity-100 hover:bg-[var(--accent-soft)] cursor-pointer shrink-0"
-                            >
-                              <X className="w-2.5 h-2.5" />
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            aria-label={`Close ${tabProg.filename}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleCloseTab(tabProg.id);
+                            }}
+                            className="flex items-center justify-center w-4 h-4 rounded opacity-55 group-hover:opacity-100 hover:bg-[var(--accent-soft)] cursor-pointer shrink-0"
+                          >
+                            <X className="w-2.5 h-2.5" />
+                          </button>
                         </div>
                       );
                     })}
@@ -2513,23 +2729,34 @@ export default function App() {
                   }}
                 >
                   {allDiagnostics.length === 0 ? (
-                    <div className="flex items-center justify-between gap-2" style={{ color: 'var(--text-secondary)' }}>
-                      <span className="flex items-center gap-1.5">
-                        <Check className="w-3.5 h-3.5 text-[#10b981]" />
-                        {fbmslProgram?.name} · {fbmslProgram?.init.identity.colorSpace} (
-                        {fbmslProgram?.init.channels.map((c) => c.variableName).join(', ')})
+                    <div className="flex items-center justify-between gap-2 min-w-0" style={{ color: 'var(--text-secondary)' }}>
+                      <span className="flex items-center gap-1.5 min-w-0 truncate">
+                        {activePackStatus === 'loading' ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" style={{ color: 'var(--accent-primary)' }} />
+                            <span className="truncate">Loading compiler…</span>
+                          </>
+                        ) : (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-[#10b981] shrink-0" />
+                            <span className="truncate">
+                              {fbmslProgram?.name} · {fbmslProgram?.init.identity.colorSpace} (
+                              {fbmslProgram?.init.channels.map((c) => c.variableName).join(', ')})
+                            </span>
+                          </>
+                        )}
                       </span>
-                      <span className="font-mono-code text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                      <span className="font-mono-code text-[11px] tabular-nums shrink-0" style={{ color: 'var(--text-muted)' }}>
                         {compiled.compileMs.toFixed(1)} ms
                       </span>
                     </div>
                   ) : (
-                    <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start justify-between gap-2 min-w-0">
                       <div className="space-y-1 min-w-0 flex-1">
                         {errorCount === 0 && (
                           <div className="flex items-center gap-1.5 mb-1" style={{ color: 'var(--text-secondary)' }}>
-                            <Check className="w-3.5 h-3.5 text-[#10b981]" />
-                            Valid {activeProgram.variant.toUpperCase()} with notices:
+                            <Check className="w-3.5 h-3.5 text-[#10b981] shrink-0" />
+                            <span>Valid {activeProgram.variant.toUpperCase()} with notices:</span>
                           </div>
                         )}
                         {allDiagnostics.map((d, i) => (
@@ -2538,7 +2765,7 @@ export default function App() {
                             type="button"
                             onClick={() => editorRef.current?.jumpTo(d.line, d.column)}
                             title={`Jump to line ${d.line}, column ${d.column}`}
-                            className={`w-full text-left flex items-start gap-1.5 font-mono-code text-[11px] rounded px-1 -mx-1 py-0.5 cursor-pointer transition-colors hover:bg-[var(--accent-soft)] focus:outline-none focus-visible:ring-1 ${
+                            className={`w-full text-left flex items-start gap-1.5 font-mono-code text-[11px] rounded px-1 -mx-1 py-0.5 cursor-pointer transition-colors hover:bg-[var(--accent-soft)] focus:outline-none focus-visible:ring-1 min-w-0 ${
                               d.severity === 'error' ? 'text-[#f43f5e]' : 'text-[#d97706]'
                             }`}
                           >
@@ -2547,7 +2774,7 @@ export default function App() {
                             ) : (
                               <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                             )}
-                            <span>
+                            <span className="min-w-0 break-words">
                               [{d.code} {d.line}:{d.column}] {d.message}
                             </span>
                           </button>
@@ -2601,6 +2828,7 @@ export default function App() {
                     renderConfig={sourceRenderConfig}
                     params={currentParams}
                     isAnimating={isAnimating}
+                    isLoadingCompiler={activePackStatus === 'loading'}
                     suspended={prefs.viewMode !== 'studio'}
                     inspectAnalysisActive={analysisActive}
                     themeKey={`${prefs.theme}:${prefs.accent}`}
@@ -2863,9 +3091,9 @@ export default function App() {
         onClose={() => setPaletteOpen(false)}
         prefs={prefs}
         programs={allPrograms}
-        activeProgramId={activeProgram.id}
+        activeProgramId={activeProgram?.id ?? ''}
         exportOptions={exportOptions}
-        canExport={Boolean(compiled.executor)}
+        canExport={Boolean(activeProgram && compiled.executor)}
         isAnimating={isAnimating}
         onUpdatePrefs={updatePrefs}
         onSelectProgram={(id) => setActiveId(id)}
@@ -2877,12 +3105,39 @@ export default function App() {
         onCopyShareLink={handleCopyShareLink}
         onOpenFind={() => editorRef.current?.openFind()}
         onExportFormat={handleExportMedia}
-        onExportSource={(variant) => void handleExportSource(variant)}
+        onExportSource={(variant) => handleOpenRenderDialog({ kind: 'source', variant })}
         onOpenFolder={() => void handleOpenFolder()}
         onSaveNative={() => void handleSaveNativeFile()}
         onToggleAutoSave={() => setAutoSaveEnabled((v) => !v)}
         autoSaveEnabled={autoSaveEnabled}
         openedFolderName={openedFolder?.name ?? null}
+      />
+
+      {/* Floating Draggable Render Properties Dialog */}
+      <RenderPropertiesDialog
+        open={renderDialogOpen && Boolean(activeProgram)}
+        target={renderDialogTarget}
+        settings={renderSettings}
+        exportOptions={exportOptions}
+        sourceWidth={sourceRenderConfig.width}
+        sourceHeight={sourceRenderConfig.height}
+        sourceFps={sourceRenderConfig.fps}
+        sourceDuration={sourceRenderConfig.duration}
+        sourceSampleRate={sourceRenderConfig.sampleRate}
+        maxGpuDim={4096}
+        hasVisual={viewportDomain === 'field' || viewportDomain === 'av' || viewportDomain === 'curve'}
+        hasAudio={Boolean(compiled.executor?.hasAudio)}
+        hasPostBlock={Boolean(
+          fbmslProgram?.post?.items?.length || fbmslProgram?.process?.masks?.length
+        )}
+        isStatic={isStaticProgram}
+        defaultFilenameBase={sanitizeBaseName(
+          fbmslProgram?.name ?? activeProgram?.name ?? 'continuum-output'
+        )}
+        onChangeTarget={setRenderDialogTarget}
+        onChangeSettings={setRenderSettings}
+        onCancel={() => setRenderDialogOpen(false)}
+        onExport={handleExecuteRenderDialog}
       />
 
       {/* Bottom-right non-blocking Export & Save Progress Tray */}

@@ -1,17 +1,29 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, CheckCircle2, Download, Loader2, X } from 'lucide-react';
-import { ExportJob, exportJobStore, formatByteSize } from '../engine/exportJobs';
+import { AlertCircle, CheckCircle2, Download, Loader2, Sparkles, X } from 'lucide-react';
+import { ExportJob, ExportJobStatus, exportJobStore, formatByteSize } from '../engine/exportJobs';
 
 function statusLabel(job: ExportJob): string {
   switch (job.status) {
     case 'preparing': return 'Preparing';
-    case 'rendering': return 'Rendering on GPU';
+    case 'rendering': return 'Rendering';
+    case 'postprocessing': return 'Post-processing';
     case 'encoding': return 'Encoding';
-    case 'saving': return 'Saving file';
+    case 'saving': return 'Saving';
     case 'done': return 'Saved';
     case 'cancelled': return 'Cancelled';
     case 'error': return 'Failed';
   }
+}
+
+const STAGE_ORDER: Array<{ key: ExportJobStatus; label: string }> = [
+  { key: 'rendering', label: 'Render' },
+  { key: 'postprocessing', label: 'Post' },
+  { key: 'encoding', label: 'Encode' },
+  { key: 'saving', label: 'Save' },
+];
+
+function stageIndex(status: ExportJobStatus): number {
+  return STAGE_ORDER.findIndex((s) => s.key === status);
 }
 
 export const ExportProgressTray: React.FC = () => {
@@ -32,9 +44,16 @@ export const ExportProgressTray: React.FC = () => {
         const isActive =
           job.status === 'preparing' ||
           job.status === 'rendering' ||
+          job.status === 'postprocessing' ||
           job.status === 'encoding' ||
           job.status === 'saving';
         const pct = Math.max(0, Math.min(100, Math.round(job.progress)));
+        const label = statusLabel(job);
+        const showDetail =
+          isActive &&
+          Boolean(job.detail) &&
+          job.detail!.trim().toLowerCase() !== label.toLowerCase();
+        const activeIdx = stageIndex(job.status);
 
         return (
           <div
@@ -57,6 +76,11 @@ export const ExportProgressTray: React.FC = () => {
                   <CheckCircle2 className="w-4 h-4 text-[#10b981] shrink-0 mt-0.5" />
                 ) : job.status === 'error' ? (
                   <AlertCircle className="w-4 h-4 text-[#f43f5e] shrink-0 mt-0.5" />
+                ) : job.status === 'postprocessing' ? (
+                  <Sparkles
+                    className="w-4 h-4 animate-pulse shrink-0 mt-0.5"
+                    style={{ color: 'var(--accent-primary)' }}
+                  />
                 ) : isActive ? (
                   <Loader2
                     className="w-4 h-4 animate-spin shrink-0 mt-0.5"
@@ -71,12 +95,29 @@ export const ExportProgressTray: React.FC = () => {
                     <span className="truncate">{job.filename}</span>
                   </div>
                   <div
-                    className="flex items-center gap-2 text-[11px] font-mono-code tabular-nums"
+                    className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-mono-code tabular-nums"
                     style={{ color: 'var(--text-secondary)' }}
                   >
                     <span>{job.format}</span>
                     <span>·</span>
-                    <span>{statusLabel(job)}</span>
+                    <span
+                      style={{
+                        color:
+                          job.status === 'rendering' || job.status === 'postprocessing'
+                            ? 'var(--text-primary)'
+                            : undefined,
+                      }}
+                    >
+                      {label}
+                    </span>
+                    {showDetail && (
+                      <>
+                        <span>·</span>
+                        <span className="truncate max-w-[140px]" title={job.detail}>
+                          {job.detail}
+                        </span>
+                      </>
+                    )}
                     {job.byteSize !== undefined && job.status === 'done' && (
                       <>
                         <span>·</span>
@@ -120,22 +161,51 @@ export const ExportProgressTray: React.FC = () => {
             </div>
 
             {isActive && (
-              <div
-                className="mt-2 h-1.5 w-full rounded-full overflow-hidden"
-                style={{ backgroundColor: 'var(--bg-surface)' }}
-              >
+              <div className="mt-2 space-y-1.5">
                 <div
-                  className="h-full rounded-full transition-[width] duration-150"
-                  style={{
-                    width: `${Math.max(4, pct)}%`,
-                    backgroundColor: 'var(--accent-primary)',
-                  }}
-                />
+                  className="h-1.5 w-full rounded-full overflow-hidden"
+                  style={{ backgroundColor: 'var(--bg-surface)' }}
+                >
+                  <div
+                    className="h-full rounded-full transition-[width] duration-150"
+                    style={{
+                      width: `${Math.max(4, pct)}%`,
+                      backgroundColor: 'var(--accent-primary)',
+                    }}
+                  />
+                </div>
+                {activeIdx >= 0 && (
+                  <div
+                    className="flex items-center justify-between text-[10px] font-mono-code"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {STAGE_ORDER.map((stage, idx) => {
+                      const isCurrent = idx === activeIdx;
+                      const isPast = idx < activeIdx;
+                      return (
+                        <span
+                          key={stage.key}
+                          className={isCurrent ? 'font-medium' : undefined}
+                          style={{
+                            color: isCurrent
+                              ? 'var(--accent-primary)'
+                              : isPast
+                              ? 'var(--text-secondary)'
+                              : 'var(--text-muted)',
+                            opacity: isCurrent ? 1 : isPast ? 0.85 : 0.45,
+                          }}
+                        >
+                          {stage.label}
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
 
             {job.status === 'error' && job.error && (
-              <div className="mt-1.5 text-[11px] text-[#f43f5e] leading-snug">
+              <div className="mt-1.5 max-h-24 overflow-y-auto break-words text-[11px] text-[#f43f5e] leading-snug">
                 {job.error}
               </div>
             )}

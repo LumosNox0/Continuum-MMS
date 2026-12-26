@@ -1977,10 +1977,10 @@ init {
   }
 
   define {
-    param pitch = 128.0 in [88.0, 230.0] step 1.0;
+    param pitch = 136.0 in [88.0, 230.0] step 1.0;
     param tract = 1.0 in [0.78, 1.28] step 0.01;
-    param breath = 0.28 in [0.0, 0.7] step 0.02;
-    param warmth = 0.30 in [0.0, 0.8] step 0.02;
+    param breath = 0.16 in [0.0, 0.7] step 0.02;
+    param warmth = 0.22 in [0.0, 0.8] step 0.02;
     param fx_mix = 0.82 in [0.0, 1.0] step 0.02;
   }
 }
@@ -2129,35 +2129,35 @@ process {
     let lt_s = piecewise(t) { < 2.45: t, < 5.15: t - 2.45, < 8.05: t - 5.15, < 10.85: t - 8.05, < 13.45: t - 10.85, else: t - 13.45 };
 
     // Expressive sentence-by-sentence intonation contour + EXACT antiderivative phase
-    // Using raised-cosine bump() & bump_int() keeps pitch phase 100% C1-continuous with zero drift!
     let f0_base = piecewise(t) {
-      < 2.45: 1.07 - 0.088 * lt_s + 0.19 * bump(lt_s, 0.16, 0.44) + 0.11 * bump(lt_s, 0.68, 0.36) + 0.22 * bump(lt_s, 1.32, 0.54) - 0.09 * bump(lt_s, 1.84, 0.42),
-      < 5.15: 1.08 - 0.080 * lt_s + 0.20 * bump(lt_s, 0.16, 0.42) + 0.15 * bump(lt_s, 1.12, 0.42) + 0.19 * bump(lt_s, 1.72, 0.42) - 0.08 * bump(lt_s, 2.20, 0.38),
-      < 8.05: 1.05 - 0.072 * lt_s + 0.21 * bump(lt_s, 0.12, 0.40) + 0.16 * bump(lt_s, 1.38, 0.46) + 0.17 * bump(lt_s, 2.26, 0.48) - 0.08 * bump(lt_s, 2.52, 0.32),
-      < 10.85: 1.09 - 0.082 * lt_s + 0.17 * bump(lt_s, 0.22, 0.42) + 0.19 * bump(lt_s, 1.10, 0.44) + 0.14 * bump(lt_s, 2.02, 0.50) - 0.09 * bump(lt_s, 2.28, 0.36),
-      < 13.45: 1.07 - 0.078 * lt_s + 0.18 * bump(lt_s, 0.14, 0.38) + 0.15 * bump(lt_s, 0.78, 0.42) + 0.20 * bump(lt_s, 1.92, 0.50) - 0.10 * bump(lt_s, 2.20, 0.36),
-      else: 1.05 - 0.125 * lt_s + 0.18 * bump(lt_s, 0.16, 0.44) + 0.15 * bump(lt_s, 0.98, 0.52) - 0.11 * bump(lt_s, 1.44, 0.46)
+      < 2.45: 1.05 - 0.072 * lt_s + 0.16 * bump(lt_s, 0.18, 0.42) + 0.08 * bump(lt_s, 0.72, 0.32) + 0.18 * bump(lt_s, 1.28, 0.50) - 0.08 * bump(lt_s, 1.84, 0.38),
+      < 5.15: 1.06 - 0.068 * lt_s + 0.17 * bump(lt_s, 0.18, 0.38) + 0.13 * bump(lt_s, 1.12, 0.38) + 0.15 * bump(lt_s, 1.70, 0.40) - 0.07 * bump(lt_s, 2.18, 0.36),
+      < 8.05: 1.04 - 0.062 * lt_s + 0.17 * bump(lt_s, 0.14, 0.38) + 0.13 * bump(lt_s, 1.38, 0.44) + 0.14 * bump(lt_s, 2.24, 0.42) - 0.08 * bump(lt_s, 2.48, 0.30),
+      < 10.85: 1.07 - 0.068 * lt_s + 0.14 * bump(lt_s, 0.22, 0.40) + 0.16 * bump(lt_s, 1.08, 0.42) + 0.12 * bump(lt_s, 1.98, 0.46) - 0.08 * bump(lt_s, 2.26, 0.32),
+      < 13.45: 1.05 - 0.066 * lt_s + 0.15 * bump(lt_s, 0.14, 0.36) + 0.12 * bump(lt_s, 0.78, 0.40) + 0.16 * bump(lt_s, 1.90, 0.46) - 0.08 * bump(lt_s, 2.18, 0.32),
+      else: 1.04 - 0.105 * lt_s + 0.15 * bump(lt_s, 0.16, 0.42) + 0.12 * bump(lt_s, 0.96, 0.48) - 0.09 * bump(lt_s, 1.44, 0.42)
     };
     let f0_int = piecewise(t) {
-      < 2.45: 1.07 * lt_s - 0.044 * lt_s * lt_s + 0.19 * bump_int(lt_s, 0.16, 0.44) + 0.11 * bump_int(lt_s, 0.68, 0.36) + 0.22 * bump_int(lt_s, 1.32, 0.54) - 0.09 * bump_int(lt_s, 1.84, 0.42),
-      < 5.15: 1.08 * lt_s - 0.040 * lt_s * lt_s + 0.20 * bump_int(lt_s, 0.16, 0.42) + 0.15 * bump_int(lt_s, 1.12, 0.42) + 0.19 * bump_int(lt_s, 1.72, 0.42) - 0.08 * bump_int(lt_s, 2.20, 0.38),
-      < 8.05: 1.05 * lt_s - 0.036 * lt_s * lt_s + 0.21 * bump_int(lt_s, 0.12, 0.40) + 0.16 * bump_int(lt_s, 1.38, 0.46) + 0.17 * bump_int(lt_s, 2.26, 0.48) - 0.08 * bump_int(lt_s, 2.52, 0.32),
-      < 10.85: 1.09 * lt_s - 0.041 * lt_s * lt_s + 0.17 * bump_int(lt_s, 0.22, 0.42) + 0.19 * bump_int(lt_s, 1.10, 0.44) + 0.14 * bump_int(lt_s, 2.02, 0.50) - 0.09 * bump_int(lt_s, 2.28, 0.36),
-      < 13.45: 1.07 * lt_s - 0.039 * lt_s * lt_s + 0.18 * bump_int(lt_s, 0.14, 0.38) + 0.15 * bump_int(lt_s, 0.78, 0.42) + 0.20 * bump_int(lt_s, 1.92, 0.50) - 0.10 * bump_int(lt_s, 2.20, 0.36),
-      else: 1.05 * lt_s - 0.0625 * lt_s * lt_s + 0.18 * bump_int(lt_s, 0.16, 0.44) + 0.15 * bump_int(lt_s, 0.98, 0.52) - 0.11 * bump_int(lt_s, 1.44, 0.46)
+      < 2.45: 1.05 * lt_s - 0.036 * lt_s * lt_s + 0.16 * bump_int(lt_s, 0.18, 0.42) + 0.08 * bump_int(lt_s, 0.72, 0.32) + 0.18 * bump_int(lt_s, 1.28, 0.50) - 0.08 * bump_int(lt_s, 1.84, 0.38),
+      < 5.15: 1.06 * lt_s - 0.034 * lt_s * lt_s + 0.17 * bump_int(lt_s, 0.18, 0.38) + 0.13 * bump_int(lt_s, 1.12, 0.38) + 0.15 * bump_int(lt_s, 1.70, 0.40) - 0.07 * bump_int(lt_s, 2.18, 0.36),
+      < 8.05: 1.04 * lt_s - 0.031 * lt_s * lt_s + 0.17 * bump_int(lt_s, 0.14, 0.38) + 0.13 * bump_int(lt_s, 1.38, 0.44) + 0.14 * bump_int(lt_s, 2.24, 0.42) - 0.08 * bump_int(lt_s, 2.48, 0.30),
+      < 10.85: 1.07 * lt_s - 0.034 * lt_s * lt_s + 0.14 * bump_int(lt_s, 0.22, 0.40) + 0.16 * bump_int(lt_s, 1.08, 0.42) + 0.12 * bump_int(lt_s, 1.98, 0.46) - 0.08 * bump_int(lt_s, 2.26, 0.32),
+      < 13.45: 1.05 * lt_s - 0.033 * lt_s * lt_s + 0.15 * bump_int(lt_s, 0.14, 0.36) + 0.12 * bump_int(lt_s, 0.78, 0.40) + 0.16 * bump_int(lt_s, 1.90, 0.46) - 0.08 * bump_int(lt_s, 2.18, 0.32),
+      else: 1.04 * lt_s - 0.0525 * lt_s * lt_s + 0.15 * bump_int(lt_s, 0.16, 0.42) + 0.12 * bump_int(lt_s, 0.96, 0.48) - 0.09 * bump_int(lt_s, 1.44, 0.42)
     };
-    let f0_ratio = max(0.72, f0_base);
-    let jitter_f = 0.0045 * sin(t * 31.7 + cos(t * 13.1) * 1.4) + 0.003 * sin(t * 53.3);
+    let f0_ratio = max(0.76, f0_base);
+    // Clean micro-humanization (avoids robotic warble / gravelly pitch instability)
+    let jitter_f = 0.0018 * sin(t * 21.3 + cos(t * 9.1) * 1.1) + 0.0010 * sin(t * 37.7);
     let f0 = pitch * (f0_ratio + jitter_f);
-    let ph_jit = 0.011 * sin(t * 27.3) + 0.007 * sin(t * 43.1) + 0.006 * sin(t * 17.9) * smoothstep(0.08, 0.45, lt_s);
+    let ph_jit = 0.004 * sin(t * 19.3) + 0.002 * sin(t * 31.1);
     let ph = pitch * f0_int + ph_jit;
-    let glot_mod = 0.58 + 0.42 * sin(TAU * ph);
+    let glot_mod = 0.62 + 0.38 * sin(TAU * ph);
 
-    // Subtle organic shimmer & phrase-end vocal fry / breathiness
-    let shimmer = 0.94 + 0.036 * sin(t * 22.9 + cos(t * 9.7) * 1.2) + 0.024 * sin(t * 41.3);
-    let end_soft = smoothstep(0.90, 0.74, f0_ratio);
-    let fry_mod = 1.0 - end_soft * 0.18 * (0.5 + 0.5 * sin(TAU * ph * 0.5));
-    let att_soft = 0.92 + end_soft * 0.55 + breath * 0.65;
+    // Subtle organic shimmer & soft phrase-end rounding (clean studio voice, not raspy)
+    let shimmer = 0.96 + 0.022 * sin(t * 17.9 + cos(t * 7.3)) + 0.014 * sin(t * 29.3);
+    let end_soft = smoothstep(0.90, 0.78, f0_ratio);
+    let fry_mod = 1.0 - end_soft * 0.06 * (0.5 + 0.5 * sin(TAU * ph * 0.5));
+    let att_soft = 0.96 + end_soft * 0.35 + breath * 0.45;
 
     // Coarticulated voiced targets per phrase (Peterson-Barney / Klatt Hz)
     let f1 = 440.0;
@@ -2170,186 +2170,193 @@ process {
 
     if (t_scene < 0.5) {
       // "Hello from Continuum."
-      let we = win(lt_s, 0.145, 0.255, 0.024);
-      let wl = win(lt_s, 0.255, 0.340, 0.022);
-      let woh = win(lt_s, 0.340, 0.560, 0.026);
-      let ohg = smoothstep(0.355, 0.545, lt_s);
-      let wr = win(lt_s, 0.745, 0.825, 0.022);
-      let wuh = win(lt_s, 0.825, 0.925, 0.024);
-      let wm1 = win(lt_s, 0.925, 1.005, 0.022);
-      let waa = win(lt_s, 1.200, 1.325, 0.022);
-      let wn1 = win(lt_s, 1.325, 1.402, 0.020);
-      let wih = win(lt_s, 1.525, 1.648, 0.022);
-      let wn2 = win(lt_s, 1.648, 1.720, 0.020);
-      let wy = win(lt_s, 1.720, 1.798, 0.022);
-      let wuu = win(lt_s, 1.798, 1.945, 0.026);
-      let wm2 = win(lt_s, 1.945, 2.090, 0.028);
+      let we = win(lt_s, 0.145, 0.255, 0.020);
+      let wl = win(lt_s, 0.255, 0.338, 0.018);
+      let woh = win(lt_s, 0.338, 0.558, 0.022);
+      let ohg = smoothstep(0.36, 0.54, lt_s);
+      let wr = win(lt_s, 0.742, 0.822, 0.018);
+      let wuh = win(lt_s, 0.822, 0.928, 0.020);
+      let wm1 = win(lt_s, 0.928, 1.012, 0.018);
+      let waa = win(lt_s, 1.195, 1.320, 0.020);
+      let wn1 = win(lt_s, 1.320, 1.398, 0.018);
+      let wih = win(lt_s, 1.520, 1.648, 0.020);
+      let wn2 = win(lt_s, 1.648, 1.720, 0.018);
+      let wy = win(lt_s, 1.720, 1.800, 0.018);
+      let wuu = win(lt_s, 1.800, 1.950, 0.022);
+      let wm2 = win(lt_s, 1.950, 2.090, 0.024);
       let vs = we + wl + woh + wr + wuh + wm1 + waa + wn1 + wih + wn2 + wy + wuu + wm2;
       let vn = max(0.0001, vs);
-      f1 = (we * 530.0 + wl * 370.0 + woh * mix(510.0, 340.0, ohg) + wr * 390.0 + wuh * 620.0 + wm1 * 265.0 + waa * 710.0 + wn1 * 275.0 + wih * 405.0 + wn2 * 275.0 + wy * 285.0 + wuu * 310.0 + wm2 * 265.0) / vn * tract;
-      f2 = (we * 1840.0 + wl * 1060.0 + woh * mix(960.0, 700.0, ohg) + wr * 1120.0 + wuh * 1210.0 + wm1 * 1080.0 + waa * 1090.0 + wn1 * 1680.0 + wih * 1980.0 + wn2 * 1720.0 + wy * 2280.0 + wuu * 860.0 + wm2 * 1060.0) / vn * tract;
-      f3 = (we * 2480.0 + wl * 2620.0 + woh * mix(2330.0, 2260.0, ohg) + wr * 1540.0 + wuh * 2390.0 + wm1 * 2260.0 + waa * 2420.0 + wn1 * 2520.0 + wih * 2560.0 + wn2 * 2540.0 + wy * 2880.0 + wuu * 2240.0 + wm2 * 2240.0) / vn * tract;
+      f1 = (we * 530.0 + wl * 365.0 + woh * mix(500.0, 325.0, ohg) + wr * 385.0 + wuh * 620.0 + wm1 * 260.0 + waa * 710.0 + wn1 * 270.0 + wih * 400.0 + wn2 * 270.0 + wy * 280.0 + wuu * 305.0 + wm2 * 260.0) / vn * tract;
+      f2 = (we * 1840.0 + wl * 1050.0 + woh * mix(940.0, 680.0, ohg) + wr * 1120.0 + wuh * 1200.0 + wm1 * 1070.0 + waa * 1100.0 + wn1 * 1680.0 + wih * 1990.0 + wn2 * 1720.0 + wy * 2290.0 + wuu * 850.0 + wm2 * 1050.0) / vn * tract;
+      f3 = (we * 2480.0 + wl * 2620.0 + woh * mix(2320.0, 2240.0, ohg) + wr * 1540.0 + wuh * 2390.0 + wm1 * 2260.0 + waa * 2430.0 + wn1 * 2520.0 + wih * 2560.0 + wn2 * 2540.0 + wy * 2880.0 + wuu * 2240.0 + wm2 * 2240.0) / vn * tract;
       nasal = clamp((wm1 + wn1 + wn2 + wm2) / vn, 0.0, 1.0);
       lat = clamp(wl / vn, 0.0, 1.0);
-      let gap = (1.0 - win(lt_s, 0.585, 0.720, 0.018)) * (1.0 - win(lt_s, 1.035, 1.175, 0.016)) * (1.0 - win(lt_s, 1.412, 1.500, 0.014));
-      v_gain = clamp(vs, 0.0, 1.0) * gap * smoothstep(0.135, 0.172, lt_s) * (1.0 - smoothstep(2.02, 2.15, lt_s));
-      let eh = win(lt_s, 0.055, 0.158, 0.022);
-      let ef = win(lt_s, 0.642, 0.752, 0.018);
-      let ek = burst(lt_s, 1.136, 130.0, 1.188) * 1.15 + win(lt_s, 1.142, 1.205, 0.012) * 0.56;
-      let et = burst(lt_s, 1.462, 150.0, 1.508) * 1.12 + win(lt_s, 1.468, 1.526, 0.011) * 0.52;
-      unv = (eh > 0.001 ? band_noise(t, 1780.0 * tract, 1100.0) * eh * 0.62 : 0.0) + (ef > 0.001 ? band_noise(t, 4400.0, 2200.0) * ef * 0.76 : 0.0) + (ek > 0.001 ? band_noise(t, 1780.0 * tract, 850.0) * ek * 0.74 : 0.0) + (et > 0.001 ? band_noise(t, 4250.0, 1650.0) * et * 0.78 : 0.0);
+      let gap = (1.0 - win(lt_s, 0.585, 0.720, 0.014)) * (1.0 - win(lt_s, 1.035, 1.175, 0.014)) * (1.0 - win(lt_s, 1.410, 1.500, 0.012));
+      v_gain = clamp(vs, 0.0, 1.0) * gap * smoothstep(0.135, 0.165, lt_s) * (1.0 - smoothstep(2.03, 2.15, lt_s));
+      let eh = win(lt_s, 0.068, 0.155, 0.018);
+      let ef = win(lt_s, 0.650, 0.748, 0.016);
+      let ek = burst(lt_s, 1.138, 165.0, 1.186) * 0.92 + win(lt_s, 1.148, 1.198, 0.010) * 0.24;
+      let et = burst(lt_s, 1.464, 180.0, 1.508) * 0.90 + win(lt_s, 1.472, 1.522, 0.010) * 0.22;
+      unv = (eh > 0.002 ? band_noise(t, 1680.0 * tract, 950.0) * eh * 0.34 : 0.0) + (ef > 0.002 ? band_noise(t, 3800.0, 1800.0) * ef * 0.42 : 0.0) + (ek > 0.002 ? band_noise(t, 1750.0 * tract, 760.0) * ek * 0.52 : 0.0) + (et > 0.002 ? band_noise(t, 3600.0, 1400.0) * et * 0.54 : 0.0);
     } else if (t_scene < 1.5) {
       // "Pure math makes live art."
-      let wj = win(lt_s, 0.18, 0.28, 0.022);
-      let wuu = win(lt_s, 0.28, 0.44, 0.026);
-      let wr1 = win(lt_s, 0.44, 0.55, 0.022);
-      let wm1 = win(lt_s, 0.64, 0.73, 0.022);
-      let wae = win(lt_s, 0.73, 0.93, 0.026);
-      let wm2 = win(lt_s, 1.15, 1.24, 0.022);
-      let wei = win(lt_s, 1.24, 1.45, 0.024);
-      let eig = smoothstep(1.26, 1.44, lt_s);
-      let wl = win(lt_s, 1.72, 1.81, 0.022);
-      let wai = win(lt_s, 1.81, 2.02, 0.026);
-      let aig = smoothstep(1.83, 2.01, lt_s);
-      let wv = win(lt_s, 2.02, 2.11, 0.020);
-      let waa = win(lt_s, 2.20, 2.38, 0.025);
-      let wr2 = win(lt_s, 2.38, 2.47, 0.020);
+      let wj = win(lt_s, 0.185, 0.248, 0.018);
+      let wuu = win(lt_s, 0.248, 0.415, 0.022);
+      let wr1 = win(lt_s, 0.415, 0.520, 0.018);
+      let wm1 = win(lt_s, 0.630, 0.715, 0.018);
+      let wae = win(lt_s, 0.715, 0.920, 0.022);
+      let wm2 = win(lt_s, 1.145, 1.225, 0.018);
+      let wei = win(lt_s, 1.225, 1.430, 0.022);
+      let eig = smoothstep(1.24, 1.41, lt_s);
+      let wl = win(lt_s, 1.715, 1.795, 0.018);
+      let wai = win(lt_s, 1.795, 2.005, 0.022);
+      let aig = smoothstep(1.82, 1.99, lt_s);
+      let wv = win(lt_s, 2.005, 2.095, 0.018);
+      let waa = win(lt_s, 2.185, 2.365, 0.022);
+      let wr2 = win(lt_s, 2.365, 2.455, 0.018);
       let vs = wj + wuu + wr1 + wm1 + wae + wm2 + wei + wl + wai + wv + waa + wr2;
       let vn = max(0.0001, vs);
-      f1 = (wj * 290.0 + wuu * 410.0 + wr1 * 390.0 + wm1 * 265.0 + wae * 690.0 + wm2 * 265.0 + wei * mix(520.0, 340.0, eig) + wl * 370.0 + wai * mix(730.0, 360.0, aig) + wv * 340.0 + waa * 710.0 + wr2 * 395.0) / vn * tract;
-      f2 = (wj * 2240.0 + wuu * 1020.0 + wr1 * 1160.0 + wm1 * 1080.0 + wae * 1740.0 + wm2 * 1080.0 + wei * mix(1860.0, 2220.0, eig) + wl * 1060.0 + wai * mix(1140.0, 2120.0, aig) + wv * 1150.0 + waa * 1100.0 + wr2 * 1120.0) / vn * tract;
+      f1 = (wj * 285.0 + wuu * 395.0 + wr1 * 385.0 + wm1 * 260.0 + wae * 685.0 + wm2 * 260.0 + wei * mix(520.0, 340.0, eig) + wl * 365.0 + wai * mix(730.0, 360.0, aig) + wv * 340.0 + waa * 710.0 + wr2 * 390.0) / vn * tract;
+      f2 = (wj * 2240.0 + wuu * 1000.0 + wr1 * 1150.0 + wm1 * 1070.0 + wae * 1730.0 + wm2 * 1070.0 + wei * mix(1860.0, 2230.0, eig) + wl * 1050.0 + wai * mix(1130.0, 2130.0, aig) + wv * 1150.0 + waa * 1100.0 + wr2 * 1130.0) / vn * tract;
       f3 = (wj * 2880.0 + wuu * 2240.0 + wr1 * 1540.0 + wm1 * 2260.0 + wae * 2440.0 + wm2 * 2260.0 + wei * 2540.0 + wl * 2620.0 + wai * 2500.0 + wv * 2380.0 + waa * 2440.0 + wr2 * 1540.0) / vn * tract;
       nasal = clamp((wm1 + wm2) / vn, 0.0, 1.0);
       lat = clamp(wl / vn, 0.0, 1.0);
-      v_gain = clamp(vs, 0.0, 1.0) * smoothstep(0.16, 0.21, lt_s) * (1.0 - smoothstep(2.42, 2.52, lt_s));
-      let ep = burst(lt_s, 0.13, 145.0, 0.19) * 1.1;
-      let eth = win(lt_s, 0.94, 1.08, 0.018);
-      let ek = burst(lt_s, 1.46, 135.0, 1.51) * 1.05;
-      let es = win(lt_s, 1.51, 1.64, 0.018);
-      let et = burst(lt_s, 2.48, 150.0, 2.54) * 1.1;
-      unv = (ep > 0.001 ? band_noise(t, 1200.0, 900.0) * ep * 0.72 : 0.0) + (eth > 0.001 ? band_noise(t, 5200.0, 2100.0) * eth * 0.62 : 0.0) + (ek > 0.001 ? band_noise(t, 1850.0 * tract, 900.0) * ek * 0.74 : 0.0) + (es > 0.001 ? band_noise(t, 5800.0, 1800.0) * es * 0.70 : 0.0) + (et > 0.001 ? band_noise(t, 4250.0, 1650.0) * et * 0.78 : 0.0);
+      let gap = (1.0 - win(lt_s, 0.540, 0.618, 0.014)) * (1.0 - win(lt_s, 0.945, 1.125, 0.014)) * (1.0 - win(lt_s, 1.445, 1.695, 0.014)) * (1.0 - win(lt_s, 2.110, 2.175, 0.012));
+      v_gain = clamp(vs, 0.0, 1.0) * gap * smoothstep(0.165, 0.200, lt_s) * (1.0 - smoothstep(2.41, 2.48, lt_s));
+      let ep = burst(lt_s, 0.130, 175.0, 0.185) * 0.95;
+      let eth = win(lt_s, 0.955, 1.065, 0.016);
+      let ek = burst(lt_s, 1.460, 165.0, 1.505) * 0.90;
+      let es = win(lt_s, 1.525, 1.645, 0.016);
+      let et = burst(lt_s, 2.495, 175.0, 2.555) * 0.95;
+      unv = (ep > 0.002 ? band_noise(t, 1180.0, 780.0) * ep * 0.52 : 0.0) + (eth > 0.002 ? band_noise(t, 4200.0, 1700.0) * eth * 0.36 : 0.0) + (ek > 0.002 ? band_noise(t, 1780.0 * tract, 780.0) * ek * 0.54 : 0.0) + (es > 0.002 ? band_noise(t, 4850.0, 1450.0) * es * 0.54 : 0.0) + (et > 0.002 ? band_noise(t, 3650.0, 1380.0) * et * 0.56 : 0.0);
     } else if (t_scene < 2.5) {
       // "Masks follow sound and touch."
-      let wm = win(lt_s, 0.12, 0.20, 0.020);
-      let wae1 = win(lt_s, 0.20, 0.39, 0.024);
-      let waa = win(lt_s, 0.82, 0.98, 0.024);
-      let wl = win(lt_s, 0.98, 1.07, 0.020);
-      let woh = win(lt_s, 1.07, 1.26, 0.026);
-      let ohg = smoothstep(1.09, 1.25, lt_s);
-      let wau = win(lt_s, 1.48, 1.72, 0.026);
+      let wm = win(lt_s, 0.120, 0.195, 0.018);
+      let wae1 = win(lt_s, 0.195, 0.385, 0.020);
+      let waa = win(lt_s, 0.815, 0.975, 0.020);
+      let wl = win(lt_s, 0.975, 1.062, 0.018);
+      let woh = win(lt_s, 1.062, 1.255, 0.022);
+      let ohg = smoothstep(1.08, 1.24, lt_s);
+      let wau = win(lt_s, 1.485, 1.715, 0.022);
       let aug = smoothstep(1.50, 1.70, lt_s);
-      let wn1 = win(lt_s, 1.72, 1.82, 0.022);
-      let wae2 = win(lt_s, 1.96, 2.13, 0.024);
-      let wn2 = win(lt_s, 2.13, 2.22, 0.020);
-      let wuh = win(lt_s, 2.39, 2.58, 0.024);
+      let wn1 = win(lt_s, 1.715, 1.805, 0.018);
+      let wae2 = win(lt_s, 1.965, 2.125, 0.020);
+      let wn2 = win(lt_s, 2.125, 2.205, 0.018);
+      let wuh = win(lt_s, 2.385, 2.575, 0.022);
       let vs = wm + wae1 + waa + wl + woh + wau + wn1 + wae2 + wn2 + wuh;
       let vn = max(0.0001, vs);
-      f1 = (wm * 265.0 + wae1 * 690.0 + waa * 710.0 + wl * 370.0 + woh * mix(500.0, 340.0, ohg) + wau * mix(720.0, 360.0, aug) + wn1 * 275.0 + wae2 * 670.0 + wn2 * 275.0 + wuh * 620.0) / vn * tract;
-      f2 = (wm * 1080.0 + wae1 * 1740.0 + waa * 1100.0 + wl * 1060.0 + woh * mix(960.0, 720.0, ohg) + wau * mix(1180.0, 820.0, aug) + wn1 * 1700.0 + wae2 * 1720.0 + wn2 * 1700.0 + wuh * 1210.0) / vn * tract;
+      f1 = (wm * 260.0 + wae1 * 685.0 + waa * 710.0 + wl * 365.0 + woh * mix(500.0, 325.0, ohg) + wau * mix(720.0, 360.0, aug) + wn1 * 270.0 + wae2 * 670.0 + wn2 * 270.0 + wuh * 620.0) / vn * tract;
+      f2 = (wm * 1070.0 + wae1 * 1730.0 + waa * 1100.0 + wl * 1050.0 + woh * mix(940.0, 690.0, ohg) + wau * mix(1180.0, 820.0, aug) + wn1 * 1700.0 + wae2 * 1720.0 + wn2 * 1700.0 + wuh * 1200.0) / vn * tract;
       f3 = (wm * 2260.0 + wae1 * 2440.0 + waa * 2420.0 + wl * 2620.0 + woh * 2300.0 + wau * 2320.0 + wn1 * 2520.0 + wae2 * 2440.0 + wn2 * 2520.0 + wuh * 2390.0) / vn * tract;
       nasal = clamp((wm + wn1 + wn2) / vn, 0.0, 1.0);
       lat = clamp(wl / vn, 0.0, 1.0);
-      v_gain = clamp(vs, 0.0, 1.0) * smoothstep(0.10, 0.16, lt_s) * (1.0 - smoothstep(2.55, 2.66, lt_s));
-      let es1 = win(lt_s, 0.39, 0.48, 0.016) + win(lt_s, 0.53, 0.63, 0.016) + win(lt_s, 1.36, 1.48, 0.018);
-      let ek = burst(lt_s, 0.48, 135.0, 0.53) * 1.05;
-      let ef = win(lt_s, 0.72, 0.83, 0.018);
-      let et = burst(lt_s, 2.34, 150.0, 2.39) * 1.12;
-      let ech = burst(lt_s, 2.58, 95.0, 2.64) * 0.9 + win(lt_s, 2.59, 2.75, 0.016) * 0.78;
-      unv = (es1 > 0.001 ? band_noise(t, 5600.0, 1900.0) * es1 * 0.66 : 0.0) + (ek > 0.001 ? band_noise(t, 1800.0 * tract, 900.0) * ek * 0.72 : 0.0) + (ef > 0.001 ? band_noise(t, 4400.0, 2100.0) * ef * 0.72 : 0.0) + (et > 0.001 ? band_noise(t, 4250.0, 1650.0) * et * 0.78 : 0.0) + (ech > 0.001 ? band_noise(t, 2950.0, 1400.0) * ech * 0.76 : 0.0);
+      let gap = (1.0 - win(lt_s, 0.405, 0.795, 0.014)) * (1.0 - win(lt_s, 1.280, 1.465, 0.014)) * (1.0 - win(lt_s, 1.825, 1.945, 0.014)) * (1.0 - win(lt_s, 2.225, 2.365, 0.014));
+      v_gain = clamp(vs, 0.0, 1.0) * gap * smoothstep(0.105, 0.145, lt_s) * (1.0 - smoothstep(2.53, 2.63, lt_s));
+      let es1 = win(lt_s, 0.405, 0.485, 0.014) + win(lt_s, 0.550, 0.640, 0.014) + win(lt_s, 1.355, 1.475, 0.016);
+      let ek = burst(lt_s, 0.495, 165.0, 0.545) * 0.90;
+      let ef = win(lt_s, 0.720, 0.818, 0.016);
+      let ed = burst(lt_s, 1.835, 185.0, 1.880) * 0.58 + burst(lt_s, 2.230, 185.0, 2.275) * 0.58;
+      let et = burst(lt_s, 2.330, 175.0, 2.380) * 0.95;
+      let ech = burst(lt_s, 2.585, 125.0, 2.640) * 0.78 + win(lt_s, 2.600, 2.745, 0.016) * 0.56;
+      unv = (es1 > 0.002 ? band_noise(t, 4800.0, 1450.0) * es1 * 0.50 : 0.0) + (ek > 0.002 ? band_noise(t, 1780.0 * tract, 780.0) * ek * 0.52 : 0.0) + (ef > 0.002 ? band_noise(t, 3850.0, 1750.0) * ef * 0.42 : 0.0) + (ed > 0.002 ? band_noise(t, 2600.0, 1200.0) * ed * 0.44 : 0.0) + (et > 0.002 ? band_noise(t, 3650.0, 1380.0) * et * 0.56 : 0.0) + (ech > 0.002 ? band_noise(t, 2750.0, 1250.0) * ech * 0.58 : 0.0);
     } else if (t_scene < 3.5) {
       // "Three D shapes in code."
-      let wr = win(lt_s, 0.22, 0.34, 0.022);
-      let wi1 = win(lt_s, 0.34, 0.56, 0.024);
-      let wi2 = win(lt_s, 0.70, 0.96, 0.024);
-      let wei = win(lt_s, 1.20, 1.44, 0.024);
-      let eig = smoothstep(1.22, 1.43, lt_s);
-      let wih = win(lt_s, 1.68, 1.87, 0.024);
-      let wn = win(lt_s, 1.87, 1.98, 0.022);
-      let woh = win(lt_s, 2.13, 2.48, 0.026);
-      let ohg = smoothstep(2.15, 2.46, lt_s);
+      let wr = win(lt_s, 0.220, 0.335, 0.018);
+      let wi1 = win(lt_s, 0.335, 0.555, 0.022);
+      let wi2 = win(lt_s, 0.700, 0.960, 0.022);
+      let wei = win(lt_s, 1.200, 1.430, 0.022);
+      let eig = smoothstep(1.22, 1.41, lt_s);
+      let wih = win(lt_s, 1.675, 1.860, 0.020);
+      let wn = win(lt_s, 1.860, 1.970, 0.018);
+      let woh = win(lt_s, 2.130, 2.460, 0.024);
+      let ohg = smoothstep(2.15, 2.44, lt_s);
       let vs = wr + wi1 + wi2 + wei + wih + wn + woh;
       let vn = max(0.0001, vs);
-      f1 = (wr * 390.0 + wi1 * 285.0 + wi2 * 285.0 + wei * mix(520.0, 340.0, eig) + wih * 410.0 + wn * 275.0 + woh * mix(510.0, 340.0, ohg)) / vn * tract;
-      f2 = (wr * 1160.0 + wi1 * 2280.0 + wi2 * 2280.0 + wei * mix(1860.0, 2220.0, eig) + wih * 1960.0 + wn * 1700.0 + woh * mix(960.0, 700.0, ohg)) / vn * tract;
-      f3 = (wr * 1540.0 + wi1 * 2950.0 + wi2 * 2950.0 + wei * 2540.0 + wih * 2560.0 + wn * 2520.0 + woh * 2300.0) / vn * tract;
+      f1 = (wr * 385.0 + wi1 * 285.0 + wi2 * 285.0 + wei * mix(520.0, 340.0, eig) + wih * 405.0 + wn * 270.0 + woh * mix(500.0, 325.0, ohg)) / vn * tract;
+      f2 = (wr * 1150.0 + wi1 * 2280.0 + wi2 * 2280.0 + wei * mix(1860.0, 2230.0, eig) + wih * 1970.0 + wn * 1700.0 + woh * mix(940.0, 680.0, ohg)) / vn * tract;
+      f3 = (wr * 1540.0 + wi1 * 2940.0 + wi2 * 2940.0 + wei * 2540.0 + wih * 2560.0 + wn * 2520.0 + woh * 2300.0) / vn * tract;
       nasal = clamp(wn / vn, 0.0, 1.0);
-      v_gain = clamp(vs, 0.0, 1.0) * smoothstep(0.20, 0.25, lt_s) * (1.0 - smoothstep(2.44, 2.55, lt_s));
-      let eth = win(lt_s, 0.12, 0.23, 0.018);
-      let ed1 = burst(lt_s, 0.65, 130.0, 0.70) * 0.88 + burst(lt_s, 2.49, 130.0, 2.55) * 0.76;
-      let esh = win(lt_s, 1.06, 1.21, 0.018);
-      let ep = burst(lt_s, 1.45, 145.0, 1.50) * 1.02;
-      let es = win(lt_s, 1.50, 1.60, 0.016);
-      let ek = burst(lt_s, 2.08, 135.0, 2.13) * 1.12;
-      unv = (eth > 0.001 ? band_noise(t, 5200.0, 2100.0) * eth * 0.62 : 0.0) + (ed1 > 0.001 ? band_noise(t, 2800.0, 1300.0) * ed1 * 0.65 : 0.0) + (esh > 0.001 ? band_noise(t, 2700.0, 1200.0) * esh * 0.82 : 0.0) + (ep > 0.001 ? band_noise(t, 1250.0, 850.0) * ep * 0.68 : 0.0) + (es > 0.001 ? band_noise(t, 5700.0, 1800.0) * es * 0.66 : 0.0) + (ek > 0.001 ? band_noise(t, 1800.0 * tract, 880.0) * ek * 0.76 : 0.0);
+      let gap = (1.0 - win(lt_s, 0.575, 0.680, 0.014)) * (1.0 - win(lt_s, 0.985, 1.180, 0.014)) * (1.0 - win(lt_s, 1.445, 1.655, 0.014)) * (1.0 - win(lt_s, 1.995, 2.110, 0.014));
+      v_gain = clamp(vs, 0.0, 1.0) * gap * smoothstep(0.20, 0.24, lt_s) * (1.0 - smoothstep(2.42, 2.52, lt_s));
+      let eth = win(lt_s, 0.125, 0.225, 0.016);
+      let ed1 = burst(lt_s, 0.648, 165.0, 0.695) * 0.72 + burst(lt_s, 2.485, 165.0, 2.540) * 0.64;
+      let esh = win(lt_s, 1.060, 1.198, 0.016);
+      let ep = burst(lt_s, 1.452, 175.0, 1.500) * 0.88;
+      let es = win(lt_s, 1.515, 1.615, 0.014);
+      let ek = burst(lt_s, 2.075, 165.0, 2.125) * 0.94;
+      unv = (eth > 0.002 ? band_noise(t, 4200.0, 1700.0) * eth * 0.36 : 0.0) + (ed1 > 0.002 ? band_noise(t, 2650.0, 1200.0) * ed1 * 0.48 : 0.0) + (esh > 0.002 ? band_noise(t, 2550.0, 1150.0) * esh * 0.58 : 0.0) + (ep > 0.002 ? band_noise(t, 1200.0, 760.0) * ep * 0.50 : 0.0) + (es > 0.002 ? band_noise(t, 4800.0, 1450.0) * es * 0.50 : 0.0) + (ek > 0.002 ? band_noise(t, 1780.0 * tract, 780.0) * ek * 0.54 : 0.0);
     } else if (t_scene < 4.5) {
       // "Kernels blur and crisp tone."
-      let wer1 = win(lt_s, 0.17, 0.36, 0.024);
-      let wn1 = win(lt_s, 0.36, 0.44, 0.020);
-      let wsc = win(lt_s, 0.44, 0.52, 0.020);
-      let wl1 = win(lt_s, 0.52, 0.60, 0.020);
-      let wl2 = win(lt_s, 0.80, 0.89, 0.020);
-      let wer2 = win(lt_s, 0.89, 1.12, 0.026);
-      let wae = win(lt_s, 1.20, 1.35, 0.022);
-      let wn2 = win(lt_s, 1.35, 1.43, 0.020);
-      let wr = win(lt_s, 1.57, 1.66, 0.020);
-      let wih = win(lt_s, 1.66, 1.79, 0.022);
-      let woh = win(lt_s, 2.09, 2.34, 0.026);
-      let ohg = smoothstep(2.11, 2.33, lt_s);
-      let wn3 = win(lt_s, 2.34, 2.46, 0.024);
+      let wer1 = win(lt_s, 0.175, 0.355, 0.020);
+      let wn1 = win(lt_s, 0.355, 0.435, 0.018);
+      let wsc = win(lt_s, 0.435, 0.515, 0.018);
+      let wl1 = win(lt_s, 0.515, 0.595, 0.018);
+      let wl2 = win(lt_s, 0.800, 0.885, 0.018);
+      let wer2 = win(lt_s, 0.885, 1.115, 0.022);
+      let wae = win(lt_s, 1.200, 1.345, 0.020);
+      let wn2 = win(lt_s, 1.345, 1.425, 0.018);
+      let wr = win(lt_s, 1.568, 1.655, 0.018);
+      let wih = win(lt_s, 1.655, 1.785, 0.020);
+      let woh = win(lt_s, 2.085, 2.335, 0.024);
+      let ohg = smoothstep(2.11, 2.32, lt_s);
+      let wn3 = win(lt_s, 2.335, 2.455, 0.022);
       let vs = wer1 + wn1 + wsc + wl1 + wl2 + wer2 + wae + wn2 + wr + wih + woh + wn3;
       let vn = max(0.0001, vs);
-      f1 = (wer1 * 490.0 + wn1 * 275.0 + wsc * 500.0 + wl1 * 370.0 + wl2 * 370.0 + wer2 * 490.0 + wae * 680.0 + wn2 * 275.0 + wr * 390.0 + wih * 405.0 + woh * mix(500.0, 340.0, ohg) + wn3 * 275.0) / vn * tract;
-      f2 = (wer1 * 1350.0 + wn1 * 1700.0 + wsc * 1450.0 + wl1 * 1060.0 + wl2 * 1060.0 + wer2 * 1350.0 + wae * 1720.0 + wn2 * 1700.0 + wr * 1140.0 + wih * 1980.0 + woh * mix(960.0, 700.0, ohg) + wn3 * 1700.0) / vn * tract;
+      f1 = (wer1 * 490.0 + wn1 * 270.0 + wsc * 500.0 + wl1 * 365.0 + wl2 * 365.0 + wer2 * 490.0 + wae * 680.0 + wn2 * 270.0 + wr * 385.0 + wih * 400.0 + woh * mix(500.0, 325.0, ohg) + wn3 * 270.0) / vn * tract;
+      f2 = (wer1 * 1350.0 + wn1 * 1700.0 + wsc * 1450.0 + wl1 * 1050.0 + wl2 * 1050.0 + wer2 * 1350.0 + wae * 1720.0 + wn2 * 1700.0 + wr * 1140.0 + wih * 1990.0 + woh * mix(940.0, 680.0, ohg) + wn3 * 1700.0) / vn * tract;
       f3 = (wer1 * 1680.0 + wn1 * 2520.0 + wsc * 2420.0 + wl1 * 2620.0 + wl2 * 2620.0 + wer2 * 1680.0 + wae * 2440.0 + wn2 * 2520.0 + wr * 1540.0 + wih * 2560.0 + woh * 2300.0 + wn3 * 2520.0) / vn * tract;
       nasal = clamp((wn1 + wn2 + wn3) / vn, 0.0, 1.0);
       lat = clamp((wl1 + wl2) / vn, 0.0, 1.0);
-      v_gain = clamp(vs, 0.0, 1.0) * smoothstep(0.15, 0.20, lt_s) * (1.0 - smoothstep(2.40, 2.50, lt_s));
-      let ek = burst(lt_s, 0.12, 135.0, 0.17) * 1.12 + burst(lt_s, 1.52, 135.0, 1.57) * 1.10;
-      let ez = win(lt_s, 0.59, 0.68, 0.016);
-      let es = win(lt_s, 1.79, 1.88, 0.016);
-      let ep = burst(lt_s, 1.90, 145.0, 1.96) * 0.96;
-      let et = burst(lt_s, 2.04, 150.0, 2.09) * 1.12;
-      unv = (ek > 0.001 ? band_noise(t, 1800.0 * tract, 880.0) * ek * 0.76 : 0.0) + (ez > 0.001 ? band_noise(t, 4800.0, 1900.0) * ez * 0.52 : 0.0) + (es > 0.001 ? band_noise(t, 5650.0, 1800.0) * es * 0.68 : 0.0) + (ep > 0.001 ? band_noise(t, 1250.0, 880.0) * ep * 0.68 : 0.0) + (et > 0.001 ? band_noise(t, 4250.0, 1650.0) * et * 0.78 : 0.0);
+      let gap = (1.0 - win(lt_s, 0.615, 0.780, 0.014)) * (1.0 - win(lt_s, 1.135, 1.185, 0.012)) * (1.0 - win(lt_s, 1.445, 1.550, 0.014)) * (1.0 - win(lt_s, 1.805, 2.065, 0.014));
+      v_gain = clamp(vs, 0.0, 1.0) * gap * smoothstep(0.155, 0.195, lt_s) * (1.0 - smoothstep(2.40, 2.50, lt_s));
+      let ek = burst(lt_s, 0.125, 165.0, 0.172) * 0.94 + burst(lt_s, 1.520, 165.0, 1.566) * 0.92;
+      let eb = burst(lt_s, 0.755, 185.0, 0.798) * 0.56;
+      let ez = win(lt_s, 0.605, 0.695, 0.014);
+      let es = win(lt_s, 1.795, 1.885, 0.014);
+      let ep = burst(lt_s, 1.905, 175.0, 1.958) * 0.84;
+      let et = burst(lt_s, 2.035, 175.0, 2.085) * 0.95;
+      unv = (ek > 0.002 ? band_noise(t, 1780.0 * tract, 780.0) * ek * 0.54 : 0.0) + (eb > 0.002 ? band_noise(t, 760.0, 560.0) * eb * 0.44 : 0.0) + (ez > 0.002 ? band_noise(t, 4200.0, 1550.0) * ez * 0.36 : 0.0) + (es > 0.002 ? band_noise(t, 4800.0, 1450.0) * es * 0.50 : 0.0) + (ep > 0.002 ? band_noise(t, 1200.0, 760.0) * ep * 0.48 : 0.0) + (et > 0.002 ? band_noise(t, 3650.0, 1380.0) * et * 0.56 : 0.0);
     } else {
       // "Welcome home."
-      let ww = win(lt_s, 0.16, 0.28, 0.024);
-      let we = win(lt_s, 0.28, 0.44, 0.024);
-      let wl = win(lt_s, 0.44, 0.53, 0.022);
-      let wsc = win(lt_s, 0.60, 0.75, 0.024);
-      let wm1 = win(lt_s, 0.75, 0.87, 0.024);
-      let woh = win(lt_s, 1.10, 1.48, 0.028);
-      let ohg = smoothstep(1.12, 1.46, lt_s);
-      let wm2 = win(lt_s, 1.48, 1.72, 0.032);
+      let ww = win(lt_s, 0.160, 0.275, 0.020);
+      let we = win(lt_s, 0.275, 0.435, 0.020);
+      let wl = win(lt_s, 0.435, 0.520, 0.018);
+      let wsc = win(lt_s, 0.605, 0.750, 0.020);
+      let wm1 = win(lt_s, 0.750, 0.865, 0.020);
+      let woh = win(lt_s, 1.100, 1.475, 0.024);
+      let ohg = smoothstep(1.12, 1.45, lt_s);
+      let wm2 = win(lt_s, 1.475, 1.715, 0.028);
       let vs = ww + we + wl + wsc + wm1 + woh + wm2;
       let vn = max(0.0001, vs);
-      f1 = (ww * 300.0 + we * 530.0 + wl * 370.0 + wsc * 500.0 + wm1 * 265.0 + woh * mix(510.0, 330.0, ohg) + wm2 * 265.0) / vn * tract;
-      f2 = (ww * 720.0 + we * 1840.0 + wl * 1060.0 + wsc * 1450.0 + wm1 * 1080.0 + woh * mix(960.0, 690.0, ohg) + wm2 * 1060.0) / vn * tract;
+      f1 = (ww * 300.0 + we * 530.0 + wl * 365.0 + wsc * 500.0 + wm1 * 260.0 + woh * mix(500.0, 325.0, ohg) + wm2 * 260.0) / vn * tract;
+      f2 = (ww * 720.0 + we * 1840.0 + wl * 1050.0 + wsc * 1450.0 + wm1 * 1070.0 + woh * mix(940.0, 680.0, ohg) + wm2 * 1050.0) / vn * tract;
       f3 = (ww * 2220.0 + we * 2480.0 + wl * 2620.0 + wsc * 2420.0 + wm1 * 2260.0 + woh * 2280.0 + wm2 * 2240.0) / vn * tract;
       nasal = clamp((wm1 + wm2) / vn, 0.0, 1.0);
       lat = clamp(wl / vn, 0.0, 1.0);
-      v_gain = clamp(vs, 0.0, 1.0) * smoothstep(0.14, 0.20, lt_s) * (1.0 - smoothstep(1.62, 1.82, lt_s));
-      let ek = burst(lt_s, 0.54, 135.0, 0.60) * 1.02;
-      let eh = win(lt_s, 0.98, 1.12, 0.022);
-      unv = (ek > 0.001 ? band_noise(t, 1800.0 * tract, 880.0) * ek * 0.72 : 0.0) + (eh > 0.001 ? band_noise(t, 1750.0 * tract, 1100.0) * eh * 0.66 : 0.0);
+      let gap = (1.0 - win(lt_s, 0.535, 0.595, 0.012)) * (1.0 - win(lt_s, 0.895, 1.075, 0.018));
+      v_gain = clamp(vs, 0.0, 1.0) * gap * smoothstep(0.14, 0.19, lt_s) * (1.0 - smoothstep(1.62, 1.82, lt_s));
+      let ek = burst(lt_s, 0.545, 165.0, 0.598) * 0.88;
+      let eh = win(lt_s, 0.990, 1.112, 0.018);
+      unv = (ek > 0.002 ? band_noise(t, 1780.0 * tract, 780.0) * ek * 0.52 : 0.0) + (eh > 0.002 ? band_noise(t, 1680.0 * tract, 950.0) * eh * 0.36 : 0.0);
     }
 
-    // Subtle human pre-phrase inhalation air (opening + between scenes)
-    let inhale_env = (t_scene < 0.5 ? bump(lt_s, 0.00, 0.10) * 0.16 : 0.0) + (t_scene > 0.5 && t_scene < 1.5 ? bump(lt_s, 0.00, 0.14) * 0.12 : 0.0) + (t_scene > 2.5 && t_scene < 3.5 ? bump(lt_s, 0.00, 0.13) * 0.11 : 0.0) + (t_scene > 4.5 ? bump(lt_s, 0.01, 0.14) * 0.14 : 0.0);
-    let inhale = inhale_env > 0.004 ? band_noise(t, 1650.0 + lt_s * 2400.0, 1450.0) * inhale_env : 0.0;
+    // Subtle human pre-phrase breath air (soft, never drowning out opening consonants)
+    let inhale_env = (t_scene < 0.5 ? bump(lt_s, 0.00, 0.065) * 0.08 : 0.0) + (t_scene > 0.5 && t_scene < 1.5 ? bump(lt_s, 0.00, 0.09) * 0.07 : 0.0) + (t_scene > 2.5 && t_scene < 3.5 ? bump(lt_s, 0.00, 0.09) * 0.07 : 0.0) + (t_scene > 4.5 ? bump(lt_s, 0.01, 0.10) * 0.08 : 0.0);
+    let inhale = inhale_env > 0.004 ? band_noise(t, 1550.0 + lt_s * 1600.0, 1200.0) * inhale_env : 0.0;
 
-    // Gentle voiced-fricative modulation for buzzier 'v' and 'z' consonants
-    let vf_env = (t_scene > 0.5 && t_scene < 1.5 ? win(lt_s, 2.01, 2.12, 0.018) : 0.0) + (t_scene > 3.5 && t_scene < 4.5 ? win(lt_s, 0.58, 0.69, 0.016) : 0.0);
-    let vf_buzz = vf_env > 0.005 ? band_noise(t, 4200.0, 1900.0) * vf_env * glot_mod * 0.34 : 0.0;
+    // Gentle voiced-fricative modulation for 'v' and 'z'
+    let vf_env = (t_scene > 0.5 && t_scene < 1.5 ? win(lt_s, 2.00, 2.11, 0.016) : 0.0) + (t_scene > 3.5 && t_scene < 4.5 ? win(lt_s, 0.59, 0.70, 0.014) : 0.0);
+    let vf_buzz = vf_env > 0.005 ? band_noise(t, 3600.0, 1500.0) * vf_env * glot_mod * 0.24 : 0.0;
 
-    let bw1 = mix(76.0, 128.0, nasal);
-    let bw2 = mix(108.0, 232.0, nasal + lat * 0.4);
-    let bw3 = mix(158.0, 295.0, nasal);
-    let a2 = mix(0.84, 0.17, nasal) * mix(1.0, 0.56, lat);
-    let a3 = mix(0.45, 0.08, nasal);
-    let voiced = formant_bank(ph, f0, f1, f2, f3, bw1, bw2, bw3, 1.0, a2, a3, att_soft) * v_gain * shimmer * fry_mod * (1.0 - 0.32 * nasal) * (1.0 - 0.15 * lat);
-    let n_air = v_gain > 0.01 ? band_noise(t, 2350.0, 1700.0) * v_gain * (0.058 + end_soft * 0.055) : 0.0;
+    let bw1 = mix(72.0, 126.0, nasal);
+    let bw2 = mix(98.0, 224.0, nasal + lat * 0.35);
+    let bw3 = mix(148.0, 285.0, nasal);
+    let a2 = mix(0.88, 0.18, nasal) * mix(1.0, 0.58, lat);
+    let a3 = mix(0.42, 0.08, nasal);
+    let voiced = v_gain > 0.001 ? formant_bank(ph, f0, f1, f2, f3, bw1, bw2, bw3, 1.0, a2, a3, att_soft) * v_gain * shimmer * fry_mod * (1.0 - 0.30 * nasal) * (1.0 - 0.12 * lat) : 0.0;
+    let n_air = v_gain > 0.01 ? band_noise(t, 2200.0, 1500.0) * v_gain * (0.018 + end_soft * 0.020) : 0.0;
     let clip_fade = smoothstep(0.0, 0.02, t) * (1.0 - smoothstep(15.32, 15.49, t));
-    output clamp((voiced * 1.44 + (unv + n_air + vf_buzz + inhale) * (0.46 + breath * 1.15) * 1.16) * clip_fade, -1.0, 1.0);
+    output clamp((voiced * 1.42 + (unv + n_air + vf_buzz + inhale) * (0.48 + breath * 0.90)) * clip_fade, -1.0, 1.0);
   }
 }
 
@@ -2372,24 +2379,21 @@ post {
     out = mix(in, blue_dither(in, 6.0, 1.0), fx_mix * 0.42);
   }
 
-  // Close-mic studio vocal chain (bypassed by PP toggle!)
+  // Clean close-mic studio vocal chain (no metallic short comb-filter delays)
   stage hpf_clean blend {
-    out = highpass(sig, 72.0);
+    out = highpass(sig, 82.0);
   }
   stage lpf_silk blend {
-    out = lowpass(sig, 6800.0);
+    out = lowpass(sig, 6000.0);
   }
   stage tube_presence blend {
-    out = mix(sig, saturate(sig * 1.20, 1.24), warmth);
+    out = mix(sig, saturate(sig * 1.16, 1.20), warmth);
   }
-  stage studio_early blend {
-    out = delay_echo(sig, 0.017, 0.12, 0.08);
-  }
-  stage studio_air blend {
-    out = delay_echo(sig, 0.039, 0.14, 0.05);
+  stage studio_room blend {
+    out = delay_echo(sig, 0.068, 0.08, 0.045);
   }
   stage broadcast_lim blend {
-    out = limiter(sig, 0.90);
+    out = limiter(sig, 0.92);
   }
 }
 

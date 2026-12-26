@@ -51,6 +51,8 @@ import { audioEngine } from '../engine/audioEngine';
 import {
   ExportFormatId,
   ExportResolutionOverride,
+  RenderExportSettings,
+  clampRenderRange,
   computeExportDimensions,
   encodeAudioCsv,
   encodeCurveCsv,
@@ -64,7 +66,9 @@ import {
   exportAnimatedGif,
   exportSpriteSheet,
   exportVideo,
+  resampleLinear,
   sanitizeBaseName,
+  yieldMacrotask,
   yieldToUi,
 } from '../engine/mediaExport';
 import { WebGl2FieldRenderer } from '../engine/gpuRenderer';
@@ -204,7 +208,10 @@ function drawColoredStrokes2d(
 }
 
 export interface MediaViewportHandle {
-  exportFormat: (format: ExportFormatId, override?: ExportResolutionOverride) => Promise<void>;
+  exportFormat: (
+    format: ExportFormatId,
+    override?: ExportResolutionOverride | RenderExportSettings
+  ) => Promise<void>;
   getExportOptions: () => ExportOptionItem[];
   togglePlay: () => void;
   resetTime: () => void;
@@ -222,6 +229,7 @@ interface MediaViewportProps {
   renderConfig: SourceRenderConfig;
   params: Record<string, number>;
   isAnimating: boolean;
+  isLoadingCompiler?: boolean;
   suspended?: boolean;
   inspectAnalysisActive?: boolean;
   themeKey?: string;
@@ -253,6 +261,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       renderConfig,
       params,
       isAnimating,
+      isLoadingCompiler = false,
       suspended = false,
       inspectAnalysisActive = false,
       themeKey,
@@ -2084,15 +2093,74 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
 
     // Dedicated offscreen GPU-accelerated export pipeline (never disrupts preview canvas!)
     const handleExportFormat = useCallback(
-      async (format: ExportFormatId, override?: ExportResolutionOverride) => {
+      async (
+        format: ExportFormatId,
+        override?: ExportResolutionOverride | RenderExportSettings
+      ) => {
         if (!executor) return;
-        const base = sanitizeBaseName(programName);
+        const settings: Partial<RenderExportSettings> = override ?? {};
+        const customBase = settings.filenameBase?.trim();
+        const base = sanitizeBaseName(customBase ? customBase : programName);
         const filename = `${base}.${format}`;
         const job = exportJobStore.startJob({
           filename: format === 'glsl' ? `${base}.frag` : format === 'spritesheet' ? `${base}-sheet.png` : filename,
           format,
           cancellable: format === 'mp4' || format === 'webm' || format === 'mp3' || format === 'gif' || format === 'spritesheet',
         });
+
+        // Resolve full Render Properties settings with sensible fallbacks
+        const postMode = settings.postProcessMode ?? (ppEnabledRef.current ? 'inline' : 'off');
+        const applyVisualPost = postMode !== 'off';
+        const separatePostPass = postMode === 'after';
+        const applyAudioPost = settings.applyAudioPost ?? ppEnabledRef.current;
+        const includeAudio = settings.includeAudio ?? true;
+        const effFps =
+          typeof settings.fps === 'number' && Number.isFinite(settings.fps) && settings.fps > 0
+            ? Math.max(1, Math.min(120, Math.round(settings.fps)))
+            : srcFps;
+        const effExposure =
+          typeof settings.exposure === 'number' && Number.isFinite(settings.exposure)
+            ? settings.exposure
+            : (fbmslProgram?.render.exposure ?? 1.0);
+        const effGamma =
+          typeof settings.gamma === 'number' && Number.isFinite(settings.gamma)
+            ? settings.gamma
+            : (fbmslProgram?.render.gamma ?? 1.0);
+        const scaleFilter = settings.scaleFilter ?? 'high';
+        const imageSmoothing = scaleFilter !== 'pixelated';
+        const effBgColor = settings.transparentBg ? undefined : settings.backgroundColor;
+        const effImageQuality =
+          typeof settings.imageQuality === 'number' && Number.isFinite(settings.imageQuality)
+            ? Math.max(0.5, Math.min(1, settings.imageQuality))
+            : undefined;
+        const effMp3Bitrate = settings.mp3Bitrate ?? 320;
+        const effSampleRate = settings.audioSampleRate ?? srcSampleRate;
+        const effSpriteFrames =
+          typeof settings.spriteFrames === 'number' && Number.isFinite(settings.spriteFrames)
+            ? Math.max(4, Math.min(64, Math.round(settings.spriteFrames)))
+            : 16;
+
+        const hasExplicitRange =
+          (settings.rangeStart !== null && settings.rangeStart !== undefined) ||
+          (settings.rangeEnd !== null && settings.rangeEnd !== undefined);
+        const clampedRange = clampRenderRange(settings.rangeStart, settings.rangeEnd, srcDuration);
+
+        const prepareAudioBuffer = (sliceToRange: boolean): { buf: Float32Array; sr: number } | null => {
+          const raw = applyAudioPost
+            ? (audioWetBufferRef.current ?? audioBufferRef.current)
+            : (audioDryBufferRef.current ?? audioBufferRef.current);
+          if (!raw || raw.length === 0) return null;
+          let working = raw;
+          if (sliceToRange && hasExplicitRange && srcSampleRate > 0) {
+            const startIdx = Math.max(0, Math.min(raw.length - 1, Math.floor(clampedRange.start * srcSampleRate)));
+            const endIdx = Math.max(startIdx + 1, Math.min(raw.length, Math.ceil(clampedRange.end * srcSampleRate)));
+            working = raw.subarray(startIdx, endIdx);
+          }
+          if (effSampleRate !== srcSampleRate && effSampleRate > 0 && srcSampleRate > 0) {
+            working = resampleLinear(working, srcSampleRate, effSampleRate);
+          }
+          return { buf: working, sr: effSampleRate };
+        };
 
         // Pause live preview redraws and let the progress tray paint before GPU setup
         exportingRef.current = true;
@@ -2106,13 +2174,18 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
         const resolveDims = (forceEven = false) =>
           computeExportDimensions(exportSrcW, exportSrcH, override, maxGpuHint, forceEven);
 
+        type DedicatedRenderer = {
+          renderSync: (t: number) => HTMLCanvasElement | null;
+          renderAsync?: (t: number, onPhase?: (detail: string) => void) => Promise<HTMLCanvasElement | null>;
+        };
+
         const createDedicatedRenderer = (
           targetW: number,
           targetH: number,
           renderW = targetW,
           renderH = targetH,
           requireGpu = false
-        ): ((t: number) => HTMLCanvasElement | null) => {
+        ): DedicatedRenderer => {
           const glsl = glslInfoRef.current;
           const needsDownsample = renderW !== targetW || renderH !== targetH;
           const downCanvas = needsDownsample ? document.createElement('canvas') : null;
@@ -2122,8 +2195,8 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
           }
           const downCtx = downCanvas ? downCanvas.getContext('2d') : null;
           if (downCtx) {
-            downCtx.imageSmoothingEnabled = true;
-            downCtx.imageSmoothingQuality = 'high';
+            downCtx.imageSmoothingEnabled = imageSmoothing;
+            if (imageSmoothing) downCtx.imageSmoothingQuality = 'high';
           }
 
           if (hasVisual && glsl) {
@@ -2145,18 +2218,22 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                 if (userImageElRef.current) gpu.setUserImage(userImageElRef.current);
                 offscreenGpu = gpu;
                 const fxSnap = postFxRef.current;
-                const applyFx = ppEnabledRef.current && isPostFxActive(fxSnap);
+                const applyFx = applyVisualPost && isPostFxActive(fxSnap);
                 const fxCanvas = applyFx ? document.createElement('canvas') : null;
                 if (fxCanvas) {
                   fxCanvas.width = targetW;
                   fxCanvas.height = targetH;
                 }
                 const fxCtx = fxCanvas ? fxCanvas.getContext('2d') : null;
+                if (fxCtx) {
+                  fxCtx.imageSmoothingEnabled = imageSmoothing;
+                  if (imageSmoothing) fxCtx.imageSmoothingQuality = 'high';
+                }
                 const exportScopeArr = glsl.usesAudioScope ? new Float32Array(AUDIO_SCOPE_WIDTH * 2 * 4) : null;
                 if (exportScopeArr && audioWetBufferRef.current) {
-                  const activeMain = ppEnabledRef.current ? audioWetBufferRef.current : (audioDryBufferRef.current ?? audioWetBufferRef.current);
+                  const activeMain = applyAudioPost ? audioWetBufferRef.current : (audioDryBufferRef.current ?? audioWetBufferRef.current);
                   buildAudioEnvelopeRow(activeMain, audioDryBufferRef.current, exportScopeArr, AUDIO_SCOPE_WIDTH);
-                  const stftKey = `${audioKeyRef.current}:${ppEnabledRef.current ? 'pp1' : 'pp0'}:${srcSampleRate}`;
+                  const stftKey = `${audioKeyRef.current}:${applyAudioPost ? 'pp1' : 'pp0'}:${srcSampleRate}`;
                   if (!audioStftDataRef.current || audioStftDataRef.current.key !== stftKey) {
                     audioStftDataRef.current = {
                       key: stftKey,
@@ -2165,7 +2242,8 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                   }
                   gpu.setAudioStftTexture(audioStftDataRef.current.rgba, AUDIO_STFT_COLS, AUDIO_STFT_ROWS);
                 }
-                const renderRaw = (t: number) => {
+
+                const buildUniforms = (t: number) => {
                   if (gpu.isContextLost()) {
                     throw new Error('WebGL2 context was lost during export.');
                   }
@@ -2182,22 +2260,22 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                       ? computeAudioBands(audioBufferRef.current, srcSampleRate, t)
                       : null;
                   if (exportScopeArr && audioWetBufferRef.current) {
-                    const activeMain = ppEnabledRef.current ? audioWetBufferRef.current : (audioDryBufferRef.current ?? audioWetBufferRef.current);
+                    const activeMain = applyAudioPost ? audioWetBufferRef.current : (audioDryBufferRef.current ?? audioWetBufferRef.current);
                     const dur = activeMain.length / Math.max(1, srcSampleRate);
                     updateAudioLiveRow(activeMain, audioDryBufferRef.current, srcSampleRate, t, dur, exportScopeArr, AUDIO_SCOPE_WIDTH);
                     gpu.setAudioScopeData(exportScopeArr, AUDIO_SCOPE_WIDTH, 2);
                   }
-                  gpu.draw({
+                  return {
                     width: renderW,
                     height: renderH,
                     time: isStatic ? 0 : t,
-                    fps: srcFps,
+                    fps: effFps,
                     xOffset: renderConfig.xOffset,
                     yOffset: renderConfig.yOffset,
                     timeOffset: renderConfig.timeOffset,
                     frameOffset: renderConfig.frameOffset,
-                    exposure: fbmslProgram?.render.exposure ?? 1.0,
-                    gamma: fbmslProgram?.render.gamma ?? 1.0,
+                    exposure: effExposure,
+                    gamma: effGamma,
                     viewZoom: 1.0,
                     viewCenterX: 0.0,
                     viewCenterY: 0.0,
@@ -2216,15 +2294,15 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                     holdT: 0,
                     wheel: pointerRef.current.wheel,
                     keyNum: pointerRef.current.keyNum,
-                    skipPost: !ppEnabledRef.current,
+                    skipPost: !applyVisualPost,
                     params,
-                  });
+                  };
+                };
+
+                const finishCanvas = (t: number): HTMLCanvasElement => {
                   if (gpu.isContextLost()) {
                     throw new Error('WebGL2 context was lost during export.');
                   }
-                };
-                return (t: number) => {
-                  renderRaw(t);
                   let sourceEl: HTMLCanvasElement = gpu.getCanvas();
                   if (downCanvas && downCtx) {
                     downCtx.clearRect(0, 0, targetW, targetH);
@@ -2239,6 +2317,43 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                   }
                   return sourceEl;
                 };
+
+                const renderSync = (t: number): HTMLCanvasElement => {
+                  gpu.draw(buildUniforms(t));
+                  return finishCanvas(t);
+                };
+
+                const canTwoPass = separatePostPass && (gpu.hasPostPasses() || applyFx);
+                const renderAsync = canTwoPass
+                  ? async (t: number, onPhase?: (detail: string) => void): Promise<HTMLCanvasElement> => {
+                      const u = buildUniforms(t);
+                      if (gpu.hasPostPasses()) {
+                        onPhase?.('Main pass');
+                        const drewDry = gpu.drawDryToPostFbo(u);
+                        await yieldMacrotask();
+                        if (job.signal.aborted) {
+                          throw new DOMException('Export cancelled.', 'AbortError');
+                        }
+                        if (drewDry) {
+                          onPhase?.('Post-processing');
+                          gpu.drawPostFromFbo(u);
+                        } else {
+                          gpu.draw(u);
+                        }
+                      } else {
+                        onPhase?.('Main pass');
+                        gpu.draw({ ...u, skipPost: true });
+                        await yieldMacrotask();
+                        if (job.signal.aborted) {
+                          throw new DOMException('Export cancelled.', 'AbortError');
+                        }
+                        onPhase?.('Post-processing');
+                      }
+                      return finishCanvas(t);
+                    }
+                  : undefined;
+
+                return { renderSync, renderAsync };
               }
               const linkErr = linked.error || 'Failed to compile GPU shader for export.';
               gpu.dispose();
@@ -2254,15 +2369,21 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
           c2d.height = renderH;
           const ctx = c2d.getContext('2d');
           offscreenCanvas2d = c2d;
-          return (t: number) => {
+          const applyCpuFx = applyVisualPost && isPostFxActive(postFxRef.current);
+
+          const renderBase = (t: number): HTMLCanvasElement | null => {
             if (!ctx) return null;
             if (hasVisual) {
               const img = ctx.createImageData(renderW, renderH);
-              executor.renderFieldBuffer(renderW, renderH, isStatic ? 0 : t, params, img.data, { skipPost: !ppEnabledRef.current });
+              executor.renderFieldBuffer(renderW, renderH, isStatic ? 0 : t, params, img.data, { skipPost: !applyVisualPost });
               ctx.putImageData(img, 0, 0);
             } else if (domain === 'curve') {
-              ctx.fillStyle = readCssVar('--canvas-bg', '#090d14');
-              ctx.fillRect(0, 0, renderW, renderH);
+              if (settings.transparentBg) {
+                ctx.clearRect(0, 0, renderW, renderH);
+              } else {
+                ctx.fillStyle = effBgColor || readCssVar('--canvas-bg', '#090d14');
+                ctx.fillRect(0, 0, renderW, renderH);
+              }
               const cx = renderW / 2;
               const cy = renderH / 2;
               const sc = Math.min(renderW, renderH) * 0.42;
@@ -2312,10 +2433,33 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
               downCtx.drawImage(c2d, 0, 0, targetW, targetH);
               outEl = downCanvas;
             }
-            if (ppEnabledRef.current && isPostFxActive(postFxRef.current)) {
-              applyPostFxToCanvas(outEl, postFxRef.current, t);
-            }
             return outEl;
+          };
+
+          return {
+            renderSync: (t: number) => {
+              const outEl = renderBase(t);
+              if (outEl && applyCpuFx) {
+                applyPostFxToCanvas(outEl, postFxRef.current, t);
+              }
+              return outEl;
+            },
+            renderAsync:
+              separatePostPass && applyCpuFx
+                ? async (t: number, onPhase?: (detail: string) => void) => {
+                    onPhase?.('Main pass');
+                    const outEl = renderBase(t);
+                    await yieldMacrotask();
+                    if (job.signal.aborted) {
+                      throw new DOMException('Export cancelled.', 'AbortError');
+                    }
+                    if (outEl) {
+                      onPhase?.('Post-processing');
+                      applyPostFxToCanvas(outEl, postFxRef.current, t);
+                    }
+                    return outEl;
+                  }
+                : undefined,
           };
         };
 
@@ -2324,25 +2468,56 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
           if (job.signal.aborted) {
             throw new DOMException('Export cancelled.', 'AbortError');
           }
+          const hasVisualPostWork =
+            applyVisualPost &&
+            (Boolean(glslInfoRef.current?.passes?.some((p) => Boolean(p.postMeta?.isPost))) ||
+              isPostFxActive(postFxRef.current));
+          const hasAudioPostWork = applyAudioPost && Boolean(executor.hasAudioPost);
+          const inlineRenderDetail = hasVisualPostWork ? 'Main + post' : undefined;
+
           if (format === 'png' || format === 'jpg' || format === 'webp') {
-            job.update({ status: 'rendering', progress: 35 });
+            job.update({
+              status: 'rendering',
+              progress: 35,
+              detail: separatePostPass ? 'Main pass' : inlineRenderDetail,
+            });
             const dims = resolveDims(false);
-            const renderAt = createDedicatedRenderer(dims.targetWidth, dims.targetHeight, dims.renderWidth, dims.renderHeight);
+            const renderer = createDedicatedRenderer(dims.targetWidth, dims.targetHeight, dims.renderWidth, dims.renderHeight);
             await yieldToUi();
             const targetT = isStatic ? 0 : timeRef.current;
             let canvas: HTMLCanvasElement | null = null;
             if (glslInfoRef.current?.usesFeedback || glslInfoRef.current?.usesMultiPass) {
-              for (let w = 0; w < 6; w++) {
-                canvas = renderAt(Math.max(0, targetT - (5 - w) * (1 / srcFps)));
+              for (let w = 0; w < 5; w++) {
+                canvas = renderer.renderSync(Math.max(0, targetT - (5 - w) * (1 / effFps)));
                 await yieldToUi();
               }
+              canvas = renderer.renderAsync
+                ? await renderer.renderAsync(targetT, (detail) =>
+                    job.update({
+                      status: detail === 'Post-processing' ? 'postprocessing' : 'rendering',
+                      progress: detail === 'Post-processing' ? 62 : 48,
+                      detail: detail === 'Post-processing' ? undefined : detail,
+                    })
+                  )
+                : renderer.renderSync(targetT);
             } else {
-              canvas = renderAt(targetT);
+              canvas = renderer.renderAsync
+                ? await renderer.renderAsync(targetT, (detail) =>
+                    job.update({
+                      status: detail === 'Post-processing' ? 'postprocessing' : 'rendering',
+                      progress: detail === 'Post-processing' ? 62 : 45,
+                      detail: detail === 'Post-processing' ? undefined : detail,
+                    })
+                  )
+                : renderer.renderSync(targetT);
             }
             if (!canvas) throw new Error('Offscreen canvas unavailable.');
-            job.update({ status: 'encoding', progress: 72 });
+            job.update({ status: 'encoding', progress: 76, detail: undefined });
             await yieldToUi();
-            const res = await encodeRasterFromCanvas(canvas, format);
+            const res = await encodeRasterFromCanvas(canvas, format, {
+              quality: effImageQuality,
+              backgroundColor: effBgColor,
+            });
             job.update({ status: 'saving', progress: 92 });
             const saved = await platform.files.saveFile({
               filename: `${base}.${res.ext}`,
@@ -2351,7 +2526,11 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             });
             job.complete(saved.filename, saved.byteSize);
           } else if (format === 'svg') {
-            job.update({ status: 'rendering', progress: 45 });
+            job.update({
+              status: 'rendering',
+              progress: 45,
+              detail: separatePostPass ? 'Main pass' : inlineRenderDetail,
+            });
             const dims = resolveDims(false);
             const targetT = isStatic ? 0 : timeRef.current;
             let res;
@@ -2371,16 +2550,33 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                       programName
                     );
             } else {
-              const renderAt = createDedicatedRenderer(dims.targetWidth, dims.targetHeight, dims.renderWidth, dims.renderHeight);
+              const renderer = createDedicatedRenderer(dims.targetWidth, dims.targetHeight, dims.renderWidth, dims.renderHeight);
               await yieldToUi();
               let c: HTMLCanvasElement | null = null;
               if (glslInfoRef.current?.usesFeedback || glslInfoRef.current?.usesMultiPass) {
-                for (let w = 0; w < 6; w++) {
-                  c = renderAt(Math.max(0, targetT - (5 - w) * (1 / srcFps)));
+                for (let w = 0; w < 5; w++) {
+                  c = renderer.renderSync(Math.max(0, targetT - (5 - w) * (1 / effFps)));
                   await yieldToUi();
                 }
+                c = renderer.renderAsync
+                  ? await renderer.renderAsync(targetT, (detail) =>
+                      job.update({
+                        status: detail === 'Post-processing' ? 'postprocessing' : 'rendering',
+                        progress: detail === 'Post-processing' ? 68 : 50,
+                        detail: detail === 'Post-processing' ? undefined : detail,
+                      })
+                    )
+                  : renderer.renderSync(targetT);
               } else {
-                c = renderAt(targetT);
+                c = renderer.renderAsync
+                  ? await renderer.renderAsync(targetT, (detail) =>
+                      job.update({
+                        status: detail === 'Post-processing' ? 'postprocessing' : 'rendering',
+                        progress: detail === 'Post-processing' ? 68 : 50,
+                        detail: detail === 'Post-processing' ? undefined : detail,
+                      })
+                    )
+                  : renderer.renderSync(targetT);
               }
               if (!c) throw new Error('Offscreen canvas unavailable.');
               res = encodeRasterWrappedSvg(c, programName);
@@ -2392,9 +2588,14 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             });
             job.complete(saved.filename, saved.byteSize);
           } else if (format === 'wav') {
-            if (!audioBufferRef.current) throw new Error('Audio buffer unavailable.');
-            job.update({ status: 'encoding', progress: 60 });
-            const res = encodeWav(audioBufferRef.current, srcSampleRate);
+            const audio = prepareAudioBuffer(true);
+            if (!audio) throw new Error('Audio buffer unavailable.');
+            job.update({
+              status: 'encoding',
+              progress: 60,
+              detail: hasAudioPostWork ? `Post · ${audio.sr} Hz` : `${audio.sr} Hz`,
+            });
+            const res = encodeWav(audio.buf, audio.sr);
             const saved = await platform.files.saveFile({
               filename: `${base}.${res.ext}`,
               content: res.blob,
@@ -2402,13 +2603,15 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             });
             job.complete(saved.filename, saved.byteSize);
           } else if (format === 'mp3') {
-            if (!audioBufferRef.current) throw new Error('Audio buffer unavailable.');
-            job.update({ status: 'encoding', progress: 5 });
+            const audio = prepareAudioBuffer(true);
+            if (!audio) throw new Error('Audio buffer unavailable.');
+            const mp3Detail = hasAudioPostWork ? `Post · ${effMp3Bitrate} kbps` : `${effMp3Bitrate} kbps`;
+            job.update({ status: 'encoding', progress: 5, detail: mp3Detail });
             const res = await encodeMp3(
-              audioBufferRef.current,
-              srcSampleRate,
-              320,
-              (pct) => job.update({ status: 'encoding', progress: pct }),
+              audio.buf,
+              audio.sr,
+              effMp3Bitrate,
+              (pct) => job.update({ status: 'encoding', progress: pct, detail: mp3Detail }),
               job.signal
             );
             const saved = await platform.files.saveFile({
@@ -2419,13 +2622,14 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             job.complete(saved.filename, saved.byteSize);
           } else if (format === 'csv') {
             job.update({ status: 'encoding', progress: 55 });
+            const audio = domain !== 'curve' ? prepareAudioBuffer(true) : null;
             const res =
               domain === 'curve'
                 ? encodeCurveCsv(
                     executor.renderCurvePoints(720, isStatic ? 0 : timeRef.current, params)
                   )
-                : audioBufferRef.current
-                ? encodeAudioCsv(audioBufferRef.current, srcSampleRate)
+                : audio
+                ? encodeAudioCsv(audio.buf, audio.sr)
                 : null;
             if (!res) throw new Error('No tabular data available for CSV export.');
             const saved = await platform.files.saveFile({
@@ -2436,24 +2640,44 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             job.complete(saved.filename, saved.byteSize);
           } else if (format === 'mp4' || format === 'webm') {
             const dims = resolveDims(true);
-            const vidDur = Math.max(0.5, isStatic ? Math.min(2.0, srcDuration) : srcDuration);
-            job.update({ status: 'rendering', progress: 2 });
-            const renderAt = createDedicatedRenderer(dims.targetWidth, dims.targetHeight, dims.renderWidth, dims.renderHeight, true);
+            const vidStart = hasExplicitRange ? clampedRange.start : 0;
+            const vidDur = hasExplicitRange
+              ? Math.max(0.5, clampedRange.duration)
+              : Math.max(0.5, isStatic ? Math.min(2.0, srcDuration) : srcDuration);
+            const vidAudio = includeAudio && hasAudio ? prepareAudioBuffer(true) : null;
+            job.update({
+              status: 'rendering',
+              progress: 2,
+              detail: separatePostPass ? 'Main pass' : inlineRenderDetail,
+            });
+            const renderer = createDedicatedRenderer(dims.targetWidth, dims.targetHeight, dims.renderWidth, dims.renderHeight, true);
             await yieldToUi();
             const res = await exportVideo({
               format,
               width: dims.targetWidth,
               height: dims.targetHeight,
-              fps: srcFps,
+              fps: effFps,
+              startTime: vidStart,
               duration: vidDur,
-              quality: override?.quality ?? 'high',
-              audioBuffer: hasAudio ? audioBufferRef.current : null,
-              sampleRate: srcSampleRate,
-              renderFrameAt: renderAt,
+              quality: settings.quality ?? 'high',
+              hardwareAcceleration: settings.hardwareAcceleration,
+              scaleFilter,
+              backgroundColor: effBgColor,
+              audioBuffer: vidAudio?.buf ?? null,
+              sampleRate: vidAudio?.sr ?? effSampleRate,
+              renderFrameAt: renderer.renderSync,
+              asyncRenderFrameAt: renderer.renderAsync,
               signal: job.signal,
-              onProgress: (pct) => job.update({ status: pct > 88 ? 'encoding' : 'rendering', progress: pct }),
+              onProgress: (pct, detail) => {
+                const isPost = detail === 'Post-processing';
+                job.update({
+                  status: isPost ? 'postprocessing' : pct > 88 ? 'encoding' : 'rendering',
+                  progress: pct,
+                  detail: isPost ? undefined : detail ?? (pct <= 88 ? inlineRenderDetail : undefined),
+                });
+              },
             });
-            job.update({ status: 'saving', progress: 99 });
+            job.update({ status: 'saving', progress: 99, detail: undefined });
             const saved = await platform.files.saveFile({
               filename: `${base}.${res.ext}`,
               content: res.blob,
@@ -2470,16 +2694,22 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             });
             job.complete(saved.filename, saved.byteSize);
           } else if (format === 'gif') {
-            job.update({ status: 'rendering', progress: 4 });
+            const gifStart = hasExplicitRange ? clampedRange.start : 0;
+            const gifDur = hasExplicitRange
+              ? Math.max(0.5, clampedRange.duration)
+              : Math.max(0.5, isStatic ? 1.5 : loopDuration);
+            job.update({ status: 'rendering', progress: 4, detail: inlineRenderDetail });
             const dims = resolveDims(false);
-            const renderAt = createDedicatedRenderer(dims.targetWidth, dims.targetHeight, dims.renderWidth, dims.renderHeight);
+            const renderer = createDedicatedRenderer(dims.targetWidth, dims.targetHeight, dims.renderWidth, dims.renderHeight);
             await yieldToUi();
             const res = await exportAnimatedGif({
               width: dims.targetWidth,
               height: dims.targetHeight,
-              fps: Math.min(16, srcFps),
-              duration: Math.max(0.5, isStatic ? 1.5 : loopDuration),
-              renderFrameAt: renderAt,
+              fps: Math.min(24, effFps),
+              startTime: gifStart,
+              duration: gifDur,
+              backgroundColor: effBgColor,
+              renderFrameAt: renderer.renderSync,
               signal: job.signal,
               onProgress: (pct) => job.update({ status: pct > 65 ? 'encoding' : 'rendering', progress: pct }),
             });
@@ -2490,16 +2720,22 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             });
             job.complete(saved.filename, saved.byteSize);
           } else if (format === 'spritesheet') {
+            const sheetStart = hasExplicitRange ? clampedRange.start : 0;
+            const sheetDur = hasExplicitRange
+              ? Math.max(0.5, clampedRange.duration)
+              : Math.max(0.5, isStatic ? 1.0 : loopDuration);
             job.update({ status: 'rendering', progress: 4 });
             const dims = resolveDims(false);
-            const renderAt = createDedicatedRenderer(dims.targetWidth, dims.targetHeight, dims.renderWidth, dims.renderHeight);
+            const renderer = createDedicatedRenderer(dims.targetWidth, dims.targetHeight, dims.renderWidth, dims.renderHeight);
             await yieldToUi();
             const res = await exportSpriteSheet({
               width: dims.targetWidth,
               height: dims.targetHeight,
-              duration: Math.max(0.5, isStatic ? 1.0 : loopDuration),
-              frameCount: 16,
-              renderFrameAt: renderAt,
+              startTime: sheetStart,
+              duration: sheetDur,
+              frameCount: effSpriteFrames,
+              backgroundColor: effBgColor,
+              renderFrameAt: renderer.renderSync,
               signal: job.signal,
               onProgress: (pct) => job.update({ status: pct > 90 ? 'encoding' : 'rendering', progress: pct }),
             });
@@ -2891,7 +3127,9 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
         >
           {!executor ? (
             <div className="text-center text-sm" style={{ color: 'var(--text-muted)' }}>
-              Fix compile diagnostics to synthesize output.
+              {isLoadingCompiler
+                ? 'Loading compiler…'
+                : 'Fix compile diagnostics to synthesize output.'}
             </div>
           ) : (
             <div className="relative max-w-full max-h-full flex items-center justify-center">

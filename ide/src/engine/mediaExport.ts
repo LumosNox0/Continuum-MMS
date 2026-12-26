@@ -15,7 +15,16 @@ export function resampleLinear(
   fromRate: number,
   toRate: number
 ): Float32Array {
-  if (fromRate === toRate || samples.length <= 1) return samples;
+  if (
+    !Number.isFinite(fromRate) ||
+    !Number.isFinite(toRate) ||
+    fromRate <= 0 ||
+    toRate <= 0 ||
+    fromRate === toRate ||
+    samples.length <= 1
+  ) {
+    return samples;
+  }
   const ratio = fromRate / toRate;
   const outLen = Math.max(1, Math.floor(samples.length / ratio));
   const out = new Float32Array(outLen);
@@ -193,22 +202,34 @@ export function encodeWav(samples: Float32Array, sampleRate: number): ExportResu
   };
 }
 
+export interface RasterEncodeOptions {
+  quality?: number; // 0.1..1.0 for jpg/webp
+  backgroundColor?: string;
+}
+
 export function encodeRasterFromCanvas(
   canvas: HTMLCanvasElement,
-  format: 'png' | 'jpg' | 'webp'
+  format: 'png' | 'jpg' | 'webp',
+  opts?: RasterEncodeOptions
 ): Promise<ExportResult> {
   const mime =
     format === 'jpg' ? 'image/jpeg' : format === 'webp' ? 'image/webp' : 'image/png';
-  const quality = format === 'png' ? undefined : format === 'webp' ? 0.98 : 0.97;
+  const clampedQ =
+    opts?.quality !== undefined && Number.isFinite(opts.quality)
+      ? Math.max(0.1, Math.min(1, opts.quality))
+      : undefined;
+  const quality = format === 'png' ? undefined : clampedQ ?? (format === 'webp' ? 0.98 : 0.97);
 
   let targetCanvas = canvas;
-  if (format === 'jpg') {
+  if (format === 'jpg' || (opts?.backgroundColor && opts.backgroundColor !== 'transparent')) {
     const off = document.createElement('canvas');
     off.width = canvas.width;
     off.height = canvas.height;
     const ctx = off.getContext('2d');
     if (ctx) {
-      ctx.fillStyle = '#090d14';
+      ctx.fillStyle = opts?.backgroundColor && opts.backgroundColor !== 'transparent'
+        ? opts.backgroundColor
+        : '#090d14';
       ctx.fillRect(0, 0, off.width, off.height);
       ctx.drawImage(canvas, 0, 0);
       targetCanvas = off;
@@ -281,11 +302,135 @@ export function encodeCurveSvg(
 }
 
 export type VideoQualityPreset = 'balanced' | 'high' | 'master';
+export type PostProcessMode = 'inline' | 'after' | 'off';
+export type HardwareAccelerationMode = 'auto' | 'prefer-hardware' | 'prefer-software';
+export type ScaleFilterMode = 'high' | 'pixelated';
 
 export interface ExportResolutionOverride {
-  preset: 'source' | '1080p' | '1440p' | '4k' | '2x';
+  preset: 'source' | '1080p' | '1440p' | '4k' | '2x' | 'custom';
   supersample: 1 | 2 | 4;
   quality?: VideoQualityPreset;
+  customWidth?: number;
+  customHeight?: number;
+  lockAspect?: boolean;
+}
+
+export interface RenderExportSettings extends ExportResolutionOverride {
+  postProcessMode: PostProcessMode;
+  applyAudioPost: boolean;
+  includeAudio: boolean;
+  audioSampleRate: 22050 | 44100 | 48000 | null; // null = use program default
+  mp3Bitrate: 128 | 192 | 256 | 320;
+  hardwareAcceleration: HardwareAccelerationMode;
+  scaleFilter: ScaleFilterMode;
+  imageQuality: number; // 0.5..1.0
+  backgroundColor: string;
+  transparentBg: boolean;
+  fps: number | null; // null = use program default
+  rangeStart: number | null; // null = 0
+  rangeEnd: number | null; // null = program duration
+  spriteFrames: number;
+  exposure: number; // 0.25..4.0
+  gamma: number; // 0.5..2.5
+  filenameBase: string;
+}
+
+export const DEFAULT_RENDER_EXPORT_SETTINGS: RenderExportSettings = {
+  preset: 'source',
+  supersample: 1,
+  quality: 'high',
+  customWidth: 1920,
+  customHeight: 1080,
+  lockAspect: true,
+  postProcessMode: 'inline',
+  applyAudioPost: true,
+  includeAudio: true,
+  audioSampleRate: null,
+  mp3Bitrate: 320,
+  hardwareAcceleration: 'auto',
+  scaleFilter: 'high',
+  imageQuality: 0.96,
+  backgroundColor: '#090d14',
+  transparentBg: false,
+  fps: null,
+  rangeStart: null,
+  rangeEnd: null,
+  spriteFrames: 16,
+  exposure: 1,
+  gamma: 1,
+  filenameBase: '',
+};
+
+export interface ClampedRenderRange {
+  start: number;
+  end: number;
+  duration: number;
+}
+
+export function clampRenderRange(
+  rangeStart: number | null | undefined,
+  rangeEnd: number | null | undefined,
+  programDuration: number
+): ClampedRenderRange {
+  const maxDur = Number.isFinite(programDuration) && programDuration > 0 ? programDuration : 1;
+  const rawStart = rangeStart !== null && rangeStart !== undefined && Number.isFinite(rangeStart) ? rangeStart : 0;
+  const rawEnd = rangeEnd !== null && rangeEnd !== undefined && Number.isFinite(rangeEnd) ? rangeEnd : maxDur;
+  const start = Math.max(0, Math.min(Math.max(0, maxDur - 0.1), rawStart));
+  const end = Math.max(start + 0.1, Math.min(maxDur, rawEnd));
+  return {
+    start,
+    end,
+    duration: Math.max(0.1, end - start),
+  };
+}
+
+export function estimateExportSizeBytes(
+  format: ExportFormatId,
+  width: number,
+  height: number,
+  fps: number,
+  duration: number,
+  settings: Partial<RenderExportSettings>,
+  sampleRate = 44100
+): number | null {
+  const dur = Math.max(0.1, Number.isFinite(duration) ? duration : 1);
+  const w = Math.max(1, Number.isFinite(width) ? width : 640);
+  const h = Math.max(1, Number.isFinite(height) ? height : 360);
+  const safeFps = Math.max(1, Number.isFinite(fps) ? fps : 30);
+  const rawSr = settings.audioSampleRate ?? sampleRate;
+  const sr = Number.isFinite(rawSr) && rawSr > 0 ? rawSr : 44100;
+  if (format === 'mp4' || format === 'webm') {
+    const bps = computeVideoBitrate(w, h, safeFps, format, settings.quality ?? 'high');
+    const audioBps = settings.includeAudio === false ? 0 : settings.quality === 'master' ? 256_000 : 192_000;
+    return Math.round(((bps + audioBps) * dur) / 8);
+  }
+  if (format === 'wav') {
+    return 44 + Math.round(sr * dur * 2);
+  }
+  if (format === 'mp3') {
+    const rawKbps = settings.mp3Bitrate ?? 320;
+    const kbps = Number.isFinite(rawKbps) && rawKbps > 0 ? rawKbps : 320;
+    return Math.round((kbps * 1000 * dur) / 8);
+  }
+  if (format === 'png') {
+    return Math.round(w * h * 1.4);
+  }
+  if (format === 'jpg' || format === 'webp') {
+    const qRaw = settings.imageQuality ?? 0.96;
+    const q = Math.max(0.1, Math.min(1, Number.isFinite(qRaw) ? qRaw : 0.96));
+    const factor = format === 'webp' ? 0.25 + q * 0.45 : 0.3 + q * 0.6;
+    return Math.round(w * h * factor);
+  }
+  if (format === 'gif') {
+    const frames = Math.min(150, Math.max(2, Math.round(Math.min(8, dur) * Math.min(20, Math.max(6, safeFps)))));
+    return Math.round(frames * Math.min(w * h, 640 * 360) * 0.14);
+  }
+  if (format === 'spritesheet') {
+    const rawCount = settings.spriteFrames ?? 16;
+    const count = Math.max(4, Math.min(36, Math.round(Number.isFinite(rawCount) ? rawCount : 16)));
+    return Math.round(count * 320 * 240 * 0.65);
+  }
+  return null;
 }
 
 export interface ComputedExportDims {
@@ -309,15 +454,20 @@ export function computeExportDimensions(
   maxGpuDim = 4096,
   forceEven = false
 ): ComputedExportDims {
-  const sw = Math.max(16, Math.round(sourceWidth));
-  const sh = Math.max(16, Math.round(sourceHeight));
+  const sw = Math.max(16, Math.round(Number.isFinite(sourceWidth) && sourceWidth > 0 ? sourceWidth : 640));
+  const sh = Math.max(16, Math.round(Number.isFinite(sourceHeight) && sourceHeight > 0 ? sourceHeight : 360));
   const aspect = sw / sh;
   const preset = override?.preset ?? 'source';
   const requestedSs: 1 | 2 | 4 = override?.supersample ?? 1;
 
   let tw = sw;
   let th = sh;
-  if (preset === '2x') {
+  if (preset === 'custom') {
+    const cw = override?.customWidth && Number.isFinite(override.customWidth) ? Math.round(override.customWidth) : sw;
+    const ch = override?.customHeight && Number.isFinite(override.customHeight) ? Math.round(override.customHeight) : sh;
+    tw = Math.max(16, cw);
+    th = Math.max(16, ch);
+  } else if (preset === '2x') {
     tw = sw * 2;
     th = sh * 2;
   } else if (preset === '1080p' || preset === '1440p' || preset === '4k') {
@@ -335,7 +485,8 @@ export function computeExportDimensions(
     }
   }
 
-  const maxAllowed = Math.max(256, Math.min(8192, Math.floor(maxGpuDim)));
+  const safeGpuDim = Number.isFinite(maxGpuDim) && maxGpuDim > 0 ? maxGpuDim : 4096;
+  const maxAllowed = Math.max(256, Math.min(8192, Math.floor(safeGpuDim)));
   let clampedByGpu = false;
   if (tw > maxAllowed || th > maxAllowed) {
     const s = Math.min(maxAllowed / tw, maxAllowed / th);
@@ -545,14 +696,33 @@ export function computeVideoBitrate(
       : 0.25;
   const minBps = quality === 'master' ? 8_000_000 : quality === 'balanced' ? 2_500_000 : 5_000_000;
   const maxBps = quality === 'master' ? 180_000_000 : quality === 'balanced' ? 45_000_000 : 120_000_000;
+  const safeW = Number.isFinite(width) && width > 0 ? width : 640;
+  const safeH = Number.isFinite(height) && height > 0 ? height : 360;
+  const safeFps = Number.isFinite(fps) && fps > 0 ? fps : 30;
   // Slightly temper scaling at high frame rates while preserving crisp per-frame fidelity
-  const raw = Math.max(1, width) * Math.max(1, height) * Math.pow(Math.max(1, fps), 0.92) * bppBase;
+  const raw = safeW * safeH * Math.pow(safeFps, 0.92) * bppBase;
   return Math.round(Math.max(minBps, Math.min(maxBps, raw)));
 }
 
+function getMp4MuxerVideoCodec(codec: string): 'avc' | 'hevc' | 'vp9' | 'av1' {
+  if (codec.startsWith('hvc1') || codec.startsWith('hev1')) return 'hevc';
+  if (codec.startsWith('vp09') || codec.startsWith('vp9')) return 'vp9';
+  if (codec.startsWith('av01')) return 'av1';
+  return 'avc';
+}
+
+function formatVideoCodecLabel(codec: string): string {
+  if (codec.startsWith('hvc1') || codec.startsWith('hev1')) return 'HEVC';
+  if (codec.startsWith('vp09') || codec.startsWith('vp9')) return 'VP9';
+  if (codec === 'vp8') return 'VP8';
+  if (codec.startsWith('av01')) return 'AV1';
+  return 'H.264';
+}
+
 /**
- * Ordered WebCodecs codec candidates favoring H.264 High/Main Profile at a level
- * capable of the requested resolution (up to 4K/8K) and VP9 before VP8.
+ * Ordered WebCodecs codec candidates favoring H.264 High/Main/Constrained Baseline/Baseline
+ * at a level capable of the requested resolution & frame rate (up to 4K/8K), followed by
+ * MP4-compatible HEVC, VP9, and AV1 fallbacks when H.264 is unavailable in the runtime.
  */
 export function pickVideoCodecCandidates(
   format: 'mp4' | 'webm',
@@ -571,25 +741,55 @@ export function pickVideoCodecCandidates(
     }
     return ['vp09.00.41.08', 'vp09.00.40.08', 'vp09.00.31.08', 'vp09.00.51.08', 'vp8'];
   }
-  // H.264 High (64) -> Main (4d) -> Baseline (42) at appropriate levels
+  // H.264 High (64) -> Main (4d) -> Constrained Baseline (42e0) -> Baseline (4200)
+  // OpenH264 software encoders commonly expose Constrained Baseline/Baseline only.
   if (pixels > 3840 * 2160 || lumaRate > 530_000_000) {
     return [
       'avc1.64003c', // High L6.0
       'avc1.640034', // High L5.2
       'avc1.640033', // High L5.1
+      'avc1.4d003c', // Main L6.0
       'avc1.4d0034', // Main L5.2
       'avc1.4d0033', // Main L5.1
+      'avc1.42e03c', // Constrained Baseline L6.0
+      'avc1.42e034', // Constrained Baseline L5.2
+      'avc1.42003c', // Baseline L6.0
+      'avc1.420034', // Baseline L5.2
+      'hvc1.1.6.L153.B0', // HEVC Main L5.1
+      'hev1.1.6.L153.B0',
+      'hvc1.1.6.L180.B0', // HEVC Main L6.0
+      'vp09.00.52.08',
+      'vp09.00.51.08',
+      'av01.0.13M.08',
+      'av01.0.12M.08',
     ];
   }
   if (pixels > 1920 * 1088 || lumaRate > 125_000_000) {
     return [
-      'avc1.640034', // High L5.2 (4K60)
-      'avc1.640033', // High L5.1 (4K30)
+      'avc1.640034', // High L5.2 (4K60 / 1440p60)
+      'avc1.640033', // High L5.1 (1440p60 / 4K30)
+      'avc1.64003c', // High L6.0
       'avc1.640032', // High L5.0
       'avc1.4d0034', // Main L5.2
       'avc1.4d0033', // Main L5.1
+      'avc1.4d003c', // Main L6.0
       'avc1.4d0032', // Main L5.0
+      'avc1.42e034', // Constrained Baseline L5.2 (OpenH264)
+      'avc1.42e033', // Constrained Baseline L5.1 (OpenH264)
+      'avc1.420034', // Baseline L5.2
       'avc1.420033', // Baseline L5.1
+      'avc1.420032', // Baseline L5.0
+      'hvc1.1.6.L150.B0', // HEVC Main L5.0 (1440p60/4K30)
+      'hvc1.1.6.L153.B0', // HEVC Main L5.1 (4K60)
+      'hev1.1.6.L150.B0',
+      'hev1.1.6.L153.B0',
+      'vp09.00.51.08', // VP9 inside MP4 (broad software support)
+      'vp09.00.50.08',
+      'vp09.00.52.08',
+      'vp09.00.41.08',
+      'av01.0.09M.08', // AV1 Main L4.1 (1440p30/1080p60)
+      'av01.0.12M.08', // AV1 Main L5.0 (1440p60/4K30)
+      'av01.0.13M.08', // AV1 Main L5.1 (4K60)
     ];
   }
   return [
@@ -598,8 +798,16 @@ export function pickVideoCodecCandidates(
     'avc1.640033', // High L5.1
     'avc1.4d002a', // Main L4.2
     'avc1.4d0028', // Main L4.0
+    'avc1.42e02a', // Constrained Baseline L4.2
+    'avc1.42e028', // Constrained Baseline L4.0
     'avc1.42002a', // Baseline L4.2
     'avc1.42001f', // Baseline L3.1
+    'hvc1.1.6.L123.B0', // HEVC Main L4.1
+    'hvc1.1.6.L120.B0', // HEVC Main L4.0
+    'vp09.00.41.08',
+    'vp09.00.40.08',
+    'av01.0.08M.08',
+    'av01.0.09M.08',
   ];
 }
 
@@ -609,11 +817,16 @@ export interface VideoExportOptions {
   height: number;
   fps: number;
   duration: number;
+  startTime?: number;
   quality?: VideoQualityPreset;
+  hardwareAcceleration?: HardwareAccelerationMode;
+  scaleFilter?: ScaleFilterMode;
+  backgroundColor?: string;
   renderFrameAt: (time: number) => HTMLCanvasElement | null;
+  asyncRenderFrameAt?: (time: number, onPhase?: (phase: string) => void) => Promise<HTMLCanvasElement | null>;
   audioBuffer?: Float32Array | null;
   sampleRate?: number;
-  onProgress?: (pct: number) => void;
+  onProgress?: (pct: number, detail?: string) => void;
   signal?: AbortSignal;
 }
 
@@ -656,6 +869,8 @@ export async function exportVideo(opts: VideoExportOptions): Promise<ExportResul
 
   let stageCanvas: HTMLCanvasElement | null = null;
   let stageCtx: CanvasRenderingContext2D | null = null;
+  const startTime = opts.startTime !== undefined && Number.isFinite(opts.startTime) ? Math.max(0, opts.startTime) : 0;
+  const bgFill = opts.backgroundColor && opts.backgroundColor !== 'transparent' ? opts.backgroundColor : '#090d14';
   const ensureStage = () => {
     if (!stageCanvas) {
       stageCanvas = document.createElement('canvas');
@@ -663,8 +878,9 @@ export async function exportVideo(opts: VideoExportOptions): Promise<ExportResul
       stageCanvas.height = evenH;
       stageCtx = stageCanvas.getContext('2d');
       if (!stageCtx) throw new Error('Unable to create offscreen canvas for video export.');
-      stageCtx.imageSmoothingEnabled = true;
-      stageCtx.imageSmoothingQuality = 'high';
+      const smooth = opts.scaleFilter !== 'pixelated';
+      stageCtx.imageSmoothingEnabled = smooth;
+      stageCtx.imageSmoothingQuality = smooth ? 'high' : 'low';
     }
     return { canvas: stageCanvas, ctx: stageCtx! };
   };
@@ -679,19 +895,25 @@ export async function exportVideo(opts: VideoExportOptions): Promise<ExportResul
     );
   }
 
-  const renderFrameSource = (t: number): HTMLCanvasElement => {
-    const srcCanvas = opts.renderFrameAt(t);
+  const wrapCanvas = (srcCanvas: HTMLCanvasElement | null): HTMLCanvasElement => {
     if (!srcCanvas) {
       throw new Error('Frame renderer returned no canvas.');
     }
     if (srcCanvas.width !== evenW || srcCanvas.height !== evenH) {
       const st = ensureStage();
-      st.ctx.fillStyle = '#090d14';
+      st.ctx.fillStyle = bgFill;
       st.ctx.fillRect(0, 0, evenW, evenH);
       st.ctx.drawImage(srcCanvas, 0, 0, evenW, evenH);
       return st.canvas;
     }
     return srcCanvas;
+  };
+
+  const renderFrameSource = async (t: number, onPhase?: (phase: string) => void): Promise<HTMLCanvasElement> => {
+    const srcCanvas = opts.asyncRenderFrameAt
+      ? await opts.asyncRenderFrameAt(t, onPhase)
+      : opts.renderFrameAt(t);
+    return wrapCanvas(srcCanvas);
   };
 
   const waitForEncoderQueue = async (
@@ -752,49 +974,93 @@ export async function exportVideo(opts: VideoExportOptions): Promise<ExportResul
 
   const probeVideoConfig = async (
     preferSoftware: boolean
-  ): Promise<{ config: VideoEncoderConfig; codec: string } | null> => {
+  ): Promise<{ config: VideoEncoderConfig; codec: string; usedSoftware: boolean } | null> => {
     const candidates = pickVideoCodecCandidates(opts.format, evenW, evenH, fps);
-    const bitrateTiers = [targetBitrate, Math.round(targetBitrate * 0.6)];
+    const rawTiers = [
+      targetBitrate,
+      Math.round(targetBitrate * 0.6),
+      Math.min(targetBitrate, 25_000_000),
+      Math.min(targetBitrate, 12_000_000),
+    ];
+    const bitrateTiers = Array.from(
+      new Set(rawTiers.map((b) => Math.max(2_000_000, Math.round(b))))
+    ).sort((a, b) => b - a);
 
-    for (const codec of candidates) {
-      for (const br of bitrateTiers) {
-        const baseHw = preferSoftware ? { hardwareAcceleration: 'prefer-software' as const } : {};
-        const configs: VideoEncoderConfig[] = [
-          {
-            codec,
-            width: evenW,
-            height: evenH,
-            bitrate: br,
-            framerate: fps,
-            latencyMode: 'quality',
-            bitrateMode: 'variable',
-            ...baseHw,
-            ...(opts.format === 'mp4' ? { avc: { format: 'avc' as const } } : {}),
-          },
-          {
-            codec,
-            width: evenW,
-            height: evenH,
-            bitrate: br,
-            framerate: fps,
-            ...baseHw,
-            ...(opts.format === 'mp4' ? { avc: { format: 'avc' as const } } : {}),
-          },
-        ];
-        for (const cfg of configs) {
-          try {
-            const sup = await VideoEncoder.isConfigSupported(cfg);
-            if (sup.supported) {
-              const resolved = sup.config ?? cfg;
-              return {
-                config: preferSoftware
-                  ? { ...resolved, hardwareAcceleration: 'prefer-software' }
-                  : resolved,
+    const hwModes: Array<'default' | 'prefer-hardware' | 'prefer-software'> = preferSoftware
+      ? ['prefer-software']
+      : opts.hardwareAcceleration === 'prefer-hardware'
+      ? ['prefer-hardware']
+      : ['default', 'prefer-hardware', 'prefer-software'];
+
+    // Group MP4 codecs by family so H.264 (even in software) is preferred over HEVC/VP9/AV1
+    const familyGroups: string[][] =
+      opts.format === 'mp4'
+        ? [
+            candidates.filter((c) => c.startsWith('avc')),
+            candidates.filter((c) => c.startsWith('hvc') || c.startsWith('hev')),
+            candidates.filter((c) => c.startsWith('vp09') || c.startsWith('vp9')),
+            candidates.filter((c) => c.startsWith('av01')),
+          ].filter((g) => g.length > 0)
+        : [candidates];
+
+    for (const family of familyGroups) {
+      for (const hwMode of hwModes) {
+        const baseHw: Partial<VideoEncoderConfig> =
+          hwMode === 'prefer-software'
+            ? { hardwareAcceleration: 'prefer-software' }
+            : hwMode === 'prefer-hardware'
+            ? { hardwareAcceleration: 'prefer-hardware' }
+            : {};
+        for (const codec of family) {
+          const isAvc = codec.startsWith('avc');
+          const isHevc = codec.startsWith('hvc') || codec.startsWith('hev');
+          const codecExtra: Partial<VideoEncoderConfig> =
+            opts.format === 'mp4' && isAvc
+              ? { avc: { format: 'avc' as const } }
+              : opts.format === 'mp4' && isHevc
+              ? ({ hevc: { format: 'hevc' } } as Partial<VideoEncoderConfig>)
+              : {};
+          for (const br of bitrateTiers) {
+            const configs: VideoEncoderConfig[] = [
+              {
                 codec,
-              };
+                width: evenW,
+                height: evenH,
+                bitrate: br,
+                framerate: fps,
+                latencyMode: 'quality',
+                bitrateMode: 'variable',
+                ...baseHw,
+                ...codecExtra,
+              },
+              {
+                codec,
+                width: evenW,
+                height: evenH,
+                bitrate: br,
+                framerate: fps,
+                ...baseHw,
+                ...codecExtra,
+              },
+            ];
+            for (const cfg of configs) {
+              try {
+                const sup = await VideoEncoder.isConfigSupported(cfg);
+                if (sup.supported) {
+                  const resolved = sup.config ?? cfg;
+                  return {
+                    config:
+                      hwMode === 'prefer-software'
+                        ? { ...resolved, hardwareAcceleration: 'prefer-software' }
+                        : resolved,
+                    codec,
+                    usedSoftware: hwMode === 'prefer-software',
+                  };
+                }
+              } catch {
+                // Try next config variant
+              }
             }
-          } catch {
-            // Try next config variant
           }
         }
       }
@@ -807,41 +1073,48 @@ export async function exportVideo(opts: VideoExportOptions): Promise<ExportResul
     const videoSelection = await probeVideoConfig(preferSoftware);
     if (!videoSelection) {
       throw new Error(
-        `No supported ${opts.format.toUpperCase()} encoder found for ${evenW}×${evenH} @ ${fps} fps. Try a lower resolution or switch between MP4 and WebM.`
+        `No supported ${opts.format.toUpperCase()} encoder found for ${evenW}×${evenH} @ ${fps} fps (tried H.264, HEVC, VP9, and AV1). Try lowering resolution or FPS, or switch between MP4 and WebM.`
       );
     }
-    const { config: chosenConfig, codec: chosenCodec } = videoSelection;
+    const { config: chosenConfig, codec: chosenCodec, usedSoftware } = videoSelection;
+    const codecLabel = formatVideoCodecLabel(chosenCodec);
+    const mp4VideoCodec = getMp4MuxerVideoCodec(chosenCodec);
 
     let useAudio = false;
     const audioSr = opts.sampleRate ?? 44100;
     const hasAudioInput = Boolean(opts.audioBuffer && opts.audioBuffer.length > 0);
-    const audioCodec = opts.format === 'mp4' ? 'mp4a.40.2' : 'opus';
+    let chosenAudioCodec: 'mp4a.40.2' | 'opus' = opts.format === 'mp4' ? 'mp4a.40.2' : 'opus';
     let chosenAudioSr = opts.format === 'webm' ? 48000 : audioSr < 44100 ? 48000 : audioSr;
     let chosenAudioBitrate = quality === 'master' ? 256_000 : 192_000;
 
     if (hasAudioInput && typeof AudioEncoder !== 'undefined' && typeof AudioData !== 'undefined') {
-      const srCandidates =
-        opts.format === 'webm'
-          ? [48000]
-          : Array.from(new Set([chosenAudioSr, 44100, audioSr]));
-      const brCandidates = [chosenAudioBitrate, 192_000, 128_000];
-      audioOuter: for (const sr of srCandidates) {
-        for (const abr of brCandidates) {
-          try {
-            const aSupport = await AudioEncoder.isConfigSupported({
-              codec: audioCodec,
-              sampleRate: sr,
-              numberOfChannels: 1,
-              bitrate: abr,
-            });
-            if (aSupport.supported) {
-              useAudio = true;
-              chosenAudioSr = sr;
-              chosenAudioBitrate = abr;
-              break audioOuter;
+      const audioCodecCandidates: Array<'mp4a.40.2' | 'opus'> =
+        opts.format === 'webm' ? ['opus'] : ['mp4a.40.2', 'opus'];
+      audioOuter: for (const ac of audioCodecCandidates) {
+        const srCandidates =
+          ac === 'opus'
+            ? [48000]
+            : Array.from(new Set([audioSr < 44100 ? 48000 : audioSr, 44100, audioSr]));
+        const brCandidates = [chosenAudioBitrate, 192_000, 128_000];
+        for (const sr of srCandidates) {
+          for (const abr of brCandidates) {
+            try {
+              const aSupport = await AudioEncoder.isConfigSupported({
+                codec: ac,
+                sampleRate: sr,
+                numberOfChannels: 1,
+                bitrate: abr,
+              });
+              if (aSupport.supported) {
+                useAudio = true;
+                chosenAudioCodec = ac;
+                chosenAudioSr = sr;
+                chosenAudioBitrate = abr;
+                break audioOuter;
+              }
+            } catch {
+              // Continue probing audio configs
             }
-          } catch {
-            // Continue probing audio configs
           }
         }
       }
@@ -850,14 +1123,15 @@ export async function exportVideo(opts: VideoExportOptions): Promise<ExportResul
     const isVp9 = chosenCodec.startsWith('vp09') || chosenCodec.startsWith('vp9');
     const mp4Target = opts.format === 'mp4' ? new Mp4ArrayBufferTarget() : null;
     const webmTarget = opts.format === 'webm' ? new WebmArrayBufferTarget() : null;
+    const mp4AudioCodec: 'aac' | 'opus' = chosenAudioCodec === 'opus' ? 'opus' : 'aac';
 
     const muxer =
       opts.format === 'mp4'
         ? new Mp4Muxer({
             target: mp4Target!,
-            video: { codec: 'avc', width: evenW, height: evenH },
+            video: { codec: mp4VideoCodec, width: evenW, height: evenH, frameRate: fps },
             audio: useAudio
-              ? { codec: 'aac', sampleRate: chosenAudioSr, numberOfChannels: 1 }
+              ? { codec: mp4AudioCodec, sampleRate: chosenAudioSr, numberOfChannels: 1 }
               : undefined,
             fastStart: 'in-memory',
           })
@@ -881,13 +1155,41 @@ export async function exportVideo(opts: VideoExportOptions): Promise<ExportResul
       // Pre-render frame 0 BEFORE configuring VideoEncoder so shader compilation,
       // texture upload, or first-frame GPU warmup cannot leave the codec idle.
       throwIfAborted();
-      const firstFrameSource = renderFrameSource(0);
+      let lastDetail: string | undefined;
+      let currentFramePct = 0;
+      let lastPhasePushMs = 0;
+      const onPhase = (p: string) => {
+        const changed = p !== lastDetail;
+        lastDetail = p;
+        const now = performance.now();
+        if (changed && (now - lastPhasePushMs >= 60 || currentFramePct === 0)) {
+          opts.onProgress?.(currentFramePct, p);
+          lastPhasePushMs = now;
+        }
+      };
+      const firstFrameSource = await renderFrameSource(startTime, onPhase);
       throwIfAborted();
 
       videoEncoder = new VideoEncoder({
         output: (chunk, meta) => {
           if (opts.format === 'mp4') {
-            (muxer as Mp4Muxer<Mp4ArrayBufferTarget>).addVideoChunk(chunk, meta);
+            let safeMeta = meta;
+            if (mp4VideoCodec === 'vp9' && meta?.decoderConfig && !meta.decoderConfig.colorSpace) {
+              safeMeta = {
+                ...meta,
+                decoderConfig: {
+                  ...meta.decoderConfig,
+                  codec: meta.decoderConfig.codec || chosenCodec,
+                  colorSpace: {
+                    primaries: 'bt709',
+                    transfer: 'bt709',
+                    matrix: 'bt709',
+                    fullRange: false,
+                  },
+                },
+              };
+            }
+            (muxer as Mp4Muxer<Mp4ArrayBufferTarget>).addVideoChunk(chunk, safeMeta);
           } else {
             (muxer as WebmMuxer<WebmArrayBufferTarget>).addVideoChunk(chunk, meta);
           }
@@ -908,12 +1210,13 @@ export async function exportVideo(opts: VideoExportOptions): Promise<ExportResul
       let lastYieldMs = performance.now();
       for (let f = 0; f < totalFrames; f++) {
         throwIfAborted();
+        currentFramePct = Math.round((f / totalFrames) * videoMaxPct);
         if (f > 0) {
           await waitForEncoderQueue(videoEncoder, videoQueueLimit, () => videoEncoderError);
         } else if (videoEncoderError) {
           throw videoEncoderError;
         }
-        const frameSource = f === 0 ? firstFrameSource : renderFrameSource(f / fps);
+        const frameSource = f === 0 ? firstFrameSource : await renderFrameSource(startTime + f / fps, onPhase);
         if (videoEncoderError) throw videoEncoderError;
         const frame = new VideoFrame(frameSource, {
           timestamp: Math.round((f * 1_000_000) / fps),
@@ -925,7 +1228,10 @@ export async function exportVideo(opts: VideoExportOptions): Promise<ExportResul
         const nowMs = performance.now();
         const shouldYield = nowMs - lastYieldMs >= 20 || f === totalFrames - 1;
         if (shouldYield) {
-          opts.onProgress?.(Math.round(((f + 1) / totalFrames) * videoMaxPct));
+          opts.onProgress?.(
+            Math.round(((f + 1) / totalFrames) * videoMaxPct),
+            lastDetail ?? codecLabel
+          );
           await yieldMacrotask();
           lastYieldMs = performance.now();
         }
@@ -959,7 +1265,7 @@ export async function exportVideo(opts: VideoExportOptions): Promise<ExportResul
           },
         });
         audioEncoder.configure({
-          codec: audioCodec,
+          codec: chosenAudioCodec,
           sampleRate: chosenAudioSr,
           numberOfChannels: 1,
           bitrate: chosenAudioBitrate,
@@ -1030,8 +1336,8 @@ export async function exportVideo(opts: VideoExportOptions): Promise<ExportResul
         throw new DOMException('Export cancelled.', 'AbortError');
       }
       const primaryErr = videoEncoderError ?? audioEncoderError ?? innerErr;
-      if (!preferSoftware && isCodecReclaimedError(primaryErr)) {
-        opts.onProgress?.(0);
+      if (!usedSoftware && !preferSoftware && isCodecReclaimedError(primaryErr)) {
+        opts.onProgress?.(0, 'Retrying on CPU');
         return await encodeWithMode(true);
       }
       if (videoEncoderError) {
@@ -1049,7 +1355,7 @@ export async function exportVideo(opts: VideoExportOptions): Promise<ExportResul
     }
   };
 
-  return await encodeWithMode(false);
+  return await encodeWithMode(opts.hardwareAcceleration === 'prefer-software');
 }
 
 export function encodeGlslFile(glslSource: string): ExportResult {
@@ -1065,6 +1371,8 @@ export interface GifExportOptions {
   height: number;
   fps: number;
   duration: number;
+  startTime?: number;
+  backgroundColor?: string;
   renderFrameAt: (time: number) => HTMLCanvasElement | null;
   onProgress?: (pct: number) => void;
   signal?: AbortSignal;
@@ -1078,6 +1386,8 @@ export async function exportAnimatedGif(opts: GifExportOptions): Promise<ExportR
   const targetH = Math.max(16, Math.round(opts.height * scale));
   const gifFps = Math.max(6, Math.min(20, Math.round(opts.fps)));
   const duration = Math.max(0.25, Math.min(8, opts.duration));
+  const startTime = opts.startTime !== undefined && Number.isFinite(opts.startTime) ? Math.max(0, opts.startTime) : 0;
+  const bgFill = opts.backgroundColor && opts.backgroundColor !== 'transparent' ? opts.backgroundColor : '#090d14';
   const totalFrames = Math.max(2, Math.min(150, Math.round(duration * gifFps)));
   const delayCs = Math.max(2, Math.round(100 / gifFps));
 
@@ -1093,11 +1403,10 @@ export async function exportAnimatedGif(opts: GifExportOptions): Promise<ExportR
     if (opts.signal?.aborted) {
       throw new DOMException('Export cancelled.', 'AbortError');
     }
-    const frameStartMs = performance.now();
-    const t = (i / totalFrames) * duration;
+    const t = startTime + (i / totalFrames) * duration;
     const src = opts.renderFrameAt(t);
     if (!src) continue;
-    ctx.fillStyle = '#090d14';
+    ctx.fillStyle = bgFill;
     ctx.fillRect(0, 0, targetW, targetH);
     ctx.drawImage(src, 0, 0, targetW, targetH);
     const img = ctx.getImageData(0, 0, targetW, targetH);
@@ -1134,6 +1443,8 @@ export interface SpriteSheetExportOptions {
   width: number;
   height: number;
   duration: number;
+  startTime?: number;
+  backgroundColor?: string;
   frameCount?: number;
   renderFrameAt: (time: number) => HTMLCanvasElement | null;
   onProgress?: (pct: number) => void;
@@ -1148,12 +1459,14 @@ export async function exportSpriteSheet(opts: SpriteSheetExportOptions): Promise
   const scale = Math.min(1, maxCell / Math.max(1, opts.width, opts.height));
   const cellW = Math.max(32, Math.round(opts.width * scale));
   const cellH = Math.max(32, Math.round(opts.height * scale));
+  const startTime = opts.startTime !== undefined && Number.isFinite(opts.startTime) ? Math.max(0, opts.startTime) : 0;
+  const bgFill = opts.backgroundColor && opts.backgroundColor !== 'transparent' ? opts.backgroundColor : '#090d14';
   const sheet = document.createElement('canvas');
   sheet.width = cols * cellW;
   sheet.height = rows * cellH;
   const ctx = sheet.getContext('2d');
   if (!ctx) throw new Error('Unable to create sprite sheet canvas.');
-  ctx.fillStyle = '#090d14';
+  ctx.fillStyle = bgFill;
   ctx.fillRect(0, 0, sheet.width, sheet.height);
 
   let lastYieldMs = performance.now();
@@ -1161,8 +1474,7 @@ export async function exportSpriteSheet(opts: SpriteSheetExportOptions): Promise
     if (opts.signal?.aborted) {
       throw new DOMException('Export cancelled.', 'AbortError');
     }
-    const frameStartMs = performance.now();
-    const t = count > 1 ? (i / count) * opts.duration : 0;
+    const t = startTime + (count > 1 ? (i / count) * opts.duration : 0);
     const src = opts.renderFrameAt(t);
     if (src) {
       const col = i % cols;
@@ -1176,7 +1488,7 @@ export async function exportSpriteSheet(opts: SpriteSheetExportOptions): Promise
       lastYieldMs = performance.now();
     }
   }
-  const result = await encodeRasterFromCanvas(sheet, 'png');
+  const result = await encodeRasterFromCanvas(sheet, 'png', { backgroundColor: bgFill });
   opts.onProgress?.(100);
   return result;
 }

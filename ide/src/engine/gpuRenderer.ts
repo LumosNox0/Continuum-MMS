@@ -840,6 +840,209 @@ export class WebGl2FieldRenderer {
     }
   }
 
+  hasPostPasses(): boolean {
+    return Boolean(this.activePasses?.some((p) => Boolean(p.spec.postMeta?.isPost)));
+  }
+
+  private getPostPassPartition(): {
+    prePasses: ActivePass[];
+    postPasses: ActivePass[];
+    maskNames: string[];
+  } | null {
+    if (!this.activePasses || this.activePasses.length === 0) return null;
+    if (!this.activePasses.some((p) => Boolean(p.spec.postMeta?.isPost))) return null;
+    const dryIdx =
+      this.dryPassIndex >= 0 && this.dryPassIndex < this.activePasses.length
+        ? this.dryPassIndex
+        : this.activePasses.findIndex((p) => !p.spec.postMeta?.isPost && p.spec.name === 'main');
+    const resolvedDryIdx = dryIdx >= 0 ? dryIdx : 0;
+    const prePasses = this.activePasses.slice(0, resolvedDryIdx + 1);
+    const postPasses = this.activePasses.slice(resolvedDryIdx + 1);
+    const maskNames = postPasses
+      .filter((p) => p.spec.postMeta?.passKind === 'mask' && p.spec.postMeta.maskName)
+      .map((p) => p.spec.postMeta!.maskName!);
+    return { prePasses, postPasses, maskNames };
+  }
+
+  /**
+   * Executes only the pre-passes and dry main pass into postColorFbo[0] so
+   * callers can explicitly run post-processing as a separate second phase.
+   */
+  drawDryToPostFbo(u: GpuDrawUniforms): boolean {
+    const gl = this.gl;
+    if (!gl || !this.vao || this.contextLost || gl.isContextLost()) return false;
+    const part = this.getPostPassPartition();
+    if (!part) return false;
+
+    if (this.canvas.width !== u.width || this.canvas.height !== u.height) {
+      this.canvas.width = u.width;
+      this.canvas.height = u.height;
+    }
+    const namedBufNames = part.prePasses.slice(0, -1).map((p) => p.spec.name);
+    if (namedBufNames.length > 0 && !this.ensureNamedBuffers(namedBufNames, u.width, u.height)) {
+      return false;
+    }
+    if (!this.ensurePostBuffers(part.maskNames, u.width, u.height)) {
+      return false;
+    }
+
+    const writtenThisFrame = new Set<string>();
+    gl.bindVertexArray(this.vao);
+    gl.viewport(0, 0, u.width, u.height);
+
+    for (let pi = 0; pi < part.prePasses.length; pi++) {
+      const { spec, cached } = part.prePasses[pi];
+      const locs = cached.uniforms;
+      const isDryMain = pi === part.prePasses.length - 1;
+      gl.useProgram(cached.program);
+
+      const targetPair = !isDryMain ? this.bufTargets.get(spec.name) : undefined;
+      const useFb = isDryMain && spec.usesFeedback && this.ensureFeedbackBuffers(u.width, u.height);
+      const fbWriteIdx = 1 - this.fbReadIdx;
+
+      if (targetPair) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, targetPair.fbo[1 - targetPair.readIdx]);
+      } else if (useFb) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.fb[fbWriteIdx]);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.fbTex[this.fbReadIdx]);
+        if (locs.prevFrame) gl.uniform1i(locs.prevFrame, 0);
+      } else {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.postColorFbo[0]);
+      }
+
+      for (let bi = 0; bi < spec.inputBuffers.length; bi++) {
+        const bName = spec.inputBuffers[bi];
+        const pair = this.bufTargets.get(bName);
+        const loc = locs.buffers[bi];
+        if (pair && loc) {
+          const unit = 2 + bi;
+          gl.activeTexture(gl.TEXTURE0 + unit);
+          const texIdx = writtenThisFrame.has(bName) ? 1 - pair.readIdx : pair.readIdx;
+          gl.bindTexture(gl.TEXTURE_2D, pair.tex[texIdx]);
+          gl.uniform1i(loc, unit);
+        }
+      }
+      gl.activeTexture(gl.TEXTURE0);
+      this.bindCommonUniforms(locs, u);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      if (targetPair) {
+        writtenThisFrame.add(spec.name);
+      } else if (useFb) {
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.fb[fbWriteIdx]);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.postColorFbo[0]);
+        gl.blitFramebuffer(0, 0, u.width, u.height, 0, 0, u.width, u.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        this.fbReadIdx = fbWriteIdx;
+      }
+    }
+
+    gl.bindVertexArray(null);
+    for (const bName of writtenThisFrame) {
+      const pair = this.bufTargets.get(bName);
+      if (pair) pair.readIdx = 1 - pair.readIdx;
+    }
+    return true;
+  }
+
+  /**
+   * Executes only the post-processing stack reading from postColorFbo[0] and
+   * presenting the final color output to the default canvas framebuffer.
+   */
+  drawPostFromFbo(u: GpuDrawUniforms): boolean {
+    const gl = this.gl;
+    if (!gl || !this.vao || this.contextLost || gl.isContextLost()) return false;
+    const part = this.getPostPassPartition();
+    if (!part || !this.postColorTex[0]) return false;
+
+    const origTex = this.postColorTex[0]!;
+    let readSlot = 0;
+    let lastColorPassIdx = -1;
+    for (let i = 0; i < part.postPasses.length; i++) {
+      if (part.postPasses[i].spec.postMeta?.passKind === 'color') lastColorPassIdx = i;
+    }
+    const maskIndexByName = new Map<string, number>();
+    part.maskNames.forEach((mn, idx) => maskIndexByName.set(mn, idx));
+
+    gl.bindVertexArray(this.vao);
+    gl.viewport(0, 0, u.width, u.height);
+
+    for (let i = 0; i < part.postPasses.length; i++) {
+      const { spec, cached } = part.postPasses[i];
+      const meta = spec.postMeta!;
+      const locs = cached.uniforms;
+      gl.useProgram(cached.program);
+
+      if (meta.passKind === 'mask' && meta.maskName) {
+        const target = this.postMaskTargets.get(meta.maskName);
+        if (!target) continue;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+      } else if (i === lastColorPassIdx) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      } else {
+        const writeSlot = 1 - readSlot;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.postColorFbo[writeSlot]);
+      }
+
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.postColorTex[readSlot]);
+      if (locs.postPrev) gl.uniform1i(locs.postPrev, 0);
+
+      if (locs.postOrig) {
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, origTex);
+        gl.uniform1i(locs.postOrig, 2);
+      }
+
+      let nextUnit = 3;
+      for (const mn of meta.inputMasks) {
+        const mIdx = maskIndexByName.get(mn);
+        const target = this.postMaskTargets.get(mn);
+        if (mIdx !== undefined && target && locs.postMasks[mIdx] && nextUnit < 14) {
+          gl.activeTexture(gl.TEXTURE0 + nextUnit);
+          gl.bindTexture(gl.TEXTURE_2D, target.tex);
+          gl.uniform1i(locs.postMasks[mIdx]!, nextUnit);
+          nextUnit++;
+        }
+      }
+      for (const aid of meta.asciiAtlasIds) {
+        const atex = this.asciiTextures.get(aid);
+        if (atex && locs.postAscii[aid] && nextUnit < 14) {
+          gl.activeTexture(gl.TEXTURE0 + nextUnit);
+          gl.bindTexture(gl.TEXTURE_2D, atex);
+          gl.uniform1i(locs.postAscii[aid]!, nextUnit);
+          nextUnit++;
+        }
+      }
+      for (const kid of meta.kernelTextureIds ?? []) {
+        const ktex = this.kernelTextures.get(kid);
+        if (ktex && locs.postKernels[kid] && nextUnit < 14) {
+          gl.activeTexture(gl.TEXTURE0 + nextUnit);
+          gl.bindTexture(gl.TEXTURE_2D, ktex);
+          gl.uniform1i(locs.postKernels[kid]!, nextUnit);
+          nextUnit++;
+        }
+      }
+      gl.activeTexture(gl.TEXTURE0);
+      this.bindCommonUniforms(locs, u);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      if (meta.passKind === 'color' && i !== lastColorPassIdx) {
+        readSlot = 1 - readSlot;
+      }
+    }
+    if (lastColorPassIdx === -1 && this.postColorFbo[0]) {
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.postColorFbo[0]);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+      gl.blitFramebuffer(0, 0, u.width, u.height, 0, 0, u.width, u.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+    gl.bindVertexArray(null);
+    return true;
+  }
+
   draw(u: GpuDrawUniforms): void {
     const gl = this.gl;
     if (!gl || !this.vao || this.contextLost || gl.isContextLost()) return;
@@ -850,171 +1053,69 @@ export class WebGl2FieldRenderer {
     }
 
     if (this.activePasses && this.activePasses.length > 0) {
-      const hasPostPasses = this.activePasses.some((p) => Boolean(p.spec.postMeta?.isPost));
-      if (hasPostPasses) {
-        const dryIdx =
-          this.dryPassIndex >= 0 && this.dryPassIndex < this.activePasses.length
-            ? this.dryPassIndex
-            : this.activePasses.findIndex((p) => !p.spec.postMeta?.isPost && p.spec.name === 'main');
-        const resolvedDryIdx = dryIdx >= 0 ? dryIdx : 0;
-        const prePasses = this.activePasses.slice(0, resolvedDryIdx + 1);
-        const postPasses = u.skipPost ? [] : this.activePasses.slice(resolvedDryIdx + 1);
-        const namedBufNames = prePasses.slice(0, -1).map((p) => p.spec.name);
-        if (namedBufNames.length > 0 && !this.ensureNamedBuffers(namedBufNames, u.width, u.height)) {
-          return;
-        }
-        const maskNames = postPasses
-          .filter((p) => p.spec.postMeta?.passKind === 'mask' && p.spec.postMeta.maskName)
-          .map((p) => p.spec.postMeta!.maskName!);
-        if (!u.skipPost && !this.ensurePostBuffers(maskNames, u.width, u.height)) {
-          return;
-        }
-
-        const writtenThisFrame = new Set<string>();
-        gl.bindVertexArray(this.vao);
-        gl.viewport(0, 0, u.width, u.height);
-
-        // 1. Run pre-passes (named buffers + dry main pass)
-        for (let pi = 0; pi < prePasses.length; pi++) {
-          const { spec, cached } = prePasses[pi];
-          const locs = cached.uniforms;
-          const isDryMain = pi === prePasses.length - 1;
-          gl.useProgram(cached.program);
-
-          const targetPair = !isDryMain ? this.bufTargets.get(spec.name) : undefined;
-          const useFb = isDryMain && spec.usesFeedback && this.ensureFeedbackBuffers(u.width, u.height);
-          const fbWriteIdx = 1 - this.fbReadIdx;
-
-          if (targetPair) {
-            gl.bindFramebuffer(gl.FRAMEBUFFER, targetPair.fbo[1 - targetPair.readIdx]);
-          } else if (useFb) {
-            gl.bindFramebuffer(gl.FRAMEBUFFER, this.fb[fbWriteIdx]);
-            gl.activeTexture(gl.TEXTURE0);
-            gl.bindTexture(gl.TEXTURE_2D, this.fbTex[this.fbReadIdx]);
-            if (locs.prevFrame) gl.uniform1i(locs.prevFrame, 0);
-          } else if (u.skipPost) {
-            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-          } else {
-            gl.bindFramebuffer(gl.FRAMEBUFFER, this.postColorFbo[0]);
+      const part = this.getPostPassPartition();
+      if (part) {
+        if (u.skipPost) {
+          const namedBufNames = part.prePasses.slice(0, -1).map((p) => p.spec.name);
+          if (namedBufNames.length > 0 && !this.ensureNamedBuffers(namedBufNames, u.width, u.height)) {
+            return;
           }
-
-          for (let bi = 0; bi < spec.inputBuffers.length; bi++) {
-            const bName = spec.inputBuffers[bi];
-            const pair = this.bufTargets.get(bName);
-            const loc = locs.buffers[bi];
-            if (pair && loc) {
-              const unit = 2 + bi;
-              gl.activeTexture(gl.TEXTURE0 + unit);
-              const texIdx = writtenThisFrame.has(bName) ? 1 - pair.readIdx : pair.readIdx;
-              gl.bindTexture(gl.TEXTURE_2D, pair.tex[texIdx]);
-              gl.uniform1i(loc, unit);
-            }
-          }
-          gl.activeTexture(gl.TEXTURE0);
-          this.bindCommonUniforms(locs, u);
-          gl.drawArrays(gl.TRIANGLES, 0, 3);
-
-          if (targetPair) {
-            writtenThisFrame.add(spec.name);
-          } else if (useFb) {
-            gl.bindTexture(gl.TEXTURE_2D, null);
-            gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.fb[fbWriteIdx]);
-            gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, u.skipPost ? null : this.postColorFbo[0]);
-            gl.blitFramebuffer(0, 0, u.width, u.height, 0, 0, u.width, u.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-            this.fbReadIdx = fbWriteIdx;
-          }
-        }
-
-        if (!u.skipPost) {
-          // 2. Run ordered post passes (mask FBOs + ping-pong color FBOs)
-          const origTex = this.postColorTex[0]!;
-          let readSlot = 0;
-          let lastColorPassIdx = -1;
-          for (let i = 0; i < postPasses.length; i++) {
-            if (postPasses[i].spec.postMeta?.passKind === 'color') lastColorPassIdx = i;
-          }
-          const maskIndexByName = new Map<string, number>();
-          maskNames.forEach((mn, idx) => maskIndexByName.set(mn, idx));
-
-          for (let i = 0; i < postPasses.length; i++) {
-            const { spec, cached } = postPasses[i];
-            const meta = spec.postMeta!;
+          const writtenThisFrame = new Set<string>();
+          gl.bindVertexArray(this.vao);
+          gl.viewport(0, 0, u.width, u.height);
+          for (let pi = 0; pi < part.prePasses.length; pi++) {
+            const { spec, cached } = part.prePasses[pi];
             const locs = cached.uniforms;
+            const isDryMain = pi === part.prePasses.length - 1;
             gl.useProgram(cached.program);
-
-            if (meta.passKind === 'mask' && meta.maskName) {
-              const target = this.postMaskTargets.get(meta.maskName);
-              if (!target) continue;
-              gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
-            } else if (i === lastColorPassIdx) {
-              gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            const targetPair = !isDryMain ? this.bufTargets.get(spec.name) : undefined;
+            const useFb = isDryMain && spec.usesFeedback && this.ensureFeedbackBuffers(u.width, u.height);
+            const fbWriteIdx = 1 - this.fbReadIdx;
+            if (targetPair) {
+              gl.bindFramebuffer(gl.FRAMEBUFFER, targetPair.fbo[1 - targetPair.readIdx]);
+            } else if (useFb) {
+              gl.bindFramebuffer(gl.FRAMEBUFFER, this.fb[fbWriteIdx]);
+              gl.activeTexture(gl.TEXTURE0);
+              gl.bindTexture(gl.TEXTURE_2D, this.fbTex[this.fbReadIdx]);
+              if (locs.prevFrame) gl.uniform1i(locs.prevFrame, 0);
             } else {
-              const writeSlot = 1 - readSlot;
-              gl.bindFramebuffer(gl.FRAMEBUFFER, this.postColorFbo[writeSlot]);
+              gl.bindFramebuffer(gl.FRAMEBUFFER, null);
             }
-
-            // Unit 0: u_post_prev
-            gl.activeTexture(gl.TEXTURE0);
-            gl.bindTexture(gl.TEXTURE_2D, this.postColorTex[readSlot]);
-            if (locs.postPrev) gl.uniform1i(locs.postPrev, 0);
-
-            // Unit 2: u_post_orig (unit 1 reserved for u_userTex)
-            if (locs.postOrig) {
-              gl.activeTexture(gl.TEXTURE2);
-              gl.bindTexture(gl.TEXTURE_2D, origTex);
-              gl.uniform1i(locs.postOrig, 2);
-            }
-
-            let nextUnit = 3;
-            for (const mn of meta.inputMasks) {
-              const mIdx = maskIndexByName.get(mn);
-              const target = this.postMaskTargets.get(mn);
-              if (mIdx !== undefined && target && locs.postMasks[mIdx] && nextUnit < 14) {
-                gl.activeTexture(gl.TEXTURE0 + nextUnit);
-                gl.bindTexture(gl.TEXTURE_2D, target.tex);
-                gl.uniform1i(locs.postMasks[mIdx]!, nextUnit);
-                nextUnit++;
-              }
-            }
-            for (const aid of meta.asciiAtlasIds) {
-              const atex = this.asciiTextures.get(aid);
-              if (atex && locs.postAscii[aid] && nextUnit < 14) {
-                gl.activeTexture(gl.TEXTURE0 + nextUnit);
-                gl.bindTexture(gl.TEXTURE_2D, atex);
-                gl.uniform1i(locs.postAscii[aid]!, nextUnit);
-                nextUnit++;
-              }
-            }
-            for (const kid of meta.kernelTextureIds ?? []) {
-              const ktex = this.kernelTextures.get(kid);
-              if (ktex && locs.postKernels[kid] && nextUnit < 14) {
-                gl.activeTexture(gl.TEXTURE0 + nextUnit);
-                gl.bindTexture(gl.TEXTURE_2D, ktex);
-                gl.uniform1i(locs.postKernels[kid]!, nextUnit);
-                nextUnit++;
+            for (let bi = 0; bi < spec.inputBuffers.length; bi++) {
+              const bName = spec.inputBuffers[bi];
+              const pair = this.bufTargets.get(bName);
+              const loc = locs.buffers[bi];
+              if (pair && loc) {
+                const unit = 2 + bi;
+                gl.activeTexture(gl.TEXTURE0 + unit);
+                const texIdx = writtenThisFrame.has(bName) ? 1 - pair.readIdx : pair.readIdx;
+                gl.bindTexture(gl.TEXTURE_2D, pair.tex[texIdx]);
+                gl.uniform1i(loc, unit);
               }
             }
             gl.activeTexture(gl.TEXTURE0);
             this.bindCommonUniforms(locs, u);
             gl.drawArrays(gl.TRIANGLES, 0, 3);
-
-            if (meta.passKind === 'color' && i !== lastColorPassIdx) {
-              readSlot = 1 - readSlot;
+            if (targetPair) {
+              writtenThisFrame.add(spec.name);
+            } else if (useFb) {
+              gl.bindTexture(gl.TEXTURE_2D, null);
+              gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.fb[fbWriteIdx]);
+              gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+              gl.blitFramebuffer(0, 0, u.width, u.height, 0, 0, u.width, u.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+              gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+              this.fbReadIdx = fbWriteIdx;
             }
           }
-          if (lastColorPassIdx === -1 && this.postColorFbo[0]) {
-            gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.postColorFbo[0]);
-            gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
-            gl.blitFramebuffer(0, 0, u.width, u.height, 0, 0, u.width, u.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          gl.bindVertexArray(null);
+          for (const bName of writtenThisFrame) {
+            const pair = this.bufTargets.get(bName);
+            if (pair) pair.readIdx = 1 - pair.readIdx;
           }
+          return;
         }
-
-        gl.bindVertexArray(null);
-        for (const bName of writtenThisFrame) {
-          const pair = this.bufTargets.get(bName);
-          if (pair) pair.readIdx = 1 - pair.readIdx;
+        if (this.drawDryToPostFbo(u)) {
+          this.drawPostFromFbo(u);
         }
         return;
       }

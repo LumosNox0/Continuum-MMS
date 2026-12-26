@@ -1,6 +1,7 @@
 export type ExportJobStatus =
   | 'preparing'
   | 'rendering'
+  | 'postprocessing'
   | 'encoding'
   | 'saving'
   | 'done'
@@ -13,6 +14,7 @@ export interface ExportJob {
   format: string;
   status: ExportJobStatus;
   progress: number; // 0..100
+  detail?: string;
   byteSize?: number;
   error?: string;
   cancellable: boolean;
@@ -23,7 +25,7 @@ export interface ExportJob {
 export interface ExportJobHandle {
   id: string;
   signal: AbortSignal;
-  update: (patch: Partial<Pick<ExportJob, 'status' | 'progress' | 'filename' | 'format'>>) => void;
+  update: (patch: Partial<Pick<ExportJob, 'status' | 'progress' | 'filename' | 'format' | 'detail'>>) => void;
   complete: (filename: string, byteSize: number) => void;
   fail: (error: unknown) => void;
   cancel: () => void;
@@ -33,9 +35,10 @@ type Listener = (jobs: ExportJob[]) => void;
 
 export function formatByteSize(bytes: number | undefined): string {
   if (bytes === undefined || !Number.isFinite(bytes)) return '';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  const safe = Math.max(0, bytes);
+  if (safe < 1024) return `${Math.round(safe)} B`;
+  if (safe < 1024 * 1024) return `${(safe / 1024).toFixed(1)} KB`;
+  return `${(safe / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 class ExportJobStore {
@@ -84,7 +87,16 @@ class ExportJobStore {
     this.emit();
 
     const patchJob = (patch: Partial<ExportJob>) => {
-      this.jobs = this.jobs.map((j) => (j.id === id ? { ...j, ...patch } : j));
+      const normalized = { ...patch };
+      if ('progress' in normalized) {
+        const p = normalized.progress;
+        if (typeof p === 'number' && Number.isFinite(p)) {
+          normalized.progress = Math.max(0, Math.min(100, p));
+        } else {
+          delete normalized.progress;
+        }
+      }
+      this.jobs = this.jobs.map((j) => (j.id === id ? { ...j, ...normalized } : j));
       this.emit();
     };
 

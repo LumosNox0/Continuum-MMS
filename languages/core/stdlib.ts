@@ -26,6 +26,14 @@ function hash2(x: number, y: number): number {
   return fract(s);
 }
 
+function whiteNoiseInt(k: number): number {
+  let h = (k | 0) ^ 0x27d4eb2d;
+  h = Math.imul(h ^ (h >>> 15), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  h = h ^ (h >>> 16);
+  return (h >>> 0) * (2 / 4294967296) - 1;
+}
+
 function valueNoise(x: number, y: number): number {
   const ix = Math.floor(x);
   const iy = Math.floor(y);
@@ -284,20 +292,29 @@ export const SCALAR_FUNCTIONS: Record<string, { minArgs: number; maxArgs: number
       const b1 = Math.PI * Math.max(30, bw1);
       const b2 = Math.PI * Math.max(40, bw2);
       const b3 = Math.PI * Math.max(50, bw3);
+      const f1Safe = Math.max(120, f1);
+      const f2Safe = Math.max(400, f2);
       const f3Safe = Math.max(1000, f3);
-      // Scale higher vocal-tract formants with F3 so voice stays anatomically coherent
-      const f4 = Math.max(3050, Math.min(4200, f3Safe * 1.38));
-      const f5 = Math.max(4100, Math.min(5400, f3Safe * 1.78));
-      const b4 = Math.PI * 270;
-      const b5 = Math.PI * 380;
-      const w1 = Math.PI * 2 * Math.max(120, f1);
-      const w2 = Math.PI * 2 * Math.max(400, f2);
+      // Higher vocal-tract formants scaled anatomically with F3
+      const f4 = Math.max(3100, Math.min(4100, f3Safe * 1.36));
+      const f5 = Math.max(4100, Math.min(5200, f3Safe * 1.74));
+      const b4 = Math.PI * 300;
+      const b5 = Math.PI * 440;
+      const w1 = Math.PI * 2 * f1Safe;
+      const w2 = Math.PI * 2 * f2Safe;
       const w3 = Math.PI * 2 * f3Safe;
       const w4 = Math.PI * 2 * f4;
       const w5 = Math.PI * 2 * f5;
-      const attDur = Math.max(0.0005, Math.min(0.0045, 0.00135 * Math.max(0.4, attScale)));
-      const attDurF1 = attDur * 1.32;
-      // Precompute exponential decay steps once (faster & smoother than per-tap exp)
+      // Soft glottal excitation skirts prevent buzzy impulse clicking on each pitch cycle
+      const attDur = Math.max(0.0007, Math.min(0.0045, 0.00165 * Math.max(0.45, attScale)));
+      const attDurF1 = attDur * 1.35;
+      // Gentle natural spectral tilt (-4 dB/oct above F1) keeps vowels warm & intelligible instead of screechy
+      const tilt2 = Math.pow(Math.max(1, f2Safe / Math.max(320, f1Safe)), -0.32);
+      const tilt3 = Math.pow(Math.max(1, f3Safe / Math.max(320, f1Safe)), -0.44);
+      const g1 = a1;
+      const g2 = a2 * tilt2 * 1.12;
+      const g3 = a3 * tilt3 * 1.05;
+      // Alternating/staggered onset phases emulate cascade vocal-tract coupling and reduce spikiness
       let d1 = Math.exp(-b1 * p * invF0);
       let d2 = Math.exp(-b2 * p * invF0);
       let d3 = Math.exp(-b3 * p * invF0);
@@ -309,19 +326,20 @@ export const SCALAR_FUNCTIONS: Record<string, { minArgs: number; maxArgs: number
       const e4 = Math.exp(-b4 * invF0);
       const e5 = Math.exp(-b5 * invF0);
       let acc = 0;
-      // Sum up to 5 overlapping pitch-synchronous damped FOF wavelets with smooth tail fade
       for (let k = 0; k < 5; k++) {
         const tau = (p + k) * invF0;
-        if (tau > 0.048) break;
+        if (tau > 0.048 || (k > 0 && d1 < 0.004 && d2 < 0.004 && d3 < 0.004)) break;
         const tailFade = tau > 0.036 ? 1 - (tau - 0.036) / 0.012 : 1;
         const attLo = tau < attDurF1 ? 0.5 * (1 - Math.cos((Math.PI * tau) / attDurF1)) : 1;
+        const low = g1 * attLo * d1 * Math.sin(w1 * tau);
+        let hi = g2 * d2 * Math.sin(w2 * tau + 0.55) + g3 * d3 * Math.sin(w3 * tau + 1.25);
+        if (d4 > 0.001) {
+          hi += 0.052 * d4 * Math.sin(w4 * tau + 2.0);
+          if (d5 > 0.001) {
+            hi += 0.018 * d5 * Math.sin(w5 * tau + 2.7);
+          }
+        }
         const attHi = tau < attDur ? 0.5 * (1 - Math.cos((Math.PI * tau) / attDur)) : 1;
-        const low = a1 * attLo * d1 * Math.sin(w1 * tau);
-        const hi =
-          a2 * d2 * Math.sin(w2 * tau) +
-          a3 * 0.92 * d3 * Math.sin(w3 * tau) +
-          0.085 * d4 * Math.sin(w4 * tau) +
-          0.032 * d5 * Math.sin(w5 * tau);
         acc += tailFade * (low + attHi * hi);
         d1 *= e1;
         d2 *= e2;
@@ -329,36 +347,33 @@ export const SCALAR_FUNCTIONS: Record<string, { minArgs: number; maxArgs: number
         d4 *= e4;
         d5 *= e5;
       }
-      // Asymmetric LF-like glottal chest pulse for organic warmth instead of a thin pure sine
+      // Smooth LF-inspired chest fundamental for natural body without harsh harmonic buzz
       const ang = Math.PI * 2 * p;
-      const chest = 0.21 * Math.sin(ang) + 0.068 * Math.sin(ang * 2 - 0.52) - 0.018 * Math.sin(ang * 3 - 0.9);
-      return (acc * 0.40 + chest) * 0.78;
+      const chest = 0.24 * Math.sin(ang) + 0.055 * Math.sin(ang * 2 - 0.45) - 0.010 * Math.sin(ang * 3 - 0.85);
+      return (acc * 0.44 + chest) * 0.82;
     },
   },
   band_noise: {
     minArgs: 2,
     maxArgs: 3,
     fn: (t, freq, bw = 900) => {
-      const f = Math.max(120, Math.min(11000, freq));
+      // Rice quadrature band-limited white noise (zero periodic FM buzz, shared lattice I/Q for speed)
+      const f = Math.max(120, Math.min(10000, freq));
       const b = Math.max(80, Math.min(6000, bw));
-      // 6 decorrelated incommensurate-FM carriers: airy, silky aspiration/fricatives without phaser buzz
-      const modRate = Math.min(540, b * 0.28);
-      const w = Math.PI * 2;
-      const pm1 = Math.sin(t * (modRate * 4.31) + Math.sin(t * 211.3 + 0.4) * 2.1) * 1.85;
-      const pm2 = Math.sin(t * (modRate * 5.77) + Math.cos(t * 317.9 + 1.3) * 1.95) * 1.75;
-      const pm3 = Math.sin(t * (modRate * 7.13) + Math.sin(t * 431.1 + 2.7) * 2.05) * 1.80;
-      const pm4 = Math.sin(t * (modRate * 8.63) + Math.cos(t * 547.7 + 0.9) * 1.85) * 1.65;
-      const pm5 = Math.sin(t * (modRate * 3.67) + Math.sin(t * 163.3 + 3.5) * 2.25) * 1.90;
-      const pm6 = Math.sin(t * (modRate * 9.91) + Math.cos(t * 683.3 + 2.1) * 1.75) * 1.60;
-      const c1 = Math.sin(w * Math.max(80, f - b * 0.39) * t + pm1);
-      const c2 = Math.sin(w * Math.max(80, f - b * 0.22) * t + pm2 + 1.1);
-      const c3 = Math.sin(w * Math.max(80, f - b * 0.06) * t + pm3 + 2.3);
-      const c4 = Math.sin(w * (f + b * 0.09) * t + pm4 + 3.7);
-      const c5 = Math.sin(w * (f + b * 0.24) * t + pm5 + 5.1);
-      const c6 = Math.sin(w * (f + b * 0.40) * t + pm6 + 0.8);
-      // Gentle chaotic amplitude shimmer keeps air organic rather than tonal
-      const am = 0.74 + 0.26 * Math.sin(t * (b * 1.13 + 73.1) + Math.cos(t * 389.7) * 2.5);
-      return (c1 * 0.14 + c2 * 0.18 + c3 * 0.20 + c4 * 0.20 + c5 * 0.17 + c6 * 0.13) * am;
+      const x = t * Math.max(140, b * 0.96);
+      const i = Math.floor(x);
+      const fr = x - i;
+      const u = fr * fr * (3 - 2 * fr);
+      const k0 = Math.imul(i, 374761393);
+      const k1 = (k0 + 374761393) | 0;
+      const ai = whiteNoiseInt(k0 + 0x3c6ef372);
+      const bi = whiteNoiseInt(k1 + 0x3c6ef372);
+      const aq = whiteNoiseInt(k0 + 0x6a09e667);
+      const bq = whiteNoiseInt(k1 + 0x6a09e667);
+      const nI = ai + (bi - ai) * u;
+      const nQ = aq + (bq - aq) * u;
+      const ang = (Math.PI * 2) * f * t;
+      return (nI * Math.cos(ang) - nQ * Math.sin(ang)) * 0.48;
     },
   },
   // Live A/V audio visualization scope primitives (backed by GPU audio textures & CPU scope sampler)
