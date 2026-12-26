@@ -1394,6 +1394,72 @@ stage synth_echo blend {
 @render
 out=av fmt=png clamp=on`,
   },
+  {
+    id: 'preset-mslc-ascii-invert-pulse',
+    name: 'ASCII Invert Pulse (A/V)',
+    filename: 'ascii-invert-pulse.mslc',
+    variant: 'mslc',
+    domain: 'av',
+    isPreset: true,
+    updatedAt: 0,
+    code: `;; Simple A/V ASCII lab: compare normal glyphs vs inverted cutout mask & cell-rate snapping
+@init
+#AsciiInvertPulse "ASCII Invert Pulse (A/V)"
+cs=RGB fps=60 res=1920x1080 dur=4.0 sr=44100
+@cell_px=42[18..108:6]
+@invert_mask=1.0[0.0..1.0:1.0]
+@split_compare=1.0[0.0..1.0:1.0]
+@cell_snap=1.0[0.0..1.0:1.0]
+@bpm=120[72..160:1]
+
+@process
+beat_dur=60.0/max(bpm,1.0)
+bt=mod(t,beat_dur)
+step_i=floor(t/beat_dur)
+kick=exp(-bt*8.5)
+hat=exp(-mod(t+beat_dur*0.5,beat_dur)*34.0)
+px=cell_snap>0.5 ? (floor((u*1920.0)/cell_px)*cell_px+cell_px*0.5)/1920.0*2.0*(1920.0/1080.0)-(1920.0/1080.0) : x
+py=cell_snap>0.5 ? 1.0-(floor((v*1080.0)/cell_px)*cell_px+cell_px*0.5)/1080.0*2.0 : y
+pr=hypot(px,py)
+pa=atan2(py,px)
+ring=exp(-abs(pr-(0.28+kick*0.36))*7.5)
+rays=0.5+0.5*sin(pa*6.0+t*1.2)
+orb=exp(-pr*pr*(3.2-kick*1.4))
+field=clamp(orb*0.82+ring*(0.65+rays*0.35),0.0,1.0)
+R=clamp(field*(0.28+kick*0.85)+ring*0.42,0.0,1.0)
+G=clamp(field*(0.68+0.30*rays),0.0,1.0)
+B=clamp(0.18+field*0.88-kick*0.18,0.0,1.0)
+notes=[261.63,311.13,392.0,466.16,523.25,392.0,311.13,261.63]
+ni=mod(step_i,8.0)
+f0=notes[ni]
+kick_s=sin(TAU*(52.0+95.0*exp(-bt*28.0))*bt)*kick*0.58
+arp_s=(sin(TAU*f0*t)+0.25*sin(TAU*f0*2.0*t))*exp(-bt*5.5)*0.24
+hat_s=sin(t*18432.0+sin(t*7919.0)*4.0)*hat*0.08
+fade=smoothstep(0.0,0.02,t)*(1.0-smoothstep(dur-0.06,dur,t))
+=> tanh((kick_s+arp_s+hat_s)*1.15)*fade*0.82
+
+@post
+mask lum=luma(in)
+mask glyph_norm=ascii_mask("dense",lum,cell_px,0.0)
+mask glyph_inv=ascii_mask("dense",lum,cell_px,1.0)
+stage ascii_mix blend {
+  is_inv=split_compare>0.5 ? (u>0.5 ? 1.0 : 0.0) : invert_mask
+  g=mix(glyph_norm,glyph_inv,is_inv)
+  norm_col=mix(rgb(0.04,0.06,0.09),in*1.45+rgb(0.04,0.12,0.16),g)
+  inv_col=mix(in*1.12+rgb(0.06,0.08,0.10),rgb(0.03,0.04,0.07),g)
+  div_line=split_compare>0.5 ? (abs(u-0.5)<0.001 ? 1.0 : 0.0) : 0.0
+  out=mix(mix(norm_col,inv_col,is_inv),rgb(0.9,0.94,1.0),div_line*0.7)
+}
+stage soft_lp blend {
+  out=lowpass(sig,4200)
+}
+stage safe_lim blend {
+  out=limiter(sig,0.85)
+}
+
+@render
+out=av fmt=png clamp=on`,
+  },
   // =========================================================================
   // PARAMETRIC CURVES (5 — all .mslc)
   // =========================================================================

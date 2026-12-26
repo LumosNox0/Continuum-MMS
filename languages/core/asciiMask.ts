@@ -182,3 +182,50 @@ export function sampleAsciiCoverage(
   const idx = (ly * atlas.width + gi * atlas.cellW + lx) * 4;
   return atlas.data[idx] / 255;
 }
+
+/**
+ * Resolves an ASCII cell size argument matching CPU and WebGL2 semantics:
+ * values in (0, 1) scale relative to min(width, height); values >= 1 are literal pixels clamped to [2, 256].
+ */
+export function resolveAsciiCellSizePx(rawSize: number, width: number, height: number): number {
+  const safeW = Math.max(1, Number.isFinite(width) ? width : 1);
+  const safeH = Math.max(1, Number.isFinite(height) ? height : 1);
+  const s = Number.isFinite(rawSize) ? rawSize : 8;
+  const scaled = s > 0 && s < 1 ? s * Math.min(safeW, safeH) : s;
+  return Math.max(2, Math.min(256, scaled));
+}
+
+export interface AsciiCellGrid {
+  cols: number;
+  rows: number;
+  cellPx: number;
+  fullPixels: number;
+  cellSamples: number;
+  reductionFactor: number;
+}
+
+/**
+ * Computes the coarse cell-rate sampling grid for an ASCII visual pass and its sample-count reduction factor.
+ */
+export function computeAsciiCellGrid(
+  width: number,
+  height: number,
+  rawSize: number
+): AsciiCellGrid {
+  const safeW = Math.max(1, Math.floor(Number.isFinite(width) ? width : 1));
+  const safeH = Math.max(1, Math.floor(Number.isFinite(height) ? height : 1));
+  const cellPx = resolveAsciiCellSizePx(rawSize, safeW, safeH);
+  const cols = Math.max(1, Math.ceil(safeW / cellPx));
+  const rows = Math.max(1, Math.ceil(safeH / cellPx));
+  const fullPixels = safeW * safeH;
+  const cellSamples = cols * rows;
+  return {
+    cols,
+    rows,
+    cellPx,
+    fullPixels,
+    cellSamples,
+    reductionFactor: fullPixels / cellSamples,
+  };
+}
+

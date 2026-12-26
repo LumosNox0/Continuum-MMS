@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -273,6 +274,26 @@ interface HighlightRange {
   outline?: string;
 }
 
+interface StyledPiece {
+  start: number;
+  end: number;
+  style: React.CSSProperties;
+}
+
+const WINDOW_OVERSCAN_LINES = 30;
+const MAX_LEX_CHARS = 250000;
+
+function findLineIndex(lineStarts: number[], offset: number): number {
+  let lo = 0;
+  let hi = lineStarts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (lineStarts[mid] <= offset) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
 export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
   (
     {
@@ -296,6 +317,7 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
     ref
   ) => {
     const preRef = useRef<HTMLPreElement>(null);
+    const preInnerRef = useRef<HTMLDivElement>(null);
     const gutterRef = useRef<HTMLDivElement>(null);
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const activeLineRef = useRef<HTMLDivElement>(null);
@@ -319,10 +341,27 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
     const [acIndex, setAcIndex] = useState(0);
     const [acForced, setAcForced] = useState(false);
 
-    const lineHeightPx = fontSize * 1.6;
+    // Scrollbar dimensions & windowed viewport tracking (prevents scroll clamp drift & keeps large files 60fps)
+    const [scrollbarSize, setScrollbarSize] = useState<{ v: number; h: number }>({ v: 0, h: 0 });
+    const [visibleRange, setVisibleRange] = useState<{ start: number; end: number }>({
+      start: 0,
+      end: 120,
+    });
+    const [wrappedHeights, setWrappedHeights] = useState<number[]>([]);
+
+    // Exact integer line height eliminates cumulative sub-pixel rounding drift between gutter, <pre>, <textarea>, and active-line bar
+    const lineHeightPx = Math.round(fontSize * 1.6);
     const verticalPadPx = 12; // matches py-3
 
     const lines = useMemo(() => value.split('\n'), [value]);
+    const lineStarts = useMemo<number[]>(() => {
+      const starts: number[] = [0];
+      for (let i = 0; i < value.length; i++) {
+        if (value.charCodeAt(i) === 10) starts.push(i + 1);
+      }
+      return starts;
+    }, [value]);
+    const lineCount = lineStarts.length;
 
     const errorLines = useMemo(() => {
       const map = new Map<number, FbmslDiagnostic>();
@@ -652,14 +691,119 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
       [syncActiveLineBar, value]
     );
 
+    const updateVisibleWindow = useCallback(
+      (scrollTop: number, clientHeight: number) => {
+        if (wordWrap) return;
+        const rawStart = Math.floor(Math.max(0, scrollTop - verticalPadPx) / lineHeightPx);
+        const visibleRows = Math.max(1, Math.ceil(clientHeight / lineHeightPx));
+        const start = Math.max(0, rawStart - WINDOW_OVERSCAN_LINES);
+        const end = Math.min(lineCount, rawStart + visibleRows + WINDOW_OVERSCAN_LINES);
+        setVisibleRange((prev) =>
+          prev.start === start && prev.end === end ? prev : { start, end }
+        );
+      },
+      [lineCount, lineHeightPx, wordWrap]
+    );
+
+    const syncScrollOffsets = useCallback(
+      (ta: HTMLTextAreaElement) => {
+        const { scrollTop, scrollLeft } = ta;
+        scrollTopRef.current = scrollTop;
+        if (preInnerRef.current && !wordWrap) {
+          const contentW = Math.max(0, ta.scrollWidth - 32);
+          preInnerRef.current.style.minWidth = `${contentW}px`;
+        }
+        if (preRef.current) {
+          preRef.current.scrollTop = scrollTop;
+          preRef.current.scrollLeft = scrollLeft;
+        }
+        if (gutterRef.current) {
+          gutterRef.current.scrollTop = scrollTop;
+        }
+        syncActiveLineBar(cursor.line, scrollTop);
+        updateVisibleWindow(scrollTop, ta.clientHeight);
+      },
+      [cursor.line, syncActiveLineBar, updateVisibleWindow, wordWrap]
+    );
+
+    const syncScrollbarMetrics = useCallback(() => {
+      const ta = textareaRef.current;
+      if (!ta) return;
+      const v = Math.max(0, ta.offsetWidth - ta.clientWidth);
+      const h = Math.max(0, ta.offsetHeight - ta.clientHeight);
+      setScrollbarSize((prev) => (prev.v === v && prev.h === h ? prev : { v, h }));
+      if (preInnerRef.current && !wordWrap) {
+        const contentW = Math.max(0, ta.scrollWidth - 32);
+        preInnerRef.current.style.minWidth = `${contentW}px`;
+      }
+      updateVisibleWindow(ta.scrollTop, ta.clientHeight);
+    }, [updateVisibleWindow, wordWrap]);
+
+    useLayoutEffect(() => {
+      const ta = textareaRef.current;
+      if (!ta) return;
+      syncScrollbarMetrics();
+      const clampedOffset = Math.min(ta.selectionStart, value.length);
+      const nextPos = computeCursorPosition(value, clampedOffset);
+      setCursor((prev) =>
+        prev.line === nextPos.line && prev.col === nextPos.col ? prev : nextPos
+      );
+      setCaretOffset((prev) => (prev === clampedOffset ? prev : clampedOffset));
+      scrollTopRef.current = ta.scrollTop;
+      if (preRef.current) {
+        preRef.current.scrollTop = ta.scrollTop;
+        preRef.current.scrollLeft = ta.scrollLeft;
+      }
+      if (gutterRef.current) {
+        gutterRef.current.scrollTop = ta.scrollTop;
+      }
+      syncActiveLineBar(nextPos.line, ta.scrollTop);
+      updateVisibleWindow(ta.scrollTop, ta.clientHeight);
+    }, [value, lineHeightPx, wordWrap, syncActiveLineBar, syncScrollbarMetrics, updateVisibleWindow]);
+
+    useEffect(() => {
+      const ta = textareaRef.current;
+      if (!ta || typeof ResizeObserver === 'undefined') return;
+      const ro = new ResizeObserver(() => {
+        syncScrollbarMetrics();
+        if (wordWrap && preRef.current) {
+          const nodes = preRef.current.querySelectorAll<HTMLElement>('[data-wline]');
+          const next = new Array<number>(nodes.length);
+          for (let i = 0; i < nodes.length; i++) {
+            next[i] = nodes[i].getBoundingClientRect().height || lineHeightPx;
+          }
+          setWrappedHeights(next);
+        }
+      });
+      ro.observe(ta);
+      return () => ro.disconnect();
+    }, [lineHeightPx, syncScrollbarMetrics, wordWrap]);
+
+    useLayoutEffect(() => {
+      if (!wordWrap) return;
+      const pre = preRef.current;
+      if (!pre) return;
+      const nodes = pre.querySelectorAll<HTMLElement>('[data-wline]');
+      const next = new Array<number>(nodes.length);
+      for (let i = 0; i < nodes.length; i++) {
+        next[i] = nodes[i].getBoundingClientRect().height || lineHeightPx;
+      }
+      setWrappedHeights((prev) => {
+        if (prev.length !== next.length) return next;
+        for (let i = 0; i < next.length; i++) {
+          if (Math.abs(prev[i] - next[i]) > 0.25) return next;
+        }
+        return prev;
+      });
+    }, [wordWrap, value, fontSize, tabSize, scrollbarSize.v, lineHeightPx]);
+
     useImperativeHandle(
       ref,
       () => ({
         jumpTo(line: number, column: number = 1) {
           const ta = textareaRef.current;
           if (!ta) return;
-          const totalLines = value.split('\n').length;
-          const clampedLine = Math.max(1, Math.min(totalLines, line));
+          const clampedLine = Math.max(1, Math.min(lineCount, line));
           const offset = computeOffsetFromLineCol(value, clampedLine, column);
           ta.focus();
           ta.selectionStart = offset;
@@ -670,23 +814,24 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
             verticalPadPx + (clampedLine - 1) * lineHeightPx - ta.clientHeight * 0.35
           );
           ta.scrollTop = desiredScroll;
-          scrollTopRef.current = desiredScroll;
+          scrollTopRef.current = ta.scrollTop;
           if (preRef.current) {
-            preRef.current.scrollTop = desiredScroll;
+            preRef.current.scrollTop = ta.scrollTop;
             preRef.current.scrollLeft = ta.scrollLeft;
           }
           if (gutterRef.current) {
-            gutterRef.current.scrollTop = desiredScroll;
+            gutterRef.current.scrollTop = ta.scrollTop;
           }
 
           const nextPos = computeCursorPosition(value, offset);
           setCursor(nextPos);
           setCaretOffset(offset);
-          syncActiveLineBar(nextPos.line, desiredScroll);
+          syncActiveLineBar(nextPos.line, ta.scrollTop);
+          updateVisibleWindow(ta.scrollTop, ta.clientHeight);
         },
         openFind: openFindBar,
       }),
-      [lineHeightPx, syncActiveLineBar, value, openFindBar]
+      [lineCount, lineHeightPx, syncActiveLineBar, updateVisibleWindow, value, openFindBar]
     );
 
     // Matching brackets for caret
@@ -695,16 +840,87 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
       [value, caretOffset]
     );
 
-    const highlighted = useMemo(() => {
-      const { tokens, comments } = lexFbmsl(value, variant, {
+    const lexed = useMemo(() => {
+      if (value.length > MAX_LEX_CHARS) return null;
+      return lexFbmsl(value, variant, {
         allowSemicolonComment: variant === 'mslc',
       });
+    }, [value, variant]);
 
-      // Build background highlight ranges (find matches + bracket match)
-      const bgRanges: HighlightRange[] = [];
+    // Pre-bucket tokens & comments per logical line (runs only when code/variant changes)
+    const lineTokenBuckets = useMemo<Array<StyledPiece[] | null>>(() => {
+      const buckets: Array<StyledPiece[] | null> = new Array(lineCount).fill(null);
+      if (!lexed) return buckets;
+      const items: StyledPiece[] = [];
+      for (const t of lexed.tokens) {
+        if (t.kind === 'eof' || t.kind === 'newline') continue;
+        items.push({
+          start: t.span.offset,
+          end: t.span.offset + t.span.length,
+          style: getTokenStyle(t.kind, t.value),
+        });
+      }
+      const commentStyle: React.CSSProperties = {
+        color: 'var(--syntax-comment)',
+        fontStyle: 'italic',
+      };
+      for (const c of lexed.comments) {
+        items.push({
+          start: c.span.offset,
+          end: c.span.offset + c.span.length,
+          style: commentStyle,
+        });
+      }
+      items.sort((a, b) => a.start - b.start);
+
+      let prevEnd = 0;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        if (it.start < prevEnd || it.end <= it.start) continue;
+        prevEnd = it.end;
+        const startLine = findLineIndex(lineStarts, it.start);
+        const endLine = findLineIndex(lineStarts, it.end - 1);
+        for (let ln = startLine; ln <= endLine; ln++) {
+          const lStart = lineStarts[ln];
+          const lEnd = ln + 1 < lineCount ? lineStarts[ln + 1] - 1 : value.length;
+          const segStart = Math.max(it.start, lStart);
+          const segEnd = Math.min(it.end, lEnd);
+          if (segEnd <= segStart) continue;
+          let arr = buckets[ln];
+          if (!arr) {
+            arr = [];
+            buckets[ln] = arr;
+          }
+          arr.push({ start: segStart, end: segEnd, style: it.style });
+        }
+      }
+      return buckets;
+    }, [lexed, lineCount, lineStarts, value.length]);
+
+    // Bucket background highlight ranges (find matches + bracket pair) per logical line
+    const bgLineBuckets = useMemo(() => {
+      const map = new Map<number, HighlightRange[]>();
+      const addRange = (r: HighlightRange) => {
+        if (r.end <= r.start) return;
+        const startLine = findLineIndex(lineStarts, r.start);
+        const endLine = findLineIndex(lineStarts, r.end - 1);
+        for (let ln = startLine; ln <= endLine; ln++) {
+          const lStart = lineStarts[ln];
+          const lEnd = ln + 1 < lineCount ? lineStarts[ln + 1] - 1 : value.length;
+          const segStart = Math.max(r.start, lStart);
+          const segEnd = Math.min(r.end, lEnd);
+          if (segEnd <= segStart) continue;
+          let list = map.get(ln);
+          if (!list) {
+            list = [];
+            map.set(ln, list);
+          }
+          list.push({ ...r, start: segStart, end: segEnd });
+        }
+      };
       if (findOpen && findMatches.length > 0) {
         findMatches.forEach((m, idx) => {
-          bgRanges.push({
+          addRange({
             start: m.start,
             end: m.end,
             bg: idx === activeMatchIdx ? 'rgba(245, 158, 11, 0.42)' : 'rgba(245, 158, 11, 0.20)',
@@ -713,137 +929,126 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
         });
       }
       if (bracketPair) {
-        bgRanges.push({
+        addRange({
           start: bracketPair[0],
           end: bracketPair[0] + 1,
           bg: 'var(--accent-soft)',
           outline: '1px solid var(--accent-primary)',
         });
-        bgRanges.push({
+        addRange({
           start: bracketPair[1],
           end: bracketPair[1] + 1,
           bg: 'var(--accent-soft)',
           outline: '1px solid var(--accent-primary)',
         });
       }
-      bgRanges.sort((a, b) => a.start - b.start);
+      map.forEach((list) => list.sort((a, b) => a.start - b.start));
+      return map;
+    }, [findOpen, findMatches, activeMatchIdx, bracketPair, lineStarts, lineCount, value.length]);
 
-      type StyledPiece = { start: number; end: number; style: React.CSSProperties };
-      const items: StyledPiece[] = [];
+    const renderLineContent = useCallback(
+      (lineIdx: number): React.ReactNode => {
+        const lineText = lines[lineIdx] ?? '';
+        if (lineText.length === 0) return null;
+        const lStart = lineStarts[lineIdx];
+        const lEnd = lStart + lineText.length;
+        const pieces = lineTokenBuckets[lineIdx];
+        const bgRanges = bgLineBuckets.get(lineIdx);
+        if (!pieces && !bgRanges) return lineText;
 
-      for (const t of tokens) {
-        if (t.kind === 'eof' || t.kind === 'newline') continue;
-        items.push({
-          start: t.span.offset,
-          end: t.span.offset + t.span.length,
-          style: getTokenStyle(t.kind, t.value),
-        });
-      }
-      for (const c of comments) {
-        items.push({
-          start: c.span.offset,
-          end: c.span.offset + c.span.length,
-          style: { color: 'var(--syntax-comment)', fontStyle: 'italic' },
-        });
-      }
-      items.sort((a, b) => a.start - b.start);
-
-      // Fast path when no highlight ranges exist
-      const segments: React.ReactNode[] = [];
-      const pushWithBg = (start: number, end: number, baseStyle: React.CSSProperties | undefined, keyPrefix: string) => {
-        if (bgRanges.length === 0) {
-          const text = value.slice(start, end);
-          segments.push(
-            baseStyle ? (
-              <span key={keyPrefix} style={baseStyle}>
-                {text}
-              </span>
-            ) : (
-              text
-            )
-          );
-          return;
-        }
-        let pos = start;
-        for (let rIdx = 0; rIdx < bgRanges.length; rIdx++) {
-          const r = bgRanges[rIdx];
-          if (r.end <= pos) continue;
-          if (r.start >= end) break;
-          if (r.start > pos) {
-            const plain = value.slice(pos, r.start);
+        const segments: React.ReactNode[] = [];
+        const pushWithBg = (
+          start: number,
+          end: number,
+          baseStyle: React.CSSProperties | undefined,
+          keyPrefix: string
+        ) => {
+          if (!bgRanges || bgRanges.length === 0) {
+            const text = value.slice(start, end);
             segments.push(
               baseStyle ? (
-                <span key={`${keyPrefix}-p-${pos}`} style={baseStyle}>
-                  {plain}
+                <span key={keyPrefix} style={baseStyle}>
+                  {text}
                 </span>
               ) : (
-                plain
+                text
+              )
+            );
+            return;
+          }
+          let pos = start;
+          for (let rIdx = 0; rIdx < bgRanges.length; rIdx++) {
+            const r = bgRanges[rIdx];
+            if (r.end <= pos) continue;
+            if (r.start >= end) break;
+            if (r.start > pos) {
+              const plain = value.slice(pos, r.start);
+              segments.push(
+                baseStyle ? (
+                  <span key={`${keyPrefix}-p-${pos}`} style={baseStyle}>
+                    {plain}
+                  </span>
+                ) : (
+                  plain
+                )
+              );
+            }
+            const hiStart = Math.max(pos, r.start);
+            const hiEnd = Math.min(end, r.end);
+            if (hiEnd > hiStart) {
+              segments.push(
+                <span
+                  key={`${keyPrefix}-h-${hiStart}`}
+                  style={{
+                    ...(baseStyle ?? {}),
+                    backgroundColor: r.bg,
+                    outline: r.outline,
+                    borderRadius: '2px',
+                  }}
+                >
+                  {value.slice(hiStart, hiEnd)}
+                </span>
+              );
+            }
+            pos = hiEnd;
+          }
+          if (pos < end) {
+            const tail = value.slice(pos, end);
+            segments.push(
+              baseStyle ? (
+                <span key={`${keyPrefix}-t-${pos}`} style={baseStyle}>
+                  {tail}
+                </span>
+              ) : (
+                tail
               )
             );
           }
-          const hiStart = Math.max(pos, r.start);
-          const hiEnd = Math.min(end, r.end);
-          if (hiEnd > hiStart) {
-            segments.push(
-              <span
-                key={`${keyPrefix}-h-${hiStart}`}
-                style={{
-                  ...(baseStyle ?? {}),
-                  backgroundColor: r.bg,
-                  outline: r.outline,
-                  borderRadius: '2px',
-                }}
-              >
-                {value.slice(hiStart, hiEnd)}
-              </span>
-            );
-          }
-          pos = hiEnd;
-        }
-        if (pos < end) {
-          const tail = value.slice(pos, end);
-          segments.push(
-            baseStyle ? (
-              <span key={`${keyPrefix}-t-${pos}`} style={baseStyle}>
-                {tail}
-              </span>
-            ) : (
-              tail
-            )
-          );
-        }
-      };
+        };
 
-      let cursorIdx = 0;
-      for (let i = 0; i < items.length; i++) {
-        const it = items[i];
-        if (it.start < cursorIdx) continue;
-        if (it.start > cursorIdx) {
-          pushWithBg(cursorIdx, it.start, undefined, `g${i}`);
+        if (!pieces) {
+          pushWithBg(lStart, lEnd, undefined, `l${lineIdx}`);
+          return segments;
         }
-        pushWithBg(it.start, it.end, it.style, `t${i}`);
-        cursorIdx = it.end;
-      }
-      if (cursorIdx < value.length) {
-        pushWithBg(cursorIdx, value.length, undefined, 'end');
-      }
-      if (value.endsWith('\n')) {
-        segments.push(' ');
-      }
-      return segments;
-    }, [value, variant, findOpen, findMatches, activeMatchIdx, bracketPair]);
+        let cursorIdx = lStart;
+        for (let i = 0; i < pieces.length; i++) {
+          const it = pieces[i];
+          if (it.start > cursorIdx) {
+            pushWithBg(cursorIdx, it.start, undefined, `g${i}`);
+          }
+          pushWithBg(it.start, it.end, it.style, `t${i}`);
+          cursorIdx = it.end;
+        }
+        if (cursorIdx < lEnd) {
+          pushWithBg(cursorIdx, lEnd, undefined, 'end');
+        }
+        return segments;
+      },
+      [lines, lineStarts, lineTokenBuckets, bgLineBuckets, value]
+    );
 
     const handleScroll = (e: React.UIEvent<HTMLTextAreaElement>) => {
-      const { scrollTop, scrollLeft } = e.currentTarget;
-      scrollTopRef.current = scrollTop;
-      if (preRef.current) {
-        preRef.current.scrollTop = scrollTop;
-        preRef.current.scrollLeft = scrollLeft;
-      }
-      if (gutterRef.current) {
-        gutterRef.current.scrollTop = scrollTop;
-      }
-      syncActiveLineBar(cursor.line, scrollTop);
+      syncScrollOffsets(e.currentTarget);
     };
 
     const handleCopy = async () => {
@@ -1106,12 +1311,17 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
 
     const editorMetricsStyle: React.CSSProperties = {
       fontSize: `${fontSize}px`,
-      lineHeight: 1.6,
+      lineHeight: `${lineHeightPx}px`,
       tabSize,
       fontVariantLigatures: ligatures ? 'normal' : 'none',
       fontFeatureSettings: ligatures ? '"liga" 1, "calt" 1' : '"liga" 0, "calt" 0',
     };
 
+    const gutterDigits = Math.max(2, String(lineCount).length);
+    const gutterWidth = gutterDigits <= 3 ? '2.75rem' : `${(gutterDigits * 0.62 + 1.2).toFixed(2)}rem`;
+    const renderStart = wordWrap ? 0 : Math.min(visibleRange.start, Math.max(0, lineCount - 1));
+    const renderEnd = wordWrap ? lineCount : Math.min(lineCount, Math.max(renderStart + 1, visibleRange.end));
+    const totalContentHeight = lineCount * lineHeightPx;
     const wrapClass = wordWrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre';
     const showHeader = Boolean(label || leftSlot || rightSlot);
 
@@ -1339,39 +1549,79 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
           {showLineNumbers && (
             <div
               ref={gutterRef}
-              className="w-11 shrink-0 overflow-hidden border-r py-3 select-none text-right pr-2 font-mono-code"
+              className="shrink-0 overflow-hidden border-r select-none text-right pr-2 font-mono-code tabular-nums"
               style={{
                 ...editorMetricsStyle,
+                width: gutterWidth,
+                paddingTop: `${verticalPadPx}px`,
+                paddingBottom: `${verticalPadPx + scrollbarSize.h}px`,
                 backgroundColor: 'var(--bg-canvas)',
                 borderColor: 'var(--border-subtle)',
                 color: 'var(--text-muted)',
               }}
             >
-              {lines.map((_, idx) => {
-                const lineNum = idx + 1;
-                const diag = errorLines.get(lineNum);
-                const isActive = lineNum === cursor.line;
-                return (
+              {wordWrap ? (
+                lines.map((_, idx) => {
+                  const lineNum = idx + 1;
+                  const diag = errorLines.get(lineNum);
+                  const isActive = lineNum === cursor.line;
+                  const h = wrappedHeights[idx] ?? lineHeightPx;
+                  return (
+                    <div
+                      key={lineNum}
+                      title={diag?.message}
+                      className={
+                        diag
+                          ? 'text-[#f43f5e] font-semibold bg-[#f43f5e]/10 pr-1 -mr-2'
+                          : isActive
+                          ? 'font-medium'
+                          : ''
+                      }
+                      style={{
+                        height: `${h}px`,
+                        lineHeight: `${lineHeightPx}px`,
+                        color: !diag && isActive ? 'var(--text-primary)' : undefined,
+                      }}
+                    >
+                      {lineNum}
+                    </div>
+                  );
+                })
+              ) : (
+                <div className="relative" style={{ height: `${totalContentHeight}px` }}>
                   <div
-                    key={lineNum}
-                    title={diag?.message}
-                    className={
-                      diag
-                        ? 'text-[#f43f5e] font-semibold bg-[#f43f5e]/10 pr-1 -mr-2'
-                        : isActive
-                        ? 'font-medium'
-                        : ''
-                    }
-                    style={
-                      !diag && isActive
-                        ? { color: 'var(--text-primary)' }
-                        : undefined
-                    }
+                    className="absolute left-0 right-0"
+                    style={{ top: `${renderStart * lineHeightPx}px` }}
                   >
-                    {lineNum}
+                    {Array.from({ length: renderEnd - renderStart }, (_, k) => {
+                      const idx = renderStart + k;
+                      const lineNum = idx + 1;
+                      const diag = errorLines.get(lineNum);
+                      const isActive = lineNum === cursor.line;
+                      return (
+                        <div
+                          key={lineNum}
+                          title={diag?.message}
+                          className={
+                            diag
+                              ? 'text-[#f43f5e] font-semibold bg-[#f43f5e]/10 pr-1 -mr-2'
+                              : isActive
+                              ? 'font-medium'
+                              : ''
+                          }
+                          style={{
+                            height: `${lineHeightPx}px`,
+                            lineHeight: `${lineHeightPx}px`,
+                            color: !diag && isActive ? 'var(--text-primary)' : undefined,
+                          }}
+                        >
+                          {lineNum}
+                        </div>
+                      );
+                    })}
                   </div>
-                );
-              })}
+                </div>
+              )}
             </div>
           )}
 
@@ -1392,10 +1642,56 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
             <pre
               ref={preRef}
               aria-hidden="true"
-              style={{ ...editorMetricsStyle, color: 'var(--text-primary)' }}
-              className={`pointer-events-none absolute inset-0 m-0 py-3 px-4 overflow-hidden font-mono-code ${wrapClass}`}
+              style={{
+                ...editorMetricsStyle,
+                color: 'var(--text-primary)',
+                paddingTop: `${verticalPadPx}px`,
+                paddingBottom: `${verticalPadPx + scrollbarSize.h}px`,
+                paddingLeft: '16px',
+                paddingRight: `${16 + (wordWrap ? scrollbarSize.v : 0)}px`,
+              }}
+              className={`pointer-events-none absolute inset-0 m-0 overflow-hidden font-mono-code ${wrapClass}`}
             >
-              {highlighted}
+              {wordWrap ? (
+                lines.map((_, idx) => (
+                  <div
+                    key={idx}
+                    data-wline={idx}
+                    style={{
+                      minHeight: `${lineHeightPx}px`,
+                      lineHeight: `${lineHeightPx}px`,
+                    }}
+                  >
+                    {renderLineContent(idx) ?? <br />}
+                  </div>
+                ))
+              ) : (
+                <div
+                  ref={preInnerRef}
+                  className="relative"
+                  style={{ height: `${totalContentHeight}px` }}
+                >
+                  <div
+                    className="absolute left-0 right-0"
+                    style={{ top: `${renderStart * lineHeightPx}px` }}
+                  >
+                    {Array.from({ length: renderEnd - renderStart }, (_, k) => {
+                      const idx = renderStart + k;
+                      return (
+                        <div
+                          key={idx}
+                          style={{
+                            height: `${lineHeightPx}px`,
+                            lineHeight: `${lineHeightPx}px`,
+                          }}
+                        >
+                          {renderLineContent(idx)}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </pre>
             <textarea
               ref={textareaRef}
@@ -1437,8 +1733,15 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
               autoCorrect="off"
               placeholder={placeholder}
               aria-label={label ?? 'Code editor'}
-              style={{ ...editorMetricsStyle, caretColor: 'var(--text-primary)' }}
-              className={`continuum-code-input selection:text-transparent absolute inset-0 w-full h-full m-0 py-3 px-4 resize-none overflow-auto bg-transparent font-mono-code text-transparent focus:outline-none ${wrapClass}`}
+              style={{
+                ...editorMetricsStyle,
+                caretColor: 'var(--text-primary)',
+                paddingTop: `${verticalPadPx}px`,
+                paddingBottom: `${verticalPadPx}px`,
+                paddingLeft: '16px',
+                paddingRight: '16px',
+              }}
+              className={`continuum-code-input selection:text-transparent absolute inset-0 w-full h-full m-0 resize-none overflow-auto bg-transparent font-mono-code text-transparent focus:outline-none ${wrapClass}`}
             />
 
             {/* Floating Autocomplete Popover */}

@@ -35,7 +35,7 @@ import {
   POST_VISUAL_FUNCS,
   type FbmslArrayValue,
 } from './arrayMath';
-import { sampleAsciiCoverage } from './asciiMask';
+import { resolveAsciiCellSizePx, sampleAsciiCoverage } from './asciiMask';
 import { ColorSpaceRegistry, defaultColorSpaceRegistry } from './colorSpaces';
 import { MATH_CONSTANTS, SCALAR_FUNCTIONS, safeMod, safePow } from './stdlib';
 import type { FbmslExpr, FbmslOperation, FbmslPostStage, FbmslProgram } from './types';
@@ -1073,9 +1073,7 @@ function evalPostExpr(expr: FbmslExpr, ctx: PostEvalCtx, depth = 0): PostVal {
           // size in (0, 1) scales relative to min(width, height); size >= 1 is literal pixels (2..256)
           const ramp = typeof args[0] === 'string' ? args[0] : 'minimal';
           const value = num(1, 0);
-          const rawSize = num(2, 8);
-          const scaledSize = rawSize > 0 && rawSize < 1 ? rawSize * Math.min(ctx.width, ctx.height) : rawSize;
-          const cellSize = Math.max(2, Math.min(256, scaledSize));
+          const cellSize = resolveAsciiCellSizePx(num(2, 8), ctx.width, ctx.height);
           const invert = args.length > 3 ? num(3, 0) !== 0 : false;
           const fx = ((ctx.px % cellSize) + cellSize) % cellSize / cellSize;
           const fy = ((ctx.py % cellSize) + cellSize) % cellSize / cellSize;
@@ -1086,9 +1084,7 @@ function evalPostExpr(expr: FbmslExpr, ctx: PostEvalCtx, depth = 0): PostVal {
           // size in (0, 1) scales relative to min(width, height); size >= 1 is literal pixels (2..256)
           const ramp = typeof args[0] === 'string' ? args[0] : 'minimal';
           const value = num(1, 0);
-          const rawSize = num(2, 8);
-          const scaledSize = rawSize > 0 && rawSize < 1 ? rawSize * Math.min(ctx.width, ctx.height) : rawSize;
-          const cellSize = Math.max(2, Math.min(256, scaledSize));
+          const cellSize = resolveAsciiCellSizePx(num(2, 8), ctx.width, ctx.height);
           const au = num(3, ctx.u);
           const av = num(4, ctx.v);
           const invert = args.length > 5 ? num(5, 0) !== 0 : false;

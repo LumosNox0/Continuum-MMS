@@ -390,13 +390,26 @@ export interface CompiledExecutor {
     t: number,
     params: Record<string, number>,
     pixels: Uint8ClampedArray,
-    options?: { skipPost?: boolean }
+    options?: { skipPost?: boolean; asciiCellSize?: number }
   ) => void;
   renderAudioBuffer: (
     sampleCount: number,
     sampleRate: number,
     params: Record<string, number>,
     options?: { skipPost?: boolean }
+  ) => Float32Array;
+  renderAudioChunk?: (
+    offset: number,
+    count: number,
+    totalSamples: number,
+    sampleRate: number,
+    params: Record<string, number>,
+    out: Float32Array
+  ) => void;
+  applyAudioPost?: (
+    drySamples: Float32Array,
+    sampleRate: number,
+    params: Record<string, number>
   ) => Float32Array;
   renderCurvePoints: (
     sampleCount: number,

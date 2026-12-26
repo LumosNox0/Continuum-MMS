@@ -14,6 +14,7 @@ import {
   Columns2,
   Image as ImageIcon,
   Layers,
+  Loader2,
   Maximize2,
   Mic,
   MicOff,
@@ -230,6 +231,8 @@ interface MediaViewportProps {
   params: Record<string, number>;
   isAnimating: boolean;
   isLoadingCompiler?: boolean;
+  isCompiling?: boolean;
+  loadingLabel?: string;
   suspended?: boolean;
   inspectAnalysisActive?: boolean;
   themeKey?: string;
@@ -262,6 +265,8 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       params,
       isAnimating,
       isLoadingCompiler = false,
+      isCompiling = false,
+      loadingLabel,
       suspended = false,
       inspectAnalysisActive = false,
       themeKey,
@@ -306,6 +311,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
     const audioScopeDataRef = useRef<Float32Array>(new Float32Array(AUDIO_SCOPE_WIDTH * 2 * 4));
     const audioScopeKeyRef = useRef<string>('');
     const audioStftDataRef = useRef<{ key: string; rgba: Uint8Array } | null>(null);
+    const [audioSynthProgress, setAudioSynthProgress] = useState<number | null>(null);
     const spectrumBinsRef = useRef<Float32Array>(new Float32Array(48));
     const staticFrameKeyRef = useRef<string>('');
     const staticProgramRef = useRef<CompiledExecutor | null>(null);
@@ -828,7 +834,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       audioEngine.setPlaybackRate(playbackRate);
     }, [playbackRate]);
 
-    // Pre-compute audio buffer selectively (caches both wet/post and dry buffers for instant PP bypass)
+    // Pre-compute audio buffer cooperatively in time-sliced chunks so heavy audio/AV files never freeze the UI
     useEffect(() => {
       if (!executor || !hasAudio) {
         audioBufferRef.current = null;
@@ -836,32 +842,141 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
         audioDryBufferRef.current = null;
         audioKeyRef.current = '';
         audioExecRef.current = null;
+        audioScopeKeyRef.current = '';
+        audioStftDataRef.current = null;
+        setAudioSynthProgress(null);
         return;
       }
       const nextKey = `${programName}:${srcDuration}:${srcSampleRate}:${JSON.stringify(params)}`;
-      if (audioExecRef.current !== executor || audioKeyRef.current !== nextKey || !audioWetBufferRef.current) {
-        audioExecRef.current = executor;
-        audioKeyRef.current = nextKey;
-        const count = Math.max(1, Math.floor(srcDuration * srcSampleRate));
-        const wetBuf = executor.renderAudioBuffer(count, srcSampleRate, params);
-        const dryBuf = executor.hasAudioPost
-          ? executor.renderAudioBuffer(count, srcSampleRate, params, { skipPost: true })
-          : wetBuf;
-        audioWetBufferRef.current = wetBuf;
-        audioDryBufferRef.current = dryBuf;
-        audioScopeKeyRef.current = '';
-        audioStftDataRef.current = null;
-      }
-      const activeBuf = ppEnabled ? audioWetBufferRef.current : audioDryBufferRef.current;
-      audioBufferRef.current = activeBuf;
-      if (activeBuf) {
-        onAudioMetrics(analyzeAudioBuffer(activeBuf, srcSampleRate));
+      const needsRender =
+        audioExecRef.current !== executor ||
+        audioKeyRef.current !== nextKey ||
+        !audioWetBufferRef.current;
+
+      const applyActiveBuffer = () => {
+        const activeBuf = ppEnabled ? audioWetBufferRef.current : audioDryBufferRef.current;
+        audioBufferRef.current = activeBuf;
+        if (activeBuf) {
+          onAudioMetrics(analyzeAudioBuffer(activeBuf, srcSampleRate));
+        }
+        renderFrameFnRef.current?.(timeRef.current, true);
+        if (activeBuf && audioPlaying && audioEngine.isPlaying()) {
+          const resumeT = loopDuration > 0 ? audioEngine.getProgress() * loopDuration : timeRef.current;
+          audioEngine.play(
+            activeBuf,
+            srcSampleRate,
+            volume,
+            loopEnabledRef.current,
+            undefined,
+            resumeT,
+            playbackRateRef.current
+          );
+        }
+      };
+
+      if (!needsRender) {
+        setAudioSynthProgress(null);
+        applyActiveBuffer();
+        return;
       }
 
-      if (activeBuf && audioPlaying && audioEngine.isPlaying()) {
-        const resumeT = loopDuration > 0 ? audioEngine.getProgress() * loopDuration : timeRef.current;
-        audioEngine.play(activeBuf, srcSampleRate, volume, loopEnabledRef.current, undefined, resumeT, playbackRateRef.current);
+      // Immediately clear stale buffers from the previous file/settings
+      audioExecRef.current = executor;
+      audioKeyRef.current = nextKey;
+      audioBufferRef.current = null;
+      audioWetBufferRef.current = null;
+      audioDryBufferRef.current = null;
+      audioScopeKeyRef.current = '';
+      audioStftDataRef.current = null;
+
+      let cancelled = false;
+      let timerId: number | null = null;
+      const total = Math.max(1, Math.floor(srcDuration * srcSampleRate));
+      const dryBuf = new Float32Array(total);
+      const hasChunked =
+        typeof executor.renderAudioChunk === 'function' &&
+        typeof executor.applyAudioPost === 'function';
+
+      if (!hasChunked || total <= 16384) {
+        // Fast path for tiny clips or legacy executors
+        timerId = window.setTimeout(() => {
+          if (cancelled) return;
+          if (hasChunked) {
+            executor.renderAudioChunk!(0, total, total, srcSampleRate, params, dryBuf);
+            const wetBuf = executor.hasAudioPost
+              ? executor.applyAudioPost!(dryBuf, srcSampleRate, params)
+              : dryBuf;
+            audioDryBufferRef.current = dryBuf;
+            audioWetBufferRef.current = wetBuf;
+          } else {
+            const wetBuf = executor.renderAudioBuffer(total, srcSampleRate, params);
+            const fallbackDry = executor.hasAudioPost
+              ? executor.renderAudioBuffer(total, srcSampleRate, params, { skipPost: true })
+              : wetBuf;
+            audioWetBufferRef.current = wetBuf;
+            audioDryBufferRef.current = fallbackDry;
+          }
+          if (cancelled) return;
+          setAudioSynthProgress(null);
+          applyActiveBuffer();
+        }, 0);
+        return () => {
+          cancelled = true;
+          if (timerId !== null) window.clearTimeout(timerId);
+        };
       }
+
+      // Cooperative ~12ms time-sliced synthesis (single dry pass + fast post pass)
+      setAudioSynthProgress(0);
+      let offset = 0;
+      let chunkSize = 2048;
+      let lastUiPct = 0;
+
+      const step = () => {
+        if (cancelled) return;
+        const t0 = performance.now();
+        while (offset < total) {
+          const remaining = total - offset;
+          const n = Math.min(chunkSize, remaining);
+          executor.renderAudioChunk!(offset, n, total, srcSampleRate, params, dryBuf);
+          offset += n;
+          const elapsed = performance.now() - t0;
+          if (elapsed >= 12) {
+            break;
+          }
+          if (elapsed < 4 && chunkSize < 8192) {
+            chunkSize = Math.min(8192, chunkSize * 2);
+          } else if (elapsed > 18 && chunkSize > 512) {
+            chunkSize = Math.max(512, chunkSize >> 1);
+          }
+        }
+        if (cancelled) return;
+        if (offset < total) {
+          const pct = Math.min(99, Math.round((offset / total) * 100));
+          if (pct !== lastUiPct) {
+            lastUiPct = pct;
+            setAudioSynthProgress(pct);
+          }
+          timerId = window.setTimeout(step, 0);
+          return;
+        }
+        const wetBuf = executor.hasAudioPost
+          ? executor.applyAudioPost!(dryBuf, srcSampleRate, params)
+          : dryBuf;
+        if (cancelled) return;
+        audioDryBufferRef.current = dryBuf;
+        audioWetBufferRef.current = wetBuf;
+        audioScopeKeyRef.current = '';
+        audioStftDataRef.current = null;
+        setAudioSynthProgress(null);
+        applyActiveBuffer();
+      };
+
+      timerId = window.setTimeout(step, 0);
+      return () => {
+        cancelled = true;
+        if (timerId !== null) window.clearTimeout(timerId);
+      };
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [executor, hasAudio, programName, params, srcDuration, srcSampleRate, ppEnabled]);
 
@@ -3126,10 +3241,17 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
           }`}
         >
           {!executor ? (
-            <div className="text-center text-sm" style={{ color: 'var(--text-muted)' }}>
-              {isLoadingCompiler
-                ? 'Loading compiler…'
-                : 'Fix compile diagnostics to synthesize output.'}
+            <div className="flex flex-col items-center gap-2 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
+              {(isLoadingCompiler || isCompiling) && (
+                <Loader2 className="w-4 h-4 animate-spin" style={{ color: 'var(--accent-primary)' }} />
+              )}
+              <span>
+                {isLoadingCompiler
+                  ? 'Loading compiler…'
+                  : isCompiling
+                  ? `Compiling${loadingLabel ? ` ${loadingLabel}` : ''}…`
+                  : 'Fix compile diagnostics to synthesize output.'}
+              </span>
             </div>
           ) : (
             <div className="relative max-w-full max-h-full flex items-center justify-center">
@@ -3166,6 +3288,21 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                     background: `radial-gradient(circle, rgba(0,0,0,0) 45%, rgba(0,0,0,${Math.min(0.9, postFx.vignette * 0.85).toFixed(3)}) 100%)`,
                   }}
                 />
+              )}
+
+              {/* Subtle non-blocking audio synthesis progress readout */}
+              {audioSynthProgress !== null && (
+                <div
+                  className="pointer-events-none absolute bottom-2 left-2 flex items-center gap-1.5 px-2 py-1 rounded border text-[10.5px] font-mono-code tabular-nums"
+                  style={{
+                    backgroundColor: 'rgba(9, 13, 20, 0.82)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <Loader2 className="w-3 h-3 animate-spin shrink-0" style={{ color: 'var(--accent-primary)' }} />
+                  <span>Synthesizing audio… {audioSynthProgress}%</span>
+                </div>
               )}
 
               {/* A/B Wipe Compare Snapshot Overlay */}

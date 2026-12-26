@@ -2784,15 +2784,16 @@ out=audio fmt=wav clamp=on`;
   assert.ok(maxWet <= 1.0, `Expected bounded limited output, got ${maxWet}`);
 });
 
-test('57. All 32 presets parse cleanly, compile to GLSL where visual/av, and include post blocks', () => {
-  assert.equal(PRESET_PROGRAMS.length, 32);
+test('57. All 33 presets parse cleanly, compile to GLSL where visual/av, and include post blocks', () => {
+  assert.equal(PRESET_PROGRAMS.length, 33);
   const asciiPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-ascii-mask-lab');
+  const asciiAvPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-ascii-invert-pulse');
   const kernelPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-kernel-workbench');
   const customKernelPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-custom-kernel-studio');
   const fxLabPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-post-fx-lab');
   const speechPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-speech-synth');
   const humanVoicePreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-human-voice');
-  assert.ok(asciiPreset && kernelPreset && customKernelPreset && fxLabPreset && speechPreset && humanVoicePreset, 'Expected all showcase presets');
+  assert.ok(asciiPreset && asciiAvPreset && kernelPreset && customKernelPreset && fxLabPreset && speechPreset && humanVoicePreset, 'Expected all showcase presets');
 
   for (const preset of PRESET_PROGRAMS) {
     const compiled = compileFbmsl(preset.code, preset.variant);
@@ -3771,6 +3772,129 @@ test('71. Stress-test edge guards: resampleLinear, export math, formatByteSize, 
     unsub();
     exportJobStore.dismiss(job.id);
   }
+});
+
+test('72. renderAudioChunk + applyAudioPost matches renderAudioBuffer even with interleaved field renders', () => {
+  const source = `@init
+#ChunkParity "Chunk Parity"
+cs=RGB fps=24 res=32x32 dur=0.25 sr=8000
+@freq=220[50..880:1]
+@gain=0.5[0..1:0.05]
+
+@process
+R=clamp(0.5+0.5*sin(x*4+t*2),0,1)
+G=clamp(0.5+0.5*cos(y*4),0,1)
+B=0.25
+=> gain*sin(TAU*freq*t)
+
+@post
+stage lp blend {
+  out=lowpass(sig,1600)
+}
+stage lim blend {
+  out=limiter(sig,0.7)
+}
+
+@render
+out=av fmt=png clamp=on`;
+  const compiled = compileFbmsl(source, 'mslc');
+  assert.equal(compiled.success, true, JSON.stringify(compiled.diagnostics));
+  const executor = compiled.executor!;
+  assert.equal(executor.hasAudioPost, true);
+  assert.equal(typeof executor.renderAudioChunk, 'function');
+  assert.equal(typeof executor.applyAudioPost, 'function');
+
+  const sampleRate = 8000;
+  const total = 2000;
+  const params = { freq: 330, gain: 0.65 };
+
+  const expectedDry = executor.renderAudioBuffer(total, sampleRate, params, { skipPost: true });
+  const expectedWet = executor.renderAudioBuffer(total, sampleRate, params);
+
+  const chunkedDry = new Float32Array(total);
+  const chunkSize = 257; // intentionally non-aligned chunk size
+  for (let offset = 0; offset < total; offset += chunkSize) {
+    const count = Math.min(chunkSize, total - offset);
+    executor.renderAudioChunk!(offset, count, total, sampleRate, params, chunkedDry);
+    // Interleave a pixel render with different params to verify baseRegs are reset per chunk
+    executor.renderFieldBuffer(8, 8, 0.1, { freq: 999, gain: 0.01 }, new Uint8ClampedArray(8 * 8 * 4));
+  }
+  const chunkedWet = executor.applyAudioPost!(chunkedDry, sampleRate, params);
+
+  for (let i = 0; i < total; i++) {
+    assert.equal(chunkedDry[i], expectedDry[i], `dry mismatch at sample ${i}`);
+    assert.equal(chunkedWet[i], expectedWet[i], `wet mismatch at sample ${i}`);
+  }
+  // Ensure applyAudioPost did not mutate chunkedDry in place
+  for (let i = 0; i < total; i++) {
+    assert.equal(chunkedDry[i], expectedDry[i], `chunkedDry mutated at sample ${i}`);
+  }
+});
+
+test('73. ASCII cell-rate grid calculation, executor asciiCellSize optimization, and ASCII Invert Pulse A/V preset', async () => {
+  const { computeAsciiCellGrid, resolveAsciiCellSizePx } = await import('../languages/core/asciiMask');
+
+  assert.equal(resolveAsciiCellSizePx(16, 640, 360), 16);
+  assert.equal(resolveAsciiCellSizePx(0.1, 640, 360), 36);
+  assert.equal(resolveAsciiCellSizePx(1, 640, 360), 2);
+  assert.equal(resolveAsciiCellSizePx(999, 640, 360), 256);
+
+  const grid = computeAsciiCellGrid(640, 360, 16);
+  assert.equal(grid.cols, 40);
+  assert.equal(grid.rows, 23);
+  assert.ok(grid.reductionFactor > 200, `Expected >200x fewer cell samples, got ${grid.reductionFactor}`);
+
+  const grid1080 = computeAsciiCellGrid(1920, 1080, 42);
+  assert.equal(grid1080.cols, 46);
+  assert.equal(grid1080.rows, 26);
+  assert.ok(grid1080.reductionFactor > 1500, `Expected >1500x fewer cell samples at 1080p/42px, got ${grid1080.reductionFactor}`);
+
+  const preset = PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-ascii-invert-pulse');
+  assert.ok(preset, 'Expected preset-mslc-ascii-invert-pulse');
+  assert.equal(preset!.domain, 'av');
+  const compiled = compileFbmsl(preset!.code, preset!.variant);
+  assert.equal(compiled.success, true, JSON.stringify(compiled.diagnostics));
+  const parsed = compiled.parseResult.program!;
+  assert.equal(parsed.init.identity.width, 1920);
+  assert.equal(parsed.init.identity.height, 1080);
+  const cellParam = parsed.init.params.find((p) => p.name === 'cell_px');
+  assert.ok(cellParam, 'Expected cell_px param');
+  assert.equal(cellParam!.defaultValue, 42);
+  assert.equal(cellParam!.min, 18);
+  assert.equal(cellParam!.max, 108);
+  assert.equal(cellParam!.step, 6);
+  const exec = compiled.executor!;
+  assert.equal(exec.hasVisualPost, true);
+  assert.equal(exec.hasAudioPost, true);
+
+  // Verify GLSL includes procedural ASCII atlas and compiles cleanly
+  const glsl = compileFbmslToGlsl(parsed);
+  assert.equal(glsl.success, true, glsl.error);
+  assert.ok((glsl.asciiAtlases?.length ?? 0) >= 1, 'Expected ASCII atlas in GLSL output');
+
+  // Verify audio buffer is finite and non-silent
+  const audio = exec.renderAudioBuffer(8000, 16000, { bpm: 120 });
+  let peak = 0;
+  for (let i = 0; i < audio.length; i++) {
+    assert.ok(Number.isFinite(audio[i]), `non-finite audio sample at ${i}`);
+    const a = Math.abs(audio[i]);
+    if (a > peak) peak = a;
+  }
+  assert.ok(peak > 0.05 && peak <= 1.0, `Expected musical bounded audio, got peak=${peak}`);
+
+  // Verify cell-rate rendering differs properly between normal and inverted mask modes
+  const w = 128;
+  const h = 64;
+  const pxNorm = new Uint8ClampedArray(w * h * 4);
+  const pxInv = new Uint8ClampedArray(w * h * 4);
+  exec.renderFieldBuffer(w, h, 0.05, { cell_px: 14, split_compare: 0, invert_mask: 0, cell_snap: 1 }, pxNorm, { asciiCellSize: 14 });
+  exec.renderFieldBuffer(w, h, 0.05, { cell_px: 14, split_compare: 0, invert_mask: 1, cell_snap: 1 }, pxInv, { asciiCellSize: 14 });
+
+  let diffSum = 0;
+  for (let i = 0; i < pxNorm.length; i += 4) {
+    diffSum += Math.abs(pxNorm[i] - pxInv[i]) + Math.abs(pxNorm[i + 1] - pxInv[i + 1]) + Math.abs(pxNorm[i + 2] - pxInv[i + 2]);
+  }
+  assert.ok(diffSum > 50_000, `Expected strong contrast between normal and inverted ASCII mask, got ${diffSum}`);
 });
 
 

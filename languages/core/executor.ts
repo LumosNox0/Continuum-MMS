@@ -1457,23 +1457,72 @@ export function createFbmslExecutor(
         slot: slotMap.get(m.name),
         plane: new Float32Array(width * height),
       }));
-      let pOff = 0;
-      for (let py = 0; py < height; py++) {
-        const v = py * invH;
-        const y = (1 - 2 * v) * scaleY;
-        for (let px = 0; px < width; px++) {
-          const u = px * invW;
-          const x = (2 * u - 1) * scaleX;
-          workRegs.set(baseRegs);
-          evalVisualPoint(x, y, u, v, effT, effFrame, workRegs, tempRgba);
-          processRgba[pOff++] = tempRgba[0];
-          processRgba[pOff++] = tempRgba[1];
-          processRgba[pOff++] = tempRgba[2];
-          processRgba[pOff++] = tempRgba[3];
-          const pIdx = py * width + px;
-          for (let mi = 0; mi < maskSlots.length; mi++) {
-            const sl = maskSlots[mi].slot;
-            maskSlots[mi].plane[pIdx] = sl !== undefined ? clamp01(workRegs[sl]) : 0;
+      const rawCell = renderOpts?.asciiCellSize;
+      const useCellRate =
+        typeof rawCell === 'number' && Number.isFinite(rawCell) && rawCell > 0;
+      if (useCellRate) {
+        const cellPx = Math.max(
+          2,
+          Math.min(256, rawCell < 1 ? rawCell * Math.min(width, height) : rawCell)
+        );
+        const cols = Math.max(1, Math.ceil(width / cellPx));
+        const rows = Math.max(1, Math.ceil(height / cellPx));
+        for (let cy = 0; cy < rows; cy++) {
+          const y0 = Math.floor(cy * cellPx);
+          const y1 = Math.min(height, Math.floor((cy + 1) * cellPx));
+          if (y1 <= y0) continue;
+          const sy = Math.min(height - 1, Math.floor((y0 + y1 - 1) * 0.5));
+          const v = sy * invH;
+          const y = (1 - 2 * v) * scaleY;
+          for (let cx = 0; cx < cols; cx++) {
+            const x0 = Math.floor(cx * cellPx);
+            const x1 = Math.min(width, Math.floor((cx + 1) * cellPx));
+            if (x1 <= x0) continue;
+            const sx = Math.min(width - 1, Math.floor((x0 + x1 - 1) * 0.5));
+            const u = sx * invW;
+            const x = (2 * u - 1) * scaleX;
+            workRegs.set(baseRegs);
+            evalVisualPoint(x, y, u, v, effT, effFrame, workRegs, tempRgba);
+            const r0 = tempRgba[0];
+            const g0 = tempRgba[1];
+            const b0 = tempRgba[2];
+            const a0 = tempRgba[3];
+            for (let py = y0; py < y1; py++) {
+              const rowOff = py * width;
+              for (let px = x0; px < x1; px++) {
+                const pIdx = rowOff + px;
+                const off = pIdx * 4;
+                processRgba[off] = r0;
+                processRgba[off + 1] = g0;
+                processRgba[off + 2] = b0;
+                processRgba[off + 3] = a0;
+                for (let mi = 0; mi < maskSlots.length; mi++) {
+                  const sl = maskSlots[mi].slot;
+                  maskSlots[mi].plane[pIdx] = sl !== undefined ? clamp01(workRegs[sl]) : 0;
+                }
+              }
+            }
+          }
+        }
+      } else {
+        let pOff = 0;
+        for (let py = 0; py < height; py++) {
+          const v = py * invH;
+          const y = (1 - 2 * v) * scaleY;
+          for (let px = 0; px < width; px++) {
+            const u = px * invW;
+            const x = (2 * u - 1) * scaleX;
+            workRegs.set(baseRegs);
+            evalVisualPoint(x, y, u, v, effT, effFrame, workRegs, tempRgba);
+            processRgba[pOff++] = tempRgba[0];
+            processRgba[pOff++] = tempRgba[1];
+            processRgba[pOff++] = tempRgba[2];
+            processRgba[pOff++] = tempRgba[3];
+            const pIdx = py * width + px;
+            for (let mi = 0; mi < maskSlots.length; mi++) {
+              const sl = maskSlots[mi].slot;
+              maskSlots[mi].plane[pIdx] = sl !== undefined ? clamp01(workRegs[sl]) : 0;
+            }
           }
         }
       }
@@ -1517,6 +1566,31 @@ export function createFbmslExecutor(
         });
       }
       return buf;
+    },
+    renderAudioChunk(offset, count, totalSamples, sampleRate, params, out) {
+      const start = Math.max(0, offset | 0);
+      const end = Math.min(out.length, start + Math.max(0, count | 0));
+      if (end <= start) return;
+      fillBaseRegs(params, baseRegs);
+      const dur = id.duration || totalSamples / sampleRate;
+      const invSr = 1 / sampleRate;
+      baseRegs[sSr] = sampleRate;
+      baseRegs[sDur] = dur;
+      for (let i = start; i < end; i++) {
+        const effT = i * invSr + id.timeOffset;
+        const effFrame = Math.floor(effT * id.fps) + id.frameOffset;
+        workRegs.set(baseRegs);
+        out[i] = evalAudioSample(effT, effFrame, i, sampleRate, dur, workRegs);
+      }
+    },
+    applyAudioPost(drySamples, sampleRate, params) {
+      if (!postInfo.hasAudioPost) return drySamples;
+      return runAudioPostPipeline({
+        program: rawProgram,
+        samples: drySamples.slice(),
+        sampleRate,
+        params,
+      });
     },
     renderCurvePoints(sampleCount, t, params) {
       fillBaseRegs(params, baseRegs);

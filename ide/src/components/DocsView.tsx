@@ -47,10 +47,12 @@ const SECTIONS = [
   { id: 'syntax', label: '02 Syntax' },
   { id: 'expr-rules', label: '03 Multiplication & Precedence' },
   { id: 'render-config', label: '04 Config & Colour' },
-  { id: 'tips', label: '05 Tips & Recipes' },
-  { id: 'diagnostics', label: '06 Diagnostics' },
-  { id: 'stdlib', label: '07 Stdlib' },
-  { id: 'emmet', label: '08 Emmet' },
+  { id: 'post-processing', label: '05 Post-Processing & ASCII' },
+  { id: 'advanced-io', label: '06 Piecewise, Buffers & Live I/O' },
+  { id: 'tips', label: '07 Tips & Recipes' },
+  { id: 'diagnostics', label: '08 Diagnostics' },
+  { id: 'stdlib', label: '09 Stdlib' },
+  { id: 'emmet', label: '10 Emmet' },
 ];
 
 const TIPS_RECIPES = [
@@ -130,11 +132,13 @@ let pos = vec2(x, y);
 output palette(sunset, fract(pos.len * weights[idx] + t * 0.2));`,
   },
   {
-    title: 'Future Roadmap Ideas',
-    note: 'Planned directions for future FBMSL versions: persistent frame feedback buffers (ping-pong history), user structs, audio biquad filters, and MIDI/OSC uniform bindings.',
-    code: `// Short-circuit && / || and ternary expressions are available now:
-let safeRatio = (abs(x) > 0.01 && r > 0.05) ? (y / x) : 0.0;
-let normLen = len2(norm2x(x, y), norm2y(x, y));`,
+    title: 'Short-Circuit Guards & Vector Feedback Trails',
+    note: 'Frame history (prev_frame / prev_frame_uv) is built in for trails and echoes. Combine with short-circuit && / || and ternary expressions for safe math.',
+    code: `let safeRatio = (abs(x) > 0.01 && r > 0.05) ? (y / x) : 0.0;
+let prev = prev_frame_uv(u, v);
+let fade = 0.92 * prev.r;
+let dot = smoothstep(0.08, 0.02, hypot(x - cos(t) * 0.5, y - sin(t) * 0.5));
+output rgb(max(dot, fade), fade * 0.8, 0.08 + abs(safeRatio) * 0.05);`,
   },
 ];
 
@@ -151,12 +155,12 @@ const DIAGNOSTICS_REF = [
   },
   {
     code: 'MSLC_PARAGRAPH_ORDER',
-    cause: 'MSLC paragraphs appear out of the required @init -> @process -> @render order.',
-    fix: 'Reorder paragraphs strictly: @init first, @process second, @render last.',
+    cause: 'MSLC paragraphs appear out of the required @init -> @process -> @post -> @render order.',
+    fix: 'Reorder paragraphs strictly: @init, @process, optional @post, then @render.',
   },
   {
     code: 'MSLC_DUPLICATE_PARAGRAPH',
-    cause: 'More than one @init, @process, or @render paragraph in an .mslc file.',
+    cause: 'More than one @init, @process, @post, or @render paragraph in an .mslc file.',
     fix: 'Merge entries into a single paragraph per stage.',
   },
   {
@@ -167,7 +171,7 @@ const DIAGNOSTICS_REF = [
   {
     code: 'MSLS_MSLC_SYNTAX',
     cause: 'Compact @ or # directive used at top level inside an .msls file.',
-    fix: 'Use init { ... }, process { ... }, and render { ... } blocks in .msls.',
+    fix: 'Use init { ... }, process { ... }, post { ... }, and render { ... } blocks in .msls.',
   },
   {
     code: 'FBMSL_INLINE_FN_ORDER',
@@ -181,7 +185,7 @@ const DIAGNOSTICS_REF = [
   },
   {
     code: 'FBMSL_UNDEFINED_SYMBOL',
-    cause: 'Identifier is not a built-in coordinate, channel, parameter, variable, or sample binding.',
+    cause: 'Identifier is not a built-in coordinate, channel, parameter, uniform, variable, or sample binding.',
     fix: 'Check spelling, declare with let/define, or verify explicit * multiplication.',
   },
   {
@@ -200,14 +204,44 @@ const DIAGNOSTICS_REF = [
     fix: 'Move the control statement inside a bounded loop body.',
   },
   {
-    code: 'FBMSL_ARRAY_SIZE / FBMSL_UNKNOWN_MEMBER',
-    cause: 'Array literal has 0 or >32 elements, or member access uses an unsupported property name.',
-    fix: 'Keep arrays between 1 and 32 elements and use .x/.y/.z/.w/.r/.g/.b/.a/.len/.length.',
+    code: 'FBMSL_ARRAY_SIZE / FBMSL_ARRAY_RAGGED',
+    cause: 'Array literal is empty, exceeds element limits, or has uneven nested row lengths.',
+    fix: 'Keep arrays within 1–32 elements per literal and ensure every row in a 2D array has the same column count.',
+  },
+  {
+    code: 'FBMSL_UNKNOWN_MEMBER',
+    cause: 'Member access uses an unsupported property name.',
+    fix: 'Use .x/.y/.z/.w/.r/.g/.b/.a/.len/.length.',
   },
   {
     code: 'FBMSL_UNKNOWN_PALETTE / FBMSL_EMPTY_PALETTE',
     cause: 'palette(name, t) references an undeclared palette or a palette with no color stops.',
     fix: 'Declare the palette inside init / @init with at least one stop (e.g. 0.0: "#120c28").',
+  },
+  {
+    code: 'FBMSL_UNKNOWN_BUFFER / FBMSL_DUPLICATE_BUFFER',
+    cause: 'sample_buf / sample_buf_uv references an undeclared buffer, or two buffer blocks share a name.',
+    fix: 'Declare each buffer pass once in process / @process before sampling it.',
+  },
+  {
+    code: 'FBMSL_UNKNOWN_POST_CHANNEL',
+    cause: 'A post stage channels / ch filter lists a channel absent from the active colour space.',
+    fix: 'Use active component names for the declared colour space (e.g. R,G,B or H,S,V).',
+  },
+  {
+    code: 'FBMSL_PW_CLOSE / FBMSL_PW_LBRACE / FBMSL_PW_UNCLOSED',
+    cause: 'Malformed piecewise / pw / when selector parentheses or branch braces.',
+    fix: 'Match (...) and { ... } around branch conditions, e.g. piecewise(t) { < 2.0 : a; else : b; }.',
+  },
+  {
+    code: 'MSLS_BAD_RESOLUTION / MSLS_UNKNOWN_INIT_DIRECTIVE / MSLS_UNKNOWN_RENDER_MODE',
+    cause: 'Invalid WxH resolution, unrecognized init directive, or unknown render mode.',
+    fix: 'Use positive WxH dimensions (e.g. 1920x1080) and mode: visual | audio | av | curve.',
+  },
+  {
+    code: 'FBMSL_PACK_NOT_INSTALLED / FBMSL_INVALID_EXTENSION',
+    cause: 'Program references an uninstalled optional pack or opens an unsupported file extension.',
+    fix: 'Install the required pack or save with a .msls / .mslc extension.',
   },
   {
     code: 'CONVERT_FN_HOISTING / CONVERT_COMMENTS_LOSSY',
@@ -224,7 +258,7 @@ export const DocsView: React.FC<{ samplesAvailable?: boolean }> = ({ samplesAvai
   const [emmetVariant, setEmmetVariant] = useState<FbmslVariant>('msls');
   const [selectedEmmetAbbr, setSelectedEmmetAbbr] = useState<string>('vis');
 
-  const categories = ['All', 'Trigonometry', 'Algebra', 'Vector', 'Shaping', 'Synthesis', 'Noise', 'Palette', 'Output'];
+  const categories = ['All', 'Trigonometry', 'Algebra', 'Vector', 'Shaping', 'SDF', 'Synthesis', 'Noise', 'Palette', 'Post', 'Output'];
   const emmetCategories: Array<'All' | EmmetCategory> = ['All', 'Boilerplate', 'Blocks', 'Output', 'DSP & SDF'];
   const colorSpaces = defaultColorSpaceRegistry.list();
 
@@ -318,8 +352,8 @@ export const DocsView: React.FC<{ samplesAvailable?: boolean }> = ({ samplesAvai
               <tbody className="font-mono-code divide-y divide-[var(--border-subtle)]">
                 <tr>
                   <td className="py-2 px-4 font-sans text-[var(--text-secondary)]">Top-level layout</td>
-                  <td className="py-2 px-4 text-[var(--syntax-keyword)]">init {'{...}'} · process {'{...}'} · render {'{...}'}</td>
-                  <td className="py-2 px-4 text-[var(--syntax-directive)]">@init → @process → @render (fixed order)</td>
+                  <td className="py-2 px-4 text-[var(--syntax-keyword)]">init {'{...}'} · process {'{...}'} · post {'{...}'} · render {'{...}'}</td>
+                  <td className="py-2 px-4 text-[var(--syntax-directive)]">@init → @process → @post → @render (fixed order)</td>
                 </tr>
                 <tr>
                   <td className="py-2 px-4 font-sans text-[var(--text-secondary)]">Program name</td>
@@ -347,6 +381,11 @@ export const DocsView: React.FC<{ samplesAvailable?: boolean }> = ({ samplesAvai
                   <td className="py-2 px-4 text-[var(--syntax-directive)]">map=luma,chroma_u,chroma_v</td>
                 </tr>
                 <tr>
+                  <td className="py-2 px-4 font-sans text-[var(--text-secondary)]">Palettes</td>
+                  <td className="py-2 px-4 text-[var(--syntax-keyword)]">palette p {'{ 0.0: "#120c28"; 1.0: "#ffe4a1"; }'}</td>
+                  <td className="py-2 px-4 text-[var(--syntax-directive)]">palette p=(0.0:&quot;#120c28&quot;, 1.0:&quot;#ffe4a1&quot;)</td>
+                </tr>
+                <tr>
                   <td className="py-2 px-4 font-sans text-[var(--text-secondary)]">Interactive params</td>
                   <td className="py-2 px-4 text-[var(--syntax-keyword)]">param freq = 6 in [1, 20] step 0.2;</td>
                   <td className="py-2 px-4 text-[var(--syntax-directive)]">@freq=6[1..20:0.2]</td>
@@ -362,6 +401,16 @@ export const DocsView: React.FC<{ samplesAvailable?: boolean }> = ({ samplesAvai
                   <td className="py-2 px-4 text-[var(--syntax-directive)]">f(x)=... (strictly ordered inline)</td>
                 </tr>
                 <tr>
+                  <td className="py-2 px-4 font-sans text-[var(--text-secondary)]">Buffers & masks</td>
+                  <td className="py-2 px-4 text-[var(--syntax-keyword)]">buffer trail {'{...}'} · mask m = expr;</td>
+                  <td className="py-2 px-4 text-[var(--syntax-directive)]">buffer trail{'{...}'} · mask m=expr</td>
+                </tr>
+                <tr>
+                  <td className="py-2 px-4 font-sans text-[var(--text-secondary)]">Post-processing</td>
+                  <td className="py-2 px-4 text-[var(--syntax-keyword)]">post {'{ stage s mask m channels R,G blend { out = ...; } }'}</td>
+                  <td className="py-2 px-4 text-[var(--syntax-directive)]">@post · stage s mask m ch=R,G blend {'{ out=... }'}</td>
+                </tr>
+                <tr>
                   <td className="py-2 px-4 font-sans text-[var(--text-secondary)]">Output statement</td>
                   <td className="py-2 px-4 text-[var(--syntax-keyword)]">output expr;</td>
                   <td className="py-2 px-4 text-[var(--syntax-directive)]">=&gt; expr</td>
@@ -370,6 +419,11 @@ export const DocsView: React.FC<{ samplesAvailable?: boolean }> = ({ samplesAvai
                   <td className="py-2 px-4 font-sans text-[var(--text-secondary)]">Render stage</td>
                   <td className="py-2 px-4 text-[var(--syntax-keyword)]">render {'{ mode: visual; format: png; clamp: true; }'}</td>
                   <td className="py-2 px-4 text-[var(--syntax-directive)]">out=visual fmt=png clamp=on</td>
+                </tr>
+                <tr>
+                  <td className="py-2 px-4 font-sans text-[var(--text-secondary)]">Hex colour literals</td>
+                  <td className="py-2 px-4 text-[var(--text-secondary)]">0xRRGGBB (with hex(0xff8000))</td>
+                  <td className="py-2 px-4 text-[var(--text-secondary)]">0xRRGGBB (with hex(0xff8000))</td>
                 </tr>
                 <tr>
                   <td className="py-2 px-4 font-sans text-[var(--text-secondary)]">Comments</td>
@@ -441,7 +495,7 @@ out=visual fmt=png clamp=on`}
             <strong className="text-[var(--text-primary)]">When to choose which:</strong> Use <strong>MSLS</strong> for
             structured, multi-function programs with clear sections, reusable hoisted helpers, and readability.
             Use <strong>MSLC</strong> for terse sketches, live experiments, and strict top-to-bottom linear scripts
-            where paragraph order (<code className="font-mono-code text-[var(--text-secondary)]">@init → @process → @render</code>) is enforced.
+            where paragraph order (<code className="font-mono-code text-[var(--text-secondary)]">@init → @process → @post → @render</code>) is enforced.
           </div>
         </section>
 
@@ -490,8 +544,28 @@ out=visual fmt=png clamp=on`}
                     <td className="py-2 px-3 text-[var(--text-secondary)]">u ∈ [0, 1], s ∈ [0, 2π]</td>
                   </tr>
                   <tr>
+                    <td className="py-2 px-3 text-[var(--text-secondary)] whitespace-nowrap">Interactive</td>
+                    <td className="py-2 px-3 font-mono-code text-[var(--syntax-keyword)]">mx, my, md, mvx, mvy, click_x, click_y, click_t, hold_t, wheel, key_num</td>
+                    <td className="py-2 px-3 text-[var(--text-secondary)]">Live pointer, velocity, click/hold timers, wheel scroll, and last pressed key code</td>
+                  </tr>
+                  <tr>
+                    <td className="py-2 px-3 text-[var(--text-secondary)] whitespace-nowrap">Audio-Reactive</td>
+                    <td className="py-2 px-3 font-mono-code text-[var(--syntax-keyword)]">rms, bass, mid, high</td>
+                    <td className="py-2 px-3 text-[var(--text-secondary)]">Live amplitude &amp; frequency band envelopes in [0, 1]</td>
+                  </tr>
+                  <tr>
+                    <td className="py-2 px-3 text-[var(--text-secondary)] whitespace-nowrap">Image Input</td>
+                    <td className="py-2 px-3 font-mono-code text-[var(--syntax-keyword)]">has_img</td>
+                    <td className="py-2 px-3 text-[var(--text-secondary)]">1.0 when an input image is loaded for <code className="font-mono-code">sample_img(u, v)</code>, else 0.0</td>
+                  </tr>
+                  <tr>
+                    <td className="py-2 px-3 text-[var(--text-secondary)] whitespace-nowrap">Post Stage</td>
+                    <td className="py-2 px-3 font-mono-code text-[var(--syntax-keyword)]">in, orig, sig</td>
+                    <td className="py-2 px-3 text-[var(--text-secondary)]">Previous stage buffer (<code className="font-mono-code">in</code>), pre-post buffer (<code className="font-mono-code">orig</code>), and audio signal (<code className="font-mono-code">sig</code>)</td>
+                  </tr>
+                  <tr>
                     <td className="py-2 px-3 text-[var(--text-secondary)] whitespace-nowrap">All</td>
-                    <td className="py-2 px-3 font-mono-code text-[var(--syntax-keyword)]">t, time, frame</td>
+                    <td className="py-2 px-3 font-mono-code text-[var(--text-secondary)]"><span className="text-[var(--syntax-keyword)]">t, time, frame</span></td>
                     <td className="py-2 px-3 text-[var(--text-secondary)]">Elapsed seconds (+ time_offset) &amp; frame index</td>
                   </tr>
                 </tbody>
@@ -521,9 +595,10 @@ out=visual fmt=png clamp=on`}
               <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-editor)] p-3 text-xs space-y-1.5">
                 <div className="font-medium text-[var(--text-primary)]">Output Constructors</div>
                 <div className="font-mono-code text-[11px] text-[var(--syntax-builtin)] leading-relaxed">
-                  rgb(r, g, b) · rgba(r, g, b, a) · hsl(h, s, l) · hsv(h, s, v) · yuv(y, u, v) · cmyk(c, m, y, k) · hex(v) · gray(v) · vec2(x, y) · vec3(x, y, z) · polar(r, ang) · palette(name, t)
+                  rgb(r, g, b) · rgba(r, g, b, a) · hsl(h, s, l) · hsv(h, s, v) · yuv(y, u, v) · cmyk(c, m, y, k) · hex(0xff8000) · gray(v) · vec2(x, y) · vec3(x, y, z) · polar(r, ang) · palette(name, t) · audio_view(u, v, style?)
                 </div>
                 <div className="text-[var(--text-secondary)]">
+                  Numeric literals also accept packed hex integers (<code className="font-mono-code text-[var(--text-secondary)]">0xRRGGBB</code>).
                   In visual mode assign channels directly (<code className="font-mono-code text-[var(--text-secondary)]">R = ...</code>) or use <code className="font-mono-code text-[var(--text-secondary)]">output</code> / <code className="font-mono-code text-[var(--text-secondary)]">=&gt;</code>.
                   For synchronized audiovisual files, set <code className="font-mono-code text-[var(--text-secondary)]">mode: av;</code> (MSLS) or <code className="font-mono-code text-[var(--text-secondary)]">out=av</code> (MSLC), assign visual channels, and emit the audio signal via <code className="font-mono-code text-[var(--text-secondary)]">output</code> / <code className="font-mono-code text-[var(--text-secondary)]">=&gt;</code>.
                 </div>
@@ -651,9 +726,439 @@ out=visual fmt=png clamp=on`}
           </div>
         </section>
 
-        {/* 05. Tips, Tricks & Recipes */}
+        {/* 05. Post-Processing, Kernels, Masks, ASCII & Audio DSP */}
+        <section id="post-processing" className="space-y-6 scroll-mt-6">
+          <div className="space-y-2">
+            <h2 className="text-base font-semibold text-[var(--text-primary)]">
+              05. Post-Processing, Kernels, Masks, ASCII &amp; Audio DSP
+            </h2>
+            <p className="text-xs text-[var(--text-secondary)] leading-relaxed max-w-3xl">
+              The optional <code className="font-mono-code text-[var(--syntax-keyword)]">post {'{ ... }'}</code> (MSLS) or{' '}
+              <code className="font-mono-code text-[var(--syntax-directive)]">@post</code> (MSLC) stage runs after{' '}
+              <code className="font-mono-code">process</code> on the rendered visual buffer, the synthesized audio buffer, or both in A/V programs.
+              Stages execute sequentially: <code className="font-mono-code text-[var(--syntax-keyword)]">in</code> reads the previous stage&apos;s visual output,{' '}
+              <code className="font-mono-code text-[var(--syntax-keyword)]">orig</code> reads the untouched pre-post render, and{' '}
+              <code className="font-mono-code text-[var(--syntax-keyword)]">sig</code> reads the current audio buffer.
+              Shared <code className="font-mono-code">mask</code> declarations work inside both <code className="font-mono-code">process</code> and <code className="font-mono-code">post</code>.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <CopyCodeBlock
+              title="Post Syntax — MSLS (.msls)"
+              accent="text-[var(--syntax-keyword)]"
+              code={`post {
+  kernel edge_k = k_laplacian();
+  mask lum = luma(in);
+  // inverted cutout mask
+  mask glyph = ascii_mask("dense", lum, 0.04, 1.0);
+
+  stage sharpen_edges mask edge_mag(orig) channels R,G,B blend {
+    let e = convolve_luma(orig, edge_k, "mirror");
+    out = clamp(in + rgb(e, e, e) * 0.25, 0.0, 1.0);
+  }
+
+  stage ascii_cutout isolate {
+    out = mix(in * 1.25, rgb(0.03, 0.04, 0.07), glyph);
+  }
+
+  stage warm_audio blend {
+    out = limiter(lowpass(sig, 4200), 0.85);
+  }
+}`}
+            />
+            <CopyCodeBlock
+              title="Post Syntax — MSLC (.mslc)"
+              accent="text-[var(--syntax-directive)]"
+              code={`@post
+kernel soft_k=k_gauss(3,1.2)
+mask lum=luma(in)
+mask glyph_n=ascii_mask("blocks",lum,cell_px,0.0)
+mask glyph_i=ascii_mask("blocks",lum,cell_px,1.0)
+stage glow ch=R,G,B blend {
+  b=convolve(in,soft_k,"clamp")
+  out=in+b*0.35
+}
+stage ascii_split blend {
+  g=u>0.5 ? glyph_i : glyph_n
+  out=mix(rgb(0.04,0.06,0.09),in*1.4,g)
+}
+stage echo blend {
+  out=delay_echo(sig,0.18,0.38,0.25)
+}`}
+            />
+          </div>
+
+          <div className="border border-[var(--border-subtle)] rounded-lg overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="bg-[var(--bg-panel)] border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                <tr>
+                  <th className="py-2 px-3 font-medium">Stage Modifier / Binding</th>
+                  <th className="py-2 px-3 font-medium">Syntax</th>
+                  <th className="py-2 px-3 font-medium">Behavior</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                <tr>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Named mask</td>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)]">mask m = expr</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Defines a reusable scalar mask (also valid in <code className="font-mono-code">process</code> to export into <code className="font-mono-code">post</code>).</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Named kernel</td>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)]">kernel k = expr</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Stores a constant 1D or 2D convolution kernel (from literals or <code className="font-mono-code">k_*</code> generators).</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Stage mask</td>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)]">stage s mask expr {'{...}'}</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Attaches a mask expression controlling where the stage applies.</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Blend vs Isolate</td>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)]">blend · isolate</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]"><code className="font-mono-code">blend</code> mixes stage output with <code className="font-mono-code">in</code> using the mask; <code className="font-mono-code">isolate</code> multiplies/gates output by the mask directly.</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Channel filter</td>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)]">channels R,G · ch=R,G</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Restricts stage writes to selected active colour-space components.</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Edge modes</td>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-directive)]">&quot;clamp&quot; · &quot;wrap&quot; · &quot;mirror&quot; · &quot;zero&quot;</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Boundary sampling policy passed as the optional 3rd argument to <code className="font-mono-code">convolve*</code>.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="border border-[var(--border-subtle)] rounded-lg overflow-hidden">
+              <div className="px-3 py-2 bg-[var(--bg-panel)] border-b border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)]">
+                Kernel Generators
+              </div>
+              <table className="w-full text-left border-collapse text-xs">
+                <tbody className="divide-y divide-[var(--border-subtle)]">
+                  <tr>
+                    <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">k_box(size)</td>
+                    <td className="py-1.5 px-3 text-[var(--text-secondary)]">Normalized <code className="font-mono-code">size×size</code> box blur kernel.</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">k_gauss(radius, sigma?)</td>
+                    <td className="py-1.5 px-3 text-[var(--text-secondary)]">Normalized 1D separable Gaussian kernel.</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">k_gauss2d(radius, sigma?)</td>
+                    <td className="py-1.5 px-3 text-[var(--text-secondary)]">Normalized 2D Gaussian kernel.</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">k_motion(length, angle)</td>
+                    <td className="py-1.5 px-3 text-[var(--text-secondary)]">Directional motion-blur kernel (radians).</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">k_sobel_x() · k_sobel_y()</td>
+                    <td className="py-1.5 px-3 text-[var(--text-secondary)]">3×3 horizontal and vertical gradient kernels.</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">k_laplacian()</td>
+                    <td className="py-1.5 px-3 text-[var(--text-secondary)]">3×3 isotropic edge-detection kernel.</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">k_sharpen(amount?)</td>
+                    <td className="py-1.5 px-3 text-[var(--text-secondary)]">3×3 unsharp-style sharpening kernel (default 1.0).</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">k_emboss()</td>
+                    <td className="py-1.5 px-3 text-[var(--text-secondary)]">3×3 directional relief/emboss kernel.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div className="border border-[var(--border-subtle)] rounded-lg overflow-hidden">
+              <div className="px-3 py-2 bg-[var(--bg-panel)] border-b border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)]">
+                Array &amp; Kernel Math Helpers
+              </div>
+              <table className="w-full text-left border-collapse text-xs">
+                <tbody className="divide-y divide-[var(--border-subtle)]">
+                  <tr>
+                    <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">norm(arr)</td>
+                    <td className="py-1.5 px-3 text-[var(--text-secondary)]">Normalizes array by sum (or abs-sum if zero-sum).</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">sum(arr) · mean(arr)</td>
+                    <td className="py-1.5 px-3 text-[var(--text-secondary)]">Total sum and arithmetic mean of all elements.</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">min_val(arr) · max_val(arr)</td>
+                    <td className="py-1.5 px-3 text-[var(--text-secondary)]">Minimum and maximum element values.</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">dot(a, b)</td>
+                    <td className="py-1.5 px-3 text-[var(--text-secondary)]">Dot product of two equal-shape arrays.</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">transpose(mat)</td>
+                    <td className="py-1.5 px-3 text-[var(--text-secondary)]">Swaps rows and columns of a 1D/2D array.</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">outer(a, b)</td>
+                    <td className="py-1.5 px-3 text-[var(--text-secondary)]">Outer product turning two 1D arrays into a 2D kernel.</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">flatten(arr)</td>
+                    <td className="py-1.5 px-3 text-[var(--text-secondary)]">Flattens a 2D array into a 1D row-major array.</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">rows(a) · cols(a) · len(a)</td>
+                    <td className="py-1.5 px-3 text-[var(--text-secondary)]">Shape dimensions and total element count.</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">+, -, *, /, %, ^</td>
+                    <td className="py-1.5 px-3 text-[var(--text-secondary)]">Element-wise array↔array (same shape) or array↔scalar arithmetic.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="border border-[var(--border-subtle)] rounded-lg overflow-x-auto">
+            <div className="px-3 py-2 bg-[var(--bg-panel)] border-b border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)]">
+              Visual Post-Processing Operations
+            </div>
+            <table className="w-full text-left border-collapse text-xs">
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                <tr>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">convolve(src, kernel, edge?)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Convolves RGBA buffer with a 1D (auto-separable) or 2D kernel.</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">convolve_x / convolve_y(src, k1d, edge?)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Single-axis horizontal or vertical 1D convolution pass.</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">convolve_luma(src, kernel, edge?)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Returns scalar luminance after convolution (ideal for edge masks).</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">blur(src, radius, sigma?)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Separable Gaussian blur (radius 1..12, GPU texture-backed).</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">motion_blur(src, length, angle)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Directional motion blur along <code className="font-mono-code">angle</code> radians (length up to 21).</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">dilate / erode(src, radius?)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Morphological max dilation and min erosion (separable H+V, radius 1..8).</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">median(src, radius?)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Edge-preserving median denoise (3×3 for radius=1, 5×5 for radius=2).</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">bilateral(src, radius?, sigmaSpace?, sigmaColor?)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Edge-preserving bilateral smoothing filter.</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">chroma_ab(src, amount?, angle?)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Directional RGB chromatic aberration scaled by <code className="font-mono-code">min(W, H)</code>.</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">dither / blue_dither(src, levels?, strength?)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Ordered 4×4 Bayer or high-frequency interleaved-gradient blue-noise dithering.</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">grad_map / lut(src, c0, c1, c2?, c3?)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">2–4 stop smooth luminance colour-grading lookup table.</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">luma(src | r, g, b) · edge_mag(src)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Rec.709 perceived luminance and Sobel gradient edge magnitude.</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">ascii_mask(ramp, value, size?, invert?)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Procedural 5×7 glyph coverage mask at current pixel (default size=8, invert=0).</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">ascii_mask_at(ramp, value, size, u, v, invert?)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Coordinate-sampled procedural ASCII glyph coverage mask at arbitrary UV.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-editor)] p-4 space-y-3 text-xs">
+            <div className="font-medium text-[var(--text-primary)]">
+              Procedural ASCII Masks, Ramps &amp; Cell-Rate Sizing
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-[var(--text-secondary)]">
+              <div className="space-y-1.5">
+                <div>
+                  <strong className="text-[var(--text-primary)]">Built-in ramps</strong> (or pass any custom string):
+                </div>
+                <div className="font-mono-code text-[11px] space-y-0.5 text-[var(--syntax-builtin)]">
+                  <div>&quot;dense&quot;   → &quot; .&apos;:;!+i*#%@&quot;</div>
+                  <div>&quot;blocks&quot;  → &quot; ░▒▓█&quot;</div>
+                  <div>&quot;minimal&quot; → &quot; .:-=+*#%@&quot;</div>
+                  <div>&quot;edges&quot;   → &quot; -/|\\+&quot;</div>
+                  <div>&quot;dots&quot;    → &quot; .·•●&quot;</div>
+                </div>
+              </div>
+              <div className="space-y-1.5 leading-relaxed">
+                <div>
+                  <strong className="text-[var(--text-primary)]">Resolution-independent sizing:</strong>{' '}
+                  <code className="font-mono-code">size</code> in <code className="font-mono-code">(0, 1)</code> scales as a fraction of{' '}
+                  <code className="font-mono-code">min(width, height)</code> (e.g. <code className="font-mono-code">0.039</code> ≈ 42 px at 1080p);{' '}
+                  <code className="font-mono-code">size &gt;= 1</code> specifies literal pixels clamped to <code className="font-mono-code">[2..256]</code>.
+                </div>
+                <div>
+                  <strong className="text-[var(--text-primary)]">Invert cutout masking:</strong> pass <code className="font-mono-code">1.0</code> as the{' '}
+                  <code className="font-mono-code">invert</code> argument to carve dark glyphs out of bright colour fields (or blend between normal and inverted masks).
+                </div>
+                <div>
+                  <strong className="text-[var(--text-primary)]">Cell-snap optimization:</strong> quantize <code className="font-mono-code">x, y</code> to cell centres in{' '}
+                  <code className="font-mono-code">process</code> or pass <code className="font-mono-code">asciiCellSize</code> to CPU <code className="font-mono-code">renderFieldBuffer</code> to evaluate once per cell.
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="border border-[var(--border-subtle)] rounded-lg overflow-x-auto">
+            <div className="px-3 py-2 bg-[var(--bg-panel)] border-b border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)]">
+              Audio Post-Processing DSP Chain (operates on <code className="font-mono-code">sig</code>)
+            </div>
+            <table className="w-full text-left border-collapse text-xs">
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                <tr>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">convolve_audio(sig, kernel)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">1D FIR audio convolution filter using any 1D kernel array.</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">lowpass(sig, cutoffHz)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">One-pole low-pass filter (default 2200 Hz).</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">highpass(sig, cutoffHz)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">One-pole high-pass filter (default 120 Hz).</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">bandpass(sig, centerHz, q?)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Resonant band-pass filter (default 900 Hz, Q=1.4).</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">delay_echo(sig, delaySec, feedback, mix?)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Feedback echo line (defaults: 0.22 s, 0.42, 0.35).</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">saturate(sig, drive?)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Normalized <code className="font-mono-code">tanh</code> harmonic saturation (default drive=1.6).</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)] whitespace-nowrap">limiter(sig, ceiling?)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Soft-knee peak limiter (default ceiling=0.92).</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {/* 06. Piecewise Expressions, Multi-Pass Buffers & Live I/O */}
+        <section id="advanced-io" className="space-y-4 scroll-mt-6">
+          <h2 className="text-base font-semibold text-[var(--text-primary)]">
+            06. Piecewise Expressions, Multi-Pass Buffers &amp; Live I/O
+          </h2>
+          <p className="text-xs text-[var(--text-secondary)] leading-relaxed max-w-3xl">
+            Compose multi-scene timelines with <code className="font-mono-code text-[var(--syntax-keyword)]">piecewise</code> /{' '}
+            <code className="font-mono-code text-[var(--syntax-keyword)]">pw</code> / <code className="font-mono-code text-[var(--syntax-keyword)]">when</code>,
+            build multi-pass GPU pipelines with <code className="font-mono-code text-[var(--syntax-keyword)]">buffer</code> and{' '}
+            <code className="font-mono-code text-[var(--syntax-keyword)]">prev_frame</code>, and drive visuals with live pointer, keyboard, image, or audio-analysis uniforms.
+            Vocal-tract / speech synthesis helpers (<code className="font-mono-code">fof</code>, <code className="font-mono-code">formant_bank</code>,{' '}
+            <code className="font-mono-code">band_noise</code>) are indexed under <strong>Synthesis</strong> in the Stdlib table below.
+          </p>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <CopyCodeBlock
+              title="Piecewise Cuts & Crossfades"
+              code={`// Jump cuts with optional smooth/fade transition width
+let scene = piecewise(t, smooth = 0.25) {
+  < 2.0 : sin(r * 10.0 - t * 4.0);
+  < 4.0 : fbm(x * 3.0, y * 3.0 + t * 0.5, 4);
+  else  : cos(theta * 6.0 + r * 8.0);
+};
+// Predicate form with 'when' (and '_' or 'default' fallback)
+let mask = when {
+  t < 2.0 && r < 0.5 : 1.0;
+  _ : 0.2;
+};`}
+            />
+            <CopyCodeBlock
+              title="Multi-Pass Buffer, Feedback & Audio Scope"
+              code={`process {
+  buffer base {
+    let glow = exp(-hypot(x - mx, y - my) * 6.0);
+    output rgb(glow, glow * 0.5 + bass * 0.4, 0.2 + high * 0.5);
+  }
+  execute {
+    let cur = sample_buf(base, x, y);
+    let trail = prev_frame_uv(u, v);
+    let scope = audio_view(u, v, 2); // 0=wave, 1=STFT, 2=split
+    let img = has_img > 0.5 ? sample_img(u, v) : cur;
+    output mix(max(img, trail * 0.9), scope, 0.25);
+  }
+}`}
+            />
+          </div>
+
+          <div className="border border-[var(--border-subtle)] rounded-lg overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="bg-[var(--bg-panel)] border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                <tr>
+                  <th className="py-2 px-3 font-medium">Subsystem</th>
+                  <th className="py-2 px-3 font-medium">Built-Ins / Uniforms</th>
+                  <th className="py-2 px-3 font-medium">Notes</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                <tr>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)] whitespace-nowrap">Multi-pass buffers</td>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)]">buffer name {'{...}'} · sample_buf(name, x, y) · sample_buf_uv(name, u, v)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Renders an offscreen GPU pass readable by subsequent passes and <code className="font-mono-code">execute</code>.</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)] whitespace-nowrap">Frame feedback</td>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)]">prev_frame(x, y) · prev_frame_uv(u, v)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Samples the previous rendered frame for persistent trails and reaction-diffusion.</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)] whitespace-nowrap">Pointer &amp; keys</td>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)]">mx, my, md, mvx, mvy, click_x, click_y, click_t, hold_t, wheel, key_num</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Unused uniforms are dead-pruned; active ones disable static-frame freezing.</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)] whitespace-nowrap">Audio-reactive</td>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)]">rms, bass, mid, high</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Synced per-frame loudness and spectral band levels in [0, 1].</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)] whitespace-nowrap">A/V scope &amp; FFT</td>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)]">audio_view(u, v, style?) · audio_wave[_dry](u) · audio_fft[_dry](u) · audio_env_max/min(u) · audio_dry_max/min(u) · audio_stft(u, v)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Renders wet/dry waveforms, log-frequency spectra, and STFT spectrograms inside A/V shaders (<code className="font-mono-code">style</code>: 0=wave, 1=STFT, 2=split).</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)] whitespace-nowrap">Image texture</td>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)]">sample_img(u, v) · has_img</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Samples an uploaded input image texture with <code className="font-mono-code">.r/.g/.b/.a</code> channels.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {/* 07. Tips, Tricks & Recipes */}
         <section id="tips" className="space-y-4 scroll-mt-6">
-          <h2 className="text-base font-semibold text-[var(--text-primary)]">05. Tips, Tricks & Common Patterns</h2>
+          <h2 className="text-base font-semibold text-[var(--text-primary)]">07. Tips, Tricks &amp; Common Patterns</h2>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {TIPS_RECIPES.map((tip) => (
               <div key={tip.title} className="space-y-1.5">
@@ -665,9 +1170,9 @@ out=visual fmt=png clamp=on`}
           </div>
         </section>
 
-        {/* 06. Diagnostics & Quick Fixes */}
+        {/* 08. Diagnostics & Quick Fixes */}
         <section id="diagnostics" className="space-y-4 scroll-mt-6">
-          <h2 className="text-base font-semibold text-[var(--text-primary)]">06. Common Diagnostics & Quick Fixes</h2>
+          <h2 className="text-base font-semibold text-[var(--text-primary)]">08. Common Diagnostics &amp; Quick Fixes</h2>
           <div className="border border-[var(--border-subtle)] rounded-lg overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead className="bg-[var(--bg-panel)] border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
@@ -692,10 +1197,10 @@ out=visual fmt=png clamp=on`}
           </div>
         </section>
 
-        {/* 07. Mathematical Standard Library */}
+        {/* 09. Mathematical Standard Library */}
         <section id="stdlib" className="space-y-4 scroll-mt-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-base font-semibold text-[var(--text-primary)]">07. Mathematical Standard Library</h2>
+            <h2 className="text-base font-semibold text-[var(--text-primary)]">09. Mathematical Standard Library</h2>
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
@@ -748,12 +1253,12 @@ out=visual fmt=png clamp=on`}
           </div>
         </section>
 
-        {/* 08. Emmet Abbreviations & Boilerplate Generator */}
+        {/* 10. Emmet Abbreviations & Boilerplate Generator */}
         <section id="emmet" className="space-y-4 scroll-mt-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                08. Emmet Abbreviations & Boilerplate Expansion
+                10. Emmet Abbreviations &amp; Boilerplate Expansion
               </h2>
               <p className="mt-1 text-xs text-[var(--text-secondary)] max-w-3xl">
                 Type any abbreviation in the editor and press <kbd className="px-1.5 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] font-mono-code text-[10px]">Tab</kbd> (or accept the <code className="font-mono-code text-[var(--syntax-directive)]">emmet</code> entry in autocomplete) to expand full runnable boilerplates or shorthand blocks matching the active <code className="font-mono-code">.msls</code> / <code className="font-mono-code">.mslc</code> variant.

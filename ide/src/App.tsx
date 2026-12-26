@@ -538,25 +538,34 @@ export default function App() {
   );
   const activeVariant: FbmslVariant = activeProgram?.variant ?? 'msls';
 
+  const [codeDocId, setCodeDocId] = useState<string | null>(activeProgram?.id ?? null);
   const [code, setCode] = useState<string>(activeProgram?.code ?? '');
   const [debouncedCode, setDebouncedCode] = useState<string>(activeProgram?.code ?? '');
   const activeVariantRef = useRef<FbmslVariant>(activeVariant);
   const editorRef = useRef<CodeEditorHandle>(null);
 
+  // Immediately expose the active file's code on frame 0 so switching never lags on the previous document
+  const effectiveCode =
+    !activeProgram
+      ? ''
+      : codeDocId === activeProgram.id
+      ? code
+      : activeProgram.code;
+
   const dirtyFileIds = useMemo(() => {
     const dirty = new Set<string>();
     for (const f of customPrograms) {
       const snap = savedSnapshots[f.id];
-      const current = f.id === activeProgram?.id ? code : f.code;
+      const current = f.id === activeProgram?.id ? effectiveCode : f.code;
       if (snap !== undefined ? current !== snap : !f.diskPath) {
         dirty.add(f.id);
       }
     }
-    if (activeProgram?.isPreset && code !== activeProgram.code) {
+    if (activeProgram?.isPreset && effectiveCode !== activeProgram.code) {
       dirty.add(activeProgram.id);
     }
     return dirty;
-  }, [customPrograms, savedSnapshots, activeProgram, code]);
+  }, [customPrograms, savedSnapshots, activeProgram, effectiveCode]);
 
   const dirtyDiskPaths = useMemo(() => {
     const set = new Set<string>();
@@ -571,6 +580,7 @@ export default function App() {
   // Switch active document immediately without debounce lag
   useEffect(() => {
     if (!activeProgram) {
+      setCodeDocId(null);
       setCode('');
       setDebouncedCode('');
       setParamValues({});
@@ -579,6 +589,7 @@ export default function App() {
       return;
     }
     activeVariantRef.current = activeProgram.variant;
+    setCodeDocId(activeProgram.id);
     setCode(activeProgram.code);
     setDebouncedCode(activeProgram.code);
     if (pendingShareParamsRef.current) {
@@ -656,56 +667,115 @@ export default function App() {
   const activePackStatus = packStatus[activeVariant];
   const activePack = packRegistry.get(activeVariant);
 
-  const compiled = useMemo<FbmslCompileResult>(() => {
+  const emptyCompileResult = (variant: FbmslVariant, rawSource = ''): FbmslCompileResult => ({
+    variant,
+    success: false,
+    parseResult: {
+      variant,
+      program: null,
+      diagnostics: [],
+      rawSource,
+    },
+    executor: null,
+    optimization: null,
+    diagnostics: [],
+    compileMs: 0,
+  });
+
+  const [compiledState, setCompiledState] = useState<{
+    docId: string | null;
+    packVersion: number;
+    result: FbmslCompileResult;
+  }>(() => ({
+    docId: null,
+    packVersion: -1,
+    result: emptyCompileResult(activeVariant, ''),
+  }));
+
+  const activeDocId = activeProgram?.id ?? null;
+  const targetCompileCode =
+    !activeProgram
+      ? ''
+      : codeDocId === activeProgram.id
+      ? debouncedCode
+      : activeProgram.code;
+
+  // Defer heavy compilation by one frame on document switch so the new tab, code, and cleared viewport paint immediately
+  useEffect(() => {
     if (!activeProgram) {
-      return {
-        variant: activeVariant,
-        success: false,
-        parseResult: {
+      setCompiledState({
+        docId: null,
+        packVersion,
+        result: emptyCompileResult(activeVariant, ''),
+      });
+      return;
+    }
+    if (!activePack) {
+      if (activePackStatus === 'loading') {
+        setCompiledState({
+          docId: activeProgram.id,
+          packVersion,
+          result: emptyCompileResult(activeVariant, targetCompileCode),
+        });
+        return;
+      }
+      const unavailable = packRegistry.createUnavailableParseResult(
+        activeVariant,
+        targetCompileCode
+      );
+      setCompiledState({
+        docId: activeProgram.id,
+        packVersion,
+        result: {
           variant: activeVariant,
-          program: null,
-          diagnostics: [],
-          rawSource: '',
+          success: false,
+          parseResult: unavailable,
+          executor: null,
+          optimization: null,
+          diagnostics: unavailable.diagnostics,
+          compileMs: 0,
         },
-        executor: null,
-        optimization: null,
-        diagnostics: [],
-        compileMs: 0,
-      };
+      });
+      return;
     }
-    if (activePack) {
-      return compileWithPack(debouncedCode, activePack);
-    }
-    if (activePackStatus === 'loading') {
-      return {
-        variant: activeVariant,
-        success: false,
-        parseResult: {
-          variant: activeVariant,
-          program: null,
-          diagnostics: [],
-          rawSource: debouncedCode,
-        },
-        executor: null,
-        optimization: null,
-        diagnostics: [],
-        compileMs: 0,
-      };
-    }
-    const unavailable = packRegistry.createUnavailableParseResult(
-      activeVariant,
-      debouncedCode
-    );
-    return {
-      variant: activeVariant,
-      success: false,
-      parseResult: unavailable,
-      executor: null,
-      optimization: null,
-      diagnostics: unavailable.diagnostics,
-      compileMs: 0,
+
+    let cancelled = false;
+    let timerId: number | null = null;
+    const rafId = window.requestAnimationFrame(() => {
+      if (cancelled) return;
+      timerId = window.setTimeout(() => {
+        if (cancelled) return;
+        const result = compileWithPack(targetCompileCode, activePack);
+        if (cancelled) return;
+        setCompiledState({
+          docId: activeProgram.id,
+          packVersion,
+          result,
+        });
+      }, 0);
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+      if (timerId !== null) window.clearTimeout(timerId);
     };
-  }, [activeProgram, debouncedCode, activeVariant, activePack, activePackStatus, packRegistry, packVersion]);
+  }, [activeDocId, targetCompileCode, activeVariant, activePack, activePackStatus, packRegistry, packVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const isCompilingSwitch = Boolean(
+    activeProgram &&
+      activePack &&
+      (compiledState.docId !== activeProgram.id || compiledState.packVersion !== packVersion)
+  );
+
+  const compiled: FbmslCompileResult = useMemo(() => {
+    if (!activeProgram) {
+      return emptyCompileResult(activeVariant, '');
+    }
+    if (compiledState.docId !== activeProgram.id || compiledState.packVersion !== packVersion) {
+      return emptyCompileResult(activeVariant, effectiveCode);
+    }
+    return compiledState.result;
+  }, [activeProgram, activeVariant, compiledState, packVersion, effectiveCode]);
 
   const fbmslProgram = compiled.parseResult.program;
   const isStaticProgram = useMemo(
@@ -2678,10 +2748,11 @@ export default function App() {
 
                 <div className="flex-1 min-h-0">
                   <CodeEditor
+                    key={activeProgram.id}
                     ref={editorRef}
                     label={`${activeProgram.filename} · ${activeProgram.variant === 'msls' ? 'MSLS Standard' : 'MSLC Compact'}`}
                     variant={activeProgram.variant}
-                    value={code}
+                    value={effectiveCode}
                     onChange={handleCodeChange}
                     onFormat={handleFormatCode}
                     diagnostics={allDiagnostics}
@@ -2735,6 +2806,11 @@ export default function App() {
                           <>
                             <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" style={{ color: 'var(--accent-primary)' }} />
                             <span className="truncate">Loading compiler…</span>
+                          </>
+                        ) : isCompilingSwitch ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" style={{ color: 'var(--accent-primary)' }} />
+                            <span className="truncate">Compiling {activeProgram.filename}…</span>
                           </>
                         ) : (
                           <>
@@ -2829,6 +2905,8 @@ export default function App() {
                     params={currentParams}
                     isAnimating={isAnimating}
                     isLoadingCompiler={activePackStatus === 'loading'}
+                    isCompiling={isCompilingSwitch}
+                    loadingLabel={activeProgram.filename}
                     suspended={prefs.viewMode !== 'studio'}
                     inspectAnalysisActive={analysisActive}
                     themeKey={`${prefs.theme}:${prefs.accent}`}
