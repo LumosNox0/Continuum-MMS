@@ -16,368 +16,481 @@ export interface WorkspaceProgram {
 }
 
 export const PRESET_PROGRAMS: WorkspaceProgram[] = [
-  // =========================================================================
-  // VISUAL FIELDS (14 — 11 .mslc, 3 .msls)
-  // =========================================================================
   {
-    id: 'preset-msls-harmonic',
-    name: 'Harmonic Field',
-    filename: 'harmonic-field.msls',
-    variant: 'msls',
-    domain: 'visual',
-    isPreset: true,
-    updatedAt: 0,
-    code: `// FBMSL Standard (.msls) — Modular init / process / render blocks
-program HarmonicField "Harmonic Interference Field"
-
-init {
-  identity {
-    colorspace: RGB;
-    fps: 60;
-    resolution: 256x256;
-    duration: 4.0;
-    frame_offset: 0;
-    time_offset: 0;
-  }
-
-  plugins {
-    use math.trig as trig;
-  }
-
-  define {
-    param freq = 7.5 in [2.0, 20.0] step 0.25;
-    param twist = 1.0 in [0.0, 3.0] step 0.05;
-  }
-}
-
-process {
-  functions {
-    // Hoisted block function: callable before its declaration
-    fn radial(px, py) = hypot(px, py);
-    fn ring(dist, ang, time) = sin(dist * freq - time * 2.2 + sin(ang * 4.0) * twist);
-  }
-
-  execute {
-    let d = radial(x, y);
-    let a = atan2(y, x);
-    let w = ring(d, a, t) * 0.5 + 0.5;
-
-    /* Ordered expression composition:
-       seed expression establishes value, each prefixed line transforms sequentially */
-    R(x, y, t) = { x, y, t;
-      pow(w, 1.25);
-      + 0.08;
-      * (0.85 + 0.15 * cos(x * 3.0 + t))
-    };
-    G(x, y, t) = clamp(0.18 + 0.72 * sin(w * PI * 0.9), 0.0, 1.0);
-    B(x, y, t) = clamp(0.32 + 0.64 * (1.0 - w * 0.65), 0.0, 1.0);
-  }
-}
-
-post {
-  kernel glow_k = k_gauss(2, 1.1);
-  mask crest = smoothstep(0.56, 0.94, luma(in));
-
-  stage bloom mask crest blend {
-    out = in + convolve(in, glow_k) * 0.28;
-  }
-
-  stage edge_crisp channels R, G, B blend {
-    out = mix(in, convolve(in, k_sharpen(0.45)), 0.25);
-  }
-}
-
-render {
-  mode: visual;
-  format: png;
-  gamma: 1.0;
-  clamp: true;
-}`,
-  },
-  {
-    id: 'preset-msls-yuv-custom',
-    name: 'YUV Custom Channels',
-    filename: 'yuv-custom.msls',
-    variant: 'msls',
-    domain: 'visual',
-    isPreset: true,
-    updatedAt: 0,
-    code: `// Demonstrates explicit YUV colour space with custom channel names
-program YuvCustom "YUV Luma & Chroma Field"
-
-init {
-  identity {
-    colorspace: YUV;
-    fps: 60;
-    resolution: 256x256;
-    duration: 4.0;
-  }
-
-  define {
-    luma = Y;
-    chroma_u = U;
-    chroma_v = V;
-    param scale = 3.2 in [1.0, 8.0] step 0.1;
-    param drift = 0.25 in [0.0, 1.0] step 0.02;
-  }
-}
-
-process {
-  execute {
-    let n = fbm(x * scale + t * drift, y * scale - t * drift * 0.6, 4);
-    luma(x, y, t) = clamp(n * 0.92 + 0.06, 0.0, 1.0);
-    chroma_u(x, y, t) = sin(x * 2.5 + t * 0.7) * 0.28;
-    chroma_v(x, y, t) = cos(y * 2.5 - t * 0.5) * 0.28;
-  }
-}
-
-post {
-  kernel luma_sharp = k_sharpen(0.35);
-  stage soften_chroma channels U, V blend {
-    out = blur(in, 2, 1.0);
-  }
-  stage crisp_luma channels Y blend {
-    out = mix(in, convolve(in, luma_sharp), 0.45);
-  }
-}
-
-render {
-  mode: visual;
-  format: canvas;
-  clamp: true;
-}`,
-  },
-  {
-    id: 'preset-msls-cmyk-print',
-    name: 'CMYK Halftone Print',
-    filename: 'cmyk-print.msls',
-    variant: 'msls',
-    domain: 'visual',
-    isPreset: true,
-    updatedAt: 0,
-    code: `// Demonstrates explicit CMYK subtractive colour space with rotated halftone screen angles
-program CmykHalftone "CMYK Offset Halftone"
-
-init {
-  identity {
-    colorspace: CMYK;
-    fps: 60;
-    resolution: 256x256;
-    duration: 4.0;
-  }
-
-  define {
-    param screen_freq = 28.0 in [8.0, 64.0] step 1.0;
-    param ink_gain = 0.85 in [0.2, 1.2] step 0.05;
-    param drift = 0.45 in [0.0, 1.5] step 0.05;
-  }
-}
-
-process {
-  functions {
-    fn dot_screen(px, py, ang, freq, level) = 1.0 - smoothstep(sqrt(clamp(level, 0.0, 1.0)) * 0.56 - 0.06, sqrt(clamp(level, 0.0, 1.0)) * 0.56 + 0.06, hypot(fract((px * cos(ang) - py * sin(ang)) * freq) - 0.5, fract((px * sin(ang) + py * cos(ang)) * freq) - 0.5));
-  }
-
-  execute {
-    let phase = t * drift;
-    let wave_c = 0.5 + 0.5 * sin(x * 3.1 + phase + fbm(x * 2.2, y * 2.2, 2) * 1.4);
-    let wave_m = 0.5 + 0.5 * cos(y * 3.4 - phase * 0.9 + r * 2.0);
-    let wave_y = 0.5 + 0.5 * sin((x + y) * 2.8 + phase * 1.2);
-    let key_base = smoothstep(0.55, 1.15, r) * 0.65;
-
-    C = dot_screen(x, y, 0.2618, screen_freq, wave_c * ink_gain);
-    M = dot_screen(x, y, 1.3090, screen_freq, wave_m * ink_gain);
-    Y = dot_screen(x, y, 0.0, screen_freq, wave_y * ink_gain * 0.92);
-    K = dot_screen(x, y, 0.7854, screen_freq, key_base);
-  }
-}
-
-post {
-  mask print_edge = smoothstep(0.08, 0.42, edge_mag(in));
-  stage ink_bleed mask print_edge blend {
-    out = mix(in, convolve(in, k_box(3)), 0.16);
-  }
-}
-
-render {
-  mode: visual;
-  format: canvas;
-  clamp: true;
-}`,
-  },
-  {
-    id: 'preset-mslc-hex-mosaic',
-    name: 'HEX Palette Mosaic',
-    filename: 'hex-mosaic.mslc',
+    id: 'preset-mslc-formula-raymarch',
+    name: '3D Formula Raymarcher',
+    filename: 'formula-raymarch.mslc',
     variant: 'mslc',
     domain: 'visual',
     isPreset: true,
     updatedAt: 0,
-    code: `;; Packed 24-bit HEX colour space with 0xRRGGBB literals and array lookup
+    code: `;; Implicit f(x, y, z, t) = 0 raymarcher with Lipschitz step scaling & shape selector
+;; Shapes: 0 = Gyroid Shell · 1 = Schwarz P Lattice · 2 = Metaball Orbit · 3 = Twisted Helix
 @init
-#HexMosaic "HEX Palette Mosaic"
-cs=HEX fps=60 res=256x256 dur=4.0
-@tiles=10.0[4.0..24.0:1.0]
-@speed=0.8[0.0..2.5:0.05]
+#FormulaRaymarch "3D Formula Raymarcher"
+cs=RGB fps=60 res=640x640 dur=8
+@shape=0[0..3:1]
+@freq=3.4[1.5..6.5:0.1]
+@thick=0.22[0.06..0.55:0.01]
+@twist=0.6[0..2.2:0.05]
+@step_scale=0.55[0.25..1:0.05]
+@spin=0.45[0.1..1.5:0.05]
 
 @process
-swatches=[0x0f172a,0x1d4ed8,0x06b6d4,0xf59e0b,0xf43f5e,0xfef08a]
-gx=floor((u*tiles))
-gy=floor((v*tiles))
-fx=fract(u*tiles)-0.5
-fy=fract(v*tiles)-0.5
-n=noise(gx*0.35+t*speed*0.4,gy*0.35-t*speed*0.3)
-wave=0.5+0.5*sin((gx-gy)*0.45+t*speed*1.6+n*3.0)
-idx=floor(clamp(wave*5.99,0.0,5.0))
-edge=max(abs(fx),abs(fy))
-H=edge>0.44 ? 0x090d16 : swatches[idx]
+f_gyroid(px,py,pz)=max(abs(sin(px*freq+t*0.8)*cos(py*freq)+sin(py*freq+t*0.5)*cos(pz*freq)+sin(pz*freq)*cos(px*freq-t*0.6))-thick,hypot(px,hypot(py,pz))-1.02)
+f_schwarz(px,py,pz)=max(abs(cos(px*freq)+cos(py*freq)+cos(pz*freq)-sin(t*0.785)*0.45)-thick*1.35,hypot(px,hypot(py,pz))-1.02)
+f_meta(px,py,pz)=smin(hypot(px-sin(t*1.2)*0.42,hypot(py-cos(t*0.9)*0.32,pz))-0.44,smin(hypot(px+sin(t*1.2)*0.42,hypot(py+cos(t*1.1)*0.28,pz-sin(t*0.8)*0.3))-0.38,hypot(px-cos(t*0.7)*0.25,hypot(py,pz+cos(t*1.0)*0.42))-0.34,0.32),0.32)
+f_helix(px,py,pz)=max(sd_torus(rot2x(px,pz,py*twist*2.2+t),py,rot2y(px,pz,py*twist*2.2+t),0.66+0.08*sin(py*4+t*2),thick*0.85+0.06*cos(atan2(pz,px)*3)),abs(py)-0.95)
+pick_shape(rx,ry,rz)=shape<0.5?f_gyroid(rx,ry,rz):shape<1.5?f_schwarz(rx,ry,rz):shape<2.5?f_meta(rx,ry,rz):f_helix(rx,ry,rz)
+map_sdf(px,py,pz)=pick_shape(rot2x(px,pz,t*spin),rot2x(py,rot2y(px,pz,t*spin),t*spin*0.65),rot2y(py,rot2y(px,pz,t*spin),t*spin*0.65))
+rlen=sqrt(x*x+y*y+2.89)
+dx=x/rlen
+dy=y/rlen
+dz=-1.7/rlen
+oz=2.65
+t0=0.4
+t1=t0+max(0,map_sdf(dx*t0,dy*t0,oz+dz*t0)*step_scale)
+t2=t1+max(0,map_sdf(dx*t1,dy*t1,oz+dz*t1)*step_scale)
+t3=t2+max(0,map_sdf(dx*t2,dy*t2,oz+dz*t2)*step_scale)
+t4=t3+max(0,map_sdf(dx*t3,dy*t3,oz+dz*t3)*step_scale)
+t5=t4+max(0,map_sdf(dx*t4,dy*t4,oz+dz*t4)*step_scale)
+t6=t5+max(0,map_sdf(dx*t5,dy*t5,oz+dz*t5)*step_scale)
+t7=t6+max(0,map_sdf(dx*t6,dy*t6,oz+dz*t6)*step_scale)
+t8=t7+max(0,map_sdf(dx*t7,dy*t7,oz+dz*t7)*step_scale)
+t9=t8+max(0,map_sdf(dx*t8,dy*t8,oz+dz*t8)*step_scale)
+t10=t9+max(0,map_sdf(dx*t9,dy*t9,oz+dz*t9)*step_scale)
+t11=t10+max(0,map_sdf(dx*t10,dy*t10,oz+dz*t10)*step_scale)
+t12=t11+max(0,map_sdf(dx*t11,dy*t11,oz+dz*t11)*step_scale)
+t13=t12+max(0,map_sdf(dx*t12,dy*t12,oz+dz*t12)*step_scale)
+t14=t13+max(0,map_sdf(dx*t13,dy*t13,oz+dz*t13)*step_scale)
+t15=t14+max(0,map_sdf(dx*t14,dy*t14,oz+dz*t14)*step_scale)
+t16=t15+max(0,map_sdf(dx*t15,dy*t15,oz+dz*t15)*step_scale)
+th=min(t16,5.8)
+hx=dx*th
+hy=dy*th
+hz=oz+dz*th
+hd=map_sdf(hx,hy,hz)
+hit=hd<0.045?1:0
+e=0.012
+gnx=map_sdf(hx+e,hy,hz)-map_sdf(hx-e,hy,hz)
+gny=map_sdf(hx,hy+e,hz)-map_sdf(hx,hy-e,hz)
+gnz=map_sdf(hx,hy,hz+e)-map_sdf(hx,hy,hz-e)
+gn=max(sqrt(gnx*gnx+gny*gny+gnz*gnz),0.0001)
+nx=gnx/gn
+ny=gny/gn
+nz=gnz/gn
+diff1=max(0,nx*0.58+ny*0.64+nz*0.50)
+diff2=max(0,-nx*0.62-ny*0.28+nz*0.72)
+ndv=clamp(-(nx*dx+ny*dy+nz*dz),0,1)
+fres=pow(1-ndv,2.6)
+irid=thin_film(280+th*95+shape*75,max(0.18,ndv),1.45)
+hx1=0.58-dx
+hy1=0.64-dy
+hz1=0.50-dz
+hl1=max(sqrt(hx1*hx1+hy1*hy1+hz1*hz1),0.0001)
+spec=pow(max(0,(nx*hx1+ny*hy1+nz*hz1)/hl1),28)
+glow=exp(-max(0,hd)*4.2)*0.24
+bg_r=0.025+0.045*(1-r)+glow*0.22
+bg_g=0.038+0.065*(1-r)+glow*0.55
+bg_b=0.075+0.11*(1-r)+glow*0.95
+mat_r=0.07+diff1*0.62+diff2*0.18+irid.r*(0.32+fres*0.55)+spec*0.95
+mat_g=0.10+diff1*0.68+diff2*0.42+irid.g*(0.32+fres*0.55)+spec*0.98
+mat_b=0.18+diff1*0.86+diff2*0.76+irid.b*(0.36+fres*0.65)+spec*1.0
+R=hit>0.5?mat_r:bg_r
+G=hit>0.5?mat_g:bg_g
+B=hit>0.5?mat_b:bg_b
 
 @post
-mask grout=smoothstep(0.18,0.52,edge_mag(in))
-stage tile_crisp mask=grout blend {
-  out=mix(in,convolve(in,k_sharpen(0.45)),0.35)
+mask spec_m=smoothstep(0.62,0.98,luma(in))
+stage formula_bloom mask=spec_m blend {
+  out=in+blur(in,3,1.4)*0.30
+}
+stage formula_finish blend {
+  out=mix(in,convolve(in,k_sharpen(0.28)),0.20)
 }
 
 @render
-out=visual fmt=canvas clamp=on`,
+mode=visual fmt=png clamp=true`,
   },
   {
-    id: 'preset-mslc-hsl-silk',
-    name: 'HSL Iridescent Silk',
-    filename: 'hsl-iridescent-silk.mslc',
+    id: 'preset-mslc-sdf-sculpture',
+    name: '3D SDF Raymarched Sculpture',
+    filename: 'sdf-sculpture.mslc',
     variant: 'mslc',
     domain: 'visual',
     isPreset: true,
     updatedAt: 0,
-    code: `;; Native HSL colour space with flowing silk ribbons and specular highlights
+    code: `;; 3D SDF raymarched sculpture with twist, smooth union, and studio shading
 @init
-#HslIridescentSilk "HSL Iridescent Silk"
-cs=HSL fps=60 res=512x512 dur=6
-@folds=5[2..12:0.5]
-@sheen=0.78[0.2..1:0.02]
-@speed=0.65[0.1..2:0.05]
+#SdfSculpture "3D SDF Raymarched Sculpture"
+cs=RGB fps=60 res=512x512 dur=8
+@spin=0.65[0.1..2:0.05]
+@blend=0.28[0.05..0.55:0.01]
+@ringSize=0.62[0.35..0.85:0.01]
 
 @process
-phase=t*speed
-warpX=x+0.24*sin(y*folds+phase*1.4)
-warpY=y+0.24*cos(x*folds-phase*1.1)
-ridge=sin(warpX*folds*0.9+warpY*folds*0.7-phase*1.8)
-ripple=sin(r*7-phase*2+theta*2)
-fabric=0.5+0.5*(ridge*0.65+ripple*0.35)
-highlight=pow(max(0,ridge),6)
-hueDrift=0.56+fabric*0.34+0.08*sin(phase+r*2)
-H(x,y,t)=fract(hueDrift)
-S(x,y,t)=clamp(sheen-highlight*0.32+0.12*(1-r),0.18,0.96)
-L(x,y,t)=clamp(0.11+fabric*0.44+highlight*0.3,0.05,0.92)
+map_sdf(px,py,pz)=smin(sd_torus(rot2x(px,pz,t*spin),rot2x(py,rot2y(px,pz,t*spin),t*spin*0.6),rot2y(py,rot2y(px,pz,t*spin),t*spin*0.6),ringSize,0.18),smin(sd_round_box(rot2x(px,pz,-t*spin*0.8),py,rot2y(px,pz,-t*spin*0.8),0.26,0.26,0.26,0.07),sd_sphere(px-sin(t*1.4)*0.55,py-cos(t*1.1)*0.36,pz-cos(t*1.4)*0.45,0.23),blend),blend)
+rlen=sqrt(x*x+y*y+2.56)
+dx=x/rlen
+dy=y/rlen
+dz=-1.6/rlen
+oz=2.45
+t0=0
+t1=t0+max(0,map_sdf(dx*t0,dy*t0,oz+dz*t0))
+t2=t1+max(0,map_sdf(dx*t1,dy*t1,oz+dz*t1))
+t3=t2+max(0,map_sdf(dx*t2,dy*t2,oz+dz*t2))
+t4=t3+max(0,map_sdf(dx*t3,dy*t3,oz+dz*t3))
+t5=t4+max(0,map_sdf(dx*t4,dy*t4,oz+dz*t4))
+t6=t5+max(0,map_sdf(dx*t5,dy*t5,oz+dz*t5))
+t7=t6+max(0,map_sdf(dx*t6,dy*t6,oz+dz*t6))
+t8=t7+max(0,map_sdf(dx*t7,dy*t7,oz+dz*t7))
+t9=t8+max(0,map_sdf(dx*t8,dy*t8,oz+dz*t8))
+t10=t9+max(0,map_sdf(dx*t9,dy*t9,oz+dz*t9))
+t11=t10+max(0,map_sdf(dx*t10,dy*t10,oz+dz*t10))
+t12=t11+max(0,map_sdf(dx*t11,dy*t11,oz+dz*t11))
+t13=t12+max(0,map_sdf(dx*t12,dy*t12,oz+dz*t12))
+th=min(t13,6)
+hx=dx*th
+hy=dy*th
+hz=oz+dz*th
+hd=map_sdf(hx,hy,hz)
+hit=hd<0.04?1:0
+e=0.008
+gnx=map_sdf(hx+e,hy,hz)-map_sdf(hx-e,hy,hz)
+gny=map_sdf(hx,hy+e,hz)-map_sdf(hx,hy-e,hz)
+gnz=map_sdf(hx,hy,hz+e)-map_sdf(hx,hy,hz-e)
+gn=max(sqrt(gnx*gnx+gny*gny+gnz*gnz),0.0001)
+nx=gnx/gn
+ny=gny/gn
+nz=gnz/gn
+diff1=max(0,nx*0.58+ny*0.62+nz*0.53)
+diff2=max(0,-nx*0.65-ny*0.28+nz*0.7)
+fres=pow(clamp(1-max(0,-(nx*dx+ny*dy+nz*dz)),0,1),2.8)
+hx1=0.58-dx
+hy1=0.62-dy
+hz1=0.53-dz
+hl1=max(sqrt(hx1*hx1+hy1*hy1+hz1*hz1),0.0001)
+spec=pow(max(0,(nx*hx1+ny*hy1+nz*hz1)/hl1),24)
+glow=exp(-hd*3.8)*0.28
+bg_r=0.03+0.05*(1-r)+glow*0.35
+bg_g=0.05+0.08*(1-r)+glow*0.65
+bg_b=0.11+0.12*(1-r)+glow*1.1
+mat_r=0.08+diff1*0.94+diff2*0.16+fres*0.25+spec*1
+mat_g=0.12+diff1*0.58+diff2*0.56+fres*0.68+spec*0.98
+mat_b=0.22+diff1*0.34+diff2*0.98+fres*1+spec*1
+R=hit>0.5?mat_r:bg_r
+G=hit>0.5?mat_g:bg_g
+B=hit>0.5?mat_b:bg_b
 
 @post
-mask silk_sheen=smoothstep(0.48,0.88,luma(in))
-stage glow_blur mask=silk_sheen blend {
-  out=in+blur(in,2,1.1)*0.24
+mask spec_hi=smoothstep(0.68,0.98,luma(in))
+stage studio_bloom mask=spec_hi blend {
+  out=in+blur(in,3,1.35)*0.28
 }
-stage sat_lift ch=S blend {
-  out=hsl(H,clamp(S*1.12,0,1),L)
+stage rim_crisp blend {
+  out=mix(in,convolve(in,k_sharpen(0.35)),0.22)
 }
 
 @render
 out=visual fmt=png clamp=on`,
   },
   {
-    id: 'preset-mslc-mandelbrot-static',
-    name: 'Mandelbrot (Static Loop)',
-    filename: 'mandelbrot-static.mslc',
+    id: 'preset-mslc-art-acid-arp',
+    name: 'Acid Bassline & Arp',
+    filename: 'acid-arp.mslc',
+    variant: 'mslc',
+    domain: 'audio',
+    isPreset: true,
+    updatedAt: 0,
+    code: `@init
+;; Seamless 4-bar TB-303 style resonant bassline, kick & crisp hat groove (16 beats @ 128 BPM = 7.500s)
+#AcidArp "Acid Bassline & Arp"
+cs=GRAY dur=7.5 sr=44100
+@bpm=128.0[96.0..160.0:2.0]
+@resonance=1.8[0.4..3.6:0.1]
+@drive=1.9[0.8..3.5:0.1]
+
+@process
+notes=[55.0,55.0,110.0,55.0,65.41,55.0,73.42,82.41,55.0,110.0,55.0,82.41,98.0,73.42,65.41,61.74]
+accents=[1.0,0.4,0.9,0.3,0.85,0.4,0.75,1.0,0.5,0.95,0.4,0.7,1.0,0.6,0.8,0.5]
+gates=[1,0,1,1,1,0,1,1,1,1,0,1,1,1,1,0]
+;; Lock loop period to an exact integer number of bars so beat 16 wraps directly into beat 1
+loop_dur=60.0*16.0/bpm
+tl=mod(t,loop_dur)
+sixteenth=60.0/(bpm*4.0)
+pos=tl/sixteenth
+idx=floor(mod(pos,16.0))
+st=mod(tl,sixteenth)
+freq=notes[idx]
+acc=accents[idx]
+on=gates[idx]
+;; Periodic 4-bar filter movement (starts and ends at identical value)
+bar_mod=0.90+0.18*sin(TAU*tl/loop_dur)
+;; Resonant sweeping filter envelope over phase-locked sawtooth harmonics (zero seam click)
+fenv=exp(-st*(10.0-acc*3.5))*bar_mod
+cutoff=1.3+fenv*(4.2+resonance*0.9)*acc
+acid=0.0
+repeat(5){
+  h=__loop+1.0
+  peak=exp(-abs(h-cutoff)*1.15)*resonance*0.55
+  acid=acid+sin(TAU*freq*h*st)*(1.0/h)*(1.0+peak)*exp(-max(0.0,h-cutoff)*0.65)
+}
+aenv=(1.0-exp(-st*240.0))*exp(-st*(6.5-acc*2.2))*on
+bass=acid*aenv*(0.44+acc*0.24)
+;; Punchy 4-on-the-floor kick drum on beats 0, 4, 8, 12
+kpos=mod(tl,sixteenth*4.0)
+kick=sin(TAU*(46.0*kpos+(155.0/30.0)*(1.0-exp(-kpos*30.0))))*exp(-kpos*11.5)*0.62
+;; Crisp off-beat metallic hi-hat
+hpos=mod(tl+sixteenth*2.0,sixteenth*4.0)
+hat=0.0
+if hpos<0.075 then {
+  hidx=floor(mod((tl+sixteenth*2.0)/(sixteenth*4.0),16.0))
+  hnoise=hash(floor(hpos*18000.0),hidx)*2.0-1.0
+  hat=hnoise*exp(-hpos*58.0)*0.22
+}
+;; Circularly-wrapped dotted-eighth echo so tail wraps seamlessly from bar 4 into bar 1
+d_t=mod(tl-sixteenth*3.0+loop_dur,loop_dur)
+d_idx=floor(mod(d_t/sixteenth,16.0))
+d_st=mod(d_t,sixteenth)
+delay=sin(TAU*notes[d_idx]*2.0*d_st)*(1.0-exp(-d_st*280.0))*exp(-d_st*14.0)*0.16*gates[d_idx]
+=> tanh((bass+kick+hat+delay)*drive)*0.84
+
+@post
+stage acid_drive blend {
+  out=saturate(sig,1.5)
+}
+stage tight_low blend {
+  out=lowpass(sig,5400)
+}
+stage master_lim blend {
+  out=limiter(sig,0.92)
+}
+
+@render
+out=audio fmt=wav clamp=on`,
+  },
+  {
+    id: 'preset-mslc-ascii-invert-pulse',
+    name: 'ASCII Invert Pulse (A/V)',
+    filename: 'ascii-invert-pulse.mslc',
+    variant: 'mslc',
+    domain: 'av',
+    isPreset: true,
+    updatedAt: 0,
+    code: `;; Simple A/V ASCII lab: compare normal glyphs vs inverted cutout mask & cell-rate snapping
+@init
+#AsciiInvertPulse "ASCII Invert Pulse (A/V)"
+cs=RGB fps=60 res=1920x1080 dur=4.0 sr=44100
+@cell_px=42[18..108:6]
+@invert_mask=1.0[0.0..1.0:1.0]
+@split_compare=1.0[0.0..1.0:1.0]
+@cell_snap=1.0[0.0..1.0:1.0]
+@bpm=120[72..160:1]
+
+@process
+beat_dur=60.0/max(bpm,1.0)
+bt=mod(t,beat_dur)
+step_i=floor(t/beat_dur)
+kick=exp(-bt*8.5)
+hat=exp(-mod(t+beat_dur*0.5,beat_dur)*34.0)
+px=cell_snap>0.5 ? (floor((u*1920.0)/cell_px)*cell_px+cell_px*0.5)/1920.0*2.0*(1920.0/1080.0)-(1920.0/1080.0) : x
+py=cell_snap>0.5 ? 1.0-(floor((v*1080.0)/cell_px)*cell_px+cell_px*0.5)/1080.0*2.0 : y
+pr=hypot(px,py)
+pa=atan2(py,px)
+ring=exp(-abs(pr-(0.28+kick*0.36))*7.5)
+rays=0.5+0.5*sin(pa*6.0+t*1.2)
+orb=exp(-pr*pr*(3.2-kick*1.4))
+field=clamp(orb*0.82+ring*(0.65+rays*0.35),0.0,1.0)
+R=clamp(field*(0.28+kick*0.85)+ring*0.42,0.0,1.0)
+G=clamp(field*(0.68+0.30*rays),0.0,1.0)
+B=clamp(0.18+field*0.88-kick*0.18,0.0,1.0)
+notes=[261.63,311.13,392.0,466.16,523.25,392.0,311.13,261.63]
+ni=mod(step_i,8.0)
+f0=notes[ni]
+kick_s=sin(TAU*(52.0+95.0*exp(-bt*28.0))*bt)*kick*0.58
+arp_s=(sin(TAU*f0*t)+0.25*sin(TAU*f0*2.0*t))*exp(-bt*5.5)*0.24
+hat_s=sin(t*18432.0+sin(t*7919.0)*4.0)*hat*0.08
+fade=smoothstep(0.0,0.02,t)*(1.0-smoothstep(dur-0.06,dur,t))
+=> tanh((kick_s+arp_s+hat_s)*1.15)*fade*0.82
+
+@post
+mask lum=luma(in)
+mask glyph_norm=ascii_mask("dense",lum,cell_px,0.0)
+mask glyph_inv=ascii_mask("dense",lum,cell_px,1.0)
+stage ascii_mix blend {
+  is_inv=split_compare>0.5 ? (u>0.5 ? 1.0 : 0.0) : invert_mask
+  g=mix(glyph_norm,glyph_inv,is_inv)
+  norm_col=mix(rgb(0.04,0.06,0.09),in*1.45+rgb(0.04,0.12,0.16),g)
+  inv_col=mix(in*1.12+rgb(0.06,0.08,0.10),rgb(0.03,0.04,0.07),g)
+  div_line=split_compare>0.5 ? (abs(u-0.5)<0.001 ? 1.0 : 0.0) : 0.0
+  out=mix(mix(norm_col,inv_col,is_inv),rgb(0.9,0.94,1.0),div_line*0.7)
+}
+stage soft_lp blend {
+  out=lowpass(sig,4200)
+}
+stage safe_lim blend {
+  out=limiter(sig,0.85)
+}
+
+@render
+out=av fmt=png clamp=on`,
+  },
+  {
+    id: 'preset-mslc-ascii-mask-lab',
+    name: 'ASCII Luminance & Mask Lab',
+    filename: 'ascii-mask-lab.mslc',
     variant: 'mslc',
     domain: 'visual',
     isPreset: true,
     updatedAt: 0,
-    code: `;; Static Mandelbrot — Copper Canyon & Glacier Orbit-Trap Contours with DE Shoreline
+    code: `;; Post-processing showcase: procedural ASCII glyph masks driven by luminance & edges
 @init
-#MandelbrotStatic "Mandelbrot Set (Static)"
-cs=RGB fps=60 res=640x480
-@max_iter=96[24..160:8]
-@zoom=0.82[0.4..6:0.05]
-@cx=-0.60[-1.6..0.5:0.02]
-@cy=0[-0.9..0.9:0.02]
-@bands=9[4..24:1]
+#AsciiMaskLab "ASCII Luminance & Mask Lab"
+cs=RGB fps=60 res=640x480 dur=6.0
+@ascii_size=0.017[0.006..0.08:0.002]
+@invert_mask=0.0[0.0..1.0:1.0]
+@blend_amt=0.92[0.0..1.0:0.02]
 
 @process
-inv_zoom=1/zoom
-inv_max_iter=1/max_iter
-cr=x*inv_zoom+cx
-ci=y*inv_zoom+cy
-zr=0
-zi=0
-zr2=0
-zi2=0
-dr=1
-di=0
-min_o=99
-sum_d=0
-escaped=0
-iters=0
-for k=0 to max_iter{if escaped==0{ndr=2*(zr*dr-zi*di)+1;ndi=2*(zr*di+zi*dr);nr=zr2-zi2+cr;ni=2*zr*zi+ci;zr=nr;zi=ni;dr=ndr;di=ndi;zr2=zr*zr;zi2=zi*zi;om=zr2+zi2;if om<min_o{min_o=om};sum_d=sum_d+sqrt(dr*dr+di*di);if om>256{escaped=1;iters=k}}}
-mag=sqrt(max(zr2+zi2,0.0001))
-dmag=sqrt(max(dr*dr+di*di,0.0001))
-trap=sqrt(max(min_o,0.000001))
-;; Bold stepped orbit-trap bands producing clean scalloped exterior copper arcs
-tw=trap*bands
-ring_step=smoothstep(-0.22,0.22,sin(tw*TAU))
-ring_bevel=0.5+0.5*cos(tw*TAU)
-if escaped==1{
-  s=iters*inv_max_iter
-  mu=max(0,iters+1-log(max(1.0001,log(max(1.01,mag))))*1.4427)
-  sn=clamp(mu*inv_max_iter,0,1)
-  ;; Analytic distance estimator for crisp ivory shoreline & deep espresso-obsidian shadow moat
-  de=0.5*mag*log(max(1.0001,mag))/dmag
-  dz=de*zoom
-  shore=exp(-dz*620)
-  moat=smoothstep(0.010,0.072,dz)
-  ;; Subtle Continuum sea-glass cyan caustic tucked along the moat transition
-  cd=dz*38-1.15
-  caustic=exp(-cd*cd*4.2)*smoothstep(0.08,0.34,moat)*(1-shore)
-  ;; Warm honey-copper & toasted-bronze canyon contours with soft bevel lift
-  cu_r=mix(0.68,0.88,ring_step)+ring_bevel*0.035
-  cu_g=mix(0.42,0.61,ring_step)+ring_bevel*0.024
-  cu_b=mix(0.16,0.28,ring_step)+ring_bevel*0.012
-  base_r=mix(0.016,cu_r,moat)+caustic*0.025
-  base_g=mix(0.012,cu_g,moat)+caustic*0.18
-  base_b=mix(0.014,cu_b,moat)+caustic*0.22
-  depth_lift=1-sn*0.16
-  R(x,y)=clamp(mix(base_r*depth_lift,0.98,shore),0,1)
-  G(x,y)=clamp(mix(base_g*depth_lift,0.99,shore),0,1)
-  B(x,y)=clamp(mix(base_b*depth_lift,1.0,shore),0,1)
-} else{
-  ;; Bright icy cerulean concentric rings in the centers fading to a deep midnight-navy perimeter
-  in_t=trap*bands*2.05
-  in_step=smoothstep(-0.22,0.22,sin(in_t*TAU))
-  in_bev=0.5+0.5*cos(in_t*TAU)
-  avg_d=log(1+sum_d*inv_max_iter)
-  rim_trap=smoothstep(0.18,0.31,trap)
-  rim_d=smoothstep(0.88,1.72,avg_d)
-  edge=max(rim_trap,rim_d)
-  in_glow=1-edge
-  ice_r=mix(0.50,0.79,in_step)+in_bev*0.04
-  ice_g=mix(0.69,0.90,in_step)+in_bev*0.035
-  ice_b=mix(0.86,0.98,in_step)+in_bev*0.025
-  ;; Signature Continuum aqua glow easing between deep midnight rim and frost-blue interior
-  ed=edge-0.66
-  aqua=exp(-ed*ed*20)*0.18
-  R(x,y)=clamp(mix(0.012,ice_r,in_glow)+aqua*0.14,0,1)
-  G(x,y)=clamp(mix(0.024,ice_g,in_glow)+aqua*0.64,0,1)
-  B(x,y)=clamp(mix(0.046,ice_b,in_glow)+aqua*0.74,0,1)
-}
+swirl=sin(r*9.0-t*1.6+theta*2.0)*0.5+0.5
+warp=fbm(x*2.4+t*0.25,y*2.4-t*0.18,4)
+orb=exp(-r*r*1.85)
+lum_field=clamp(orb*0.65+swirl*0.32+warp*0.28,0.0,1.0)
+R=clamp(lum_field*0.22+pow(swirl,2.0)*0.82,0.0,1.0)
+G=clamp(lum_field*0.88+warp*0.22,0.0,1.0)
+B=clamp(0.28+lum_field*0.72,0.0,1.0)
 
 @post
-mask shore_hi=smoothstep(0.76,0.98,luma(in))
-stage shoreline_halo mask=shore_hi blend {
-  out=mix(in,in+blur(in,2,1.15)*0.22,0.75)
+mask scene_lum=luma(in)
+mask glyph_cov=ascii_mask("dense",scene_lum,ascii_size,invert_mask)
+stage ascii_print blend {
+  out=mix(in*0.10,in*1.55+rgb(0.06,0.18,0.26),glyph_cov*blend_amt)
 }
-stage tonal_polish blend {
-  out=clamp(pow(in,0.98)*1.02,0,1)
+stage edge_tint ch=G,B blend {
+  out=mix(in,in+rgb(0.0,0.24,0.32)*edge_mag(orig),0.55)
 }
 
 @render
 out=visual fmt=png clamp=on`,
+  },
+  {
+    id: 'preset-mslc-audio-reactor',
+    name: 'Audio Reactor Prism',
+    filename: 'audio-reactor.mslc',
+    variant: 'mslc',
+    domain: 'av',
+    isPreset: true,
+    updatedAt: 0,
+    code: `@init
+;; Live audio-reactive radial prism driven by FFT uniforms: rms, bass, mid, high
+#AudioReactor "Audio Reactor Prism"
+cs=HSV fps=60 res=480x480 dur=6.0 sr=44100
+@pulse_hz=110.0[55.0..220.0:1.0]
+@glow=1.35[0.4..2.5:0.05]
+
+@process
+;; Visual half responds in real time to live audio energy (or uploaded track / mic!)
+warp=0.14+bass*0.38
+petals=cos(theta*6.0+t*1.2)*0.12*(0.4+mid*2.2)
+ring_r=0.34+bass*0.24+petals
+ring=exp(-abs(r-ring_r)*(16.0-min(bass*8.0,8.0)))
+spark=pow(max(0.0,cos(theta*12.0-t*4.0)),8.0)*exp(-abs(r-0.62)*14.0)*(0.2+high*3.0)
+core=exp(-r*r*(5.5-rms*2.5))*(0.25+rms*1.8)
+H=fract(0.56+r*0.28+mid*0.22+t*0.04)
+S=clamp(0.72-spark*0.35+bass*0.2,0.0,1.0)
+V=clamp((ring*0.95+core*0.85+spark*1.25)*glow,0.0,1.0)
+;; Built-in bass kick + arp synth so it pulses immediately on play
+beat=mod(t,0.5)
+kick_env=exp(-beat*9.0)
+kick=sin(TAU*(48.0+110.0*exp(-beat*26.0))*beat)*kick_env*0.65
+arp_n=floor(mod(t*4.0,4.0))
+arp_mul=arp_n==0 ? 1.0 : (arp_n==1 ? 1.25 : (arp_n==2 ? 1.5 : 1.875))
+arp_env=exp(-mod(t,0.25)*10.0)
+arp=sin(TAU*pulse_hz*2.0*arp_mul*t)*arp_env*0.24
+hat=(hash(floor(t*sr*0.5),1.0)*2.0-1.0)*exp(-mod(t+0.25,0.5)*34.0)*0.16
+fade=smoothstep(0.0,0.04,t)*(1.0-smoothstep(dur-0.12,dur,t))
+=> tanh((kick+arp+hat)*1.25)*fade*0.85
+
+@post
+mask prism_hi=smoothstep(0.50,0.92,luma(in))
+stage prism_glow mask=prism_hi blend {
+  out=in+blur(in,2,1.1)*0.26
+}
+stage bass_glue blend {
+  out=saturate(sig,1.35)
+}
+
+@render
+out=av fmt=png clamp=on`,
+  },
+  {
+    id: 'preset-mslc-art-aurora-symphony',
+    name: 'Aurora Harmonics (A/V)',
+    filename: 'aurora-symphony.mslc',
+    variant: 'mslc',
+    domain: 'av',
+    isPreset: true,
+    updatedAt: 0,
+    code: `@init
+;; Domain-warped northern lights curtains locked to a Cmaj7 shimmer pad & bell arp
+#AuroraSymphony "Aurora Harmonics"
+cs=RGB fps=60 res=480x270 dur=4.0 sr=44100
+@bpm=96.0[60.0..140.0:2.0]
+@curtains=4[2..6:1]
+@warp=1.8[0.5..3.2:0.1]
+palette aurora=(0.0:"#050918", 0.28:"#083b4a", 0.55:"#10e8a4", 0.78:"#54b9ff", 0.92:"#b967ff", 1.0:"#fff3fd")
+
+@process
+chords=[130.81,164.81,196.00,246.94]
+bps=bpm/60.0
+beat=t*bps
+c_idx=floor(mod(beat,4.0))
+phase=fract(beat)
+pulse=exp(-phase*4.5)
+root=chords[c_idx]
+;; Domain-warped vertical aurora curtains responding to the chord pulse
+wx=x*1.85+fbm(x*1.6+t*0.18,y*1.2-t*0.1,3)*warp
+wy=y*0.95+t*0.08
+ribbon=0.0
+repeat(curtains){
+  k=__loop+1.0
+  center=sin(wx*(1.15+k*0.32)+t*(0.24+k*0.09)+k*1.7)*0.42+0.12
+  band=exp(-abs(y-center)*(6.5+k*1.6))
+  rays=0.55+0.45*sin(wx*(7.0+k*3.0)+fbm(wx*2.0,wy*2.0,2)*4.0-t*1.1)
+  ribbon=ribbon+band*rays*(0.32+pulse*0.24)*(1.0/(0.7+k*0.32))
+}
+;; Sky gradient + twinkling stars behind the aurora
+sky_t=clamp(0.18-y*0.22+fbm(x*2.0,y*2.0+t*0.03,2)*0.12,0.0,1.0)
+sx=floor(u*48.0)
+sy=floor(v*28.0)
+sh=hash(sx,sy)
+star_d=hypot(fract(u*48.0)-0.5,fract(v*28.0)-0.5)
+star=sh>0.965 ? exp(-star_d*star_d*120.0)*(0.5+0.5*sin(t*3.5+sh*TAU+pulse*2.0))*(1.0-clamp(ribbon*1.3,0.0,1.0)) : 0.0
+pal_u=clamp(ribbon*0.95+sky_t*0.35+(c_idx/4.0)*0.08,0.0,1.0)
+col=palette(aurora,pal_u)
+horizon=exp(-abs(y+0.85)*5.0)*0.22
+R=clamp(col.r+star*0.95+horizon*0.25,0.0,1.0)
+G=clamp(col.g+star*0.98+horizon*0.55,0.0,1.0)
+B=clamp(col.b+star+horizon*0.75,0.0,1.0)
+;; Synchronized lush Cmaj7 shimmer pad & crystalline bell arpeggio
+pad=(sin(TAU*root*t)+sin(TAU*root*1.2599*t)*0.7+sin(TAU*root*1.4983*t)*0.65+sin(TAU*root*1.8877*t)*0.45)*0.14
+arp_f=root*(c_idx==3 ? 3.0 : 2.0)
+bell=(sin(TAU*arp_f*t+1.6*pulse*sin(TAU*arp_f*2.0*t))+sin(TAU*arp_f*1.5*t)*0.3)*pulse*0.34
+sub=sin(TAU*root*0.5*t)*(0.18+0.12*pulse)
+fade=smoothstep(0.0,0.04,t)*(1.0-smoothstep(dur-0.12,dur,t))
+=> tanh((pad+bell+sub)*1.15)*fade*0.85
+
+@post
+mask aurora_glow=smoothstep(0.42,0.88,luma(in))
+stage shimmer_bloom mask=aurora_glow blend {
+  out=in+blur(in,3,1.35)*0.26
+}
+stage sky_air blend {
+  out=delay_echo(sig,0.22,0.38,0.24)
+}
+
+@render
+out=av fmt=png clamp=on`,
   },
   {
     id: 'preset-mslc-art-rose-window',
@@ -532,1273 +645,6 @@ stage backlit_halo mask=stained_hi blend {
 out=visual fmt=png clamp=on`,
   },
   {
-    id: 'preset-mslc-art-domain-nebula',
-    name: 'Domain-Warped Nebula',
-    filename: 'domain-warp-nebula.mslc',
-    variant: 'mslc',
-    domain: 'visual',
-    isPreset: true,
-    updatedAt: 0,
-    code: `@init
-;; Animated triple domain-warped FBM oil-painting nebula with layered starfield
-#DomainWarpNebula "Domain-Warped Cosmic Nebula"
-cs=RGB fps=60 res=640x360 dur=6.0
-@warp=2.8[0.8..4.5:0.1]
-@drift=0.09[0.0..0.4:0.01]
-@stars=0.9[0.0..1.5:0.05]
-
-@process
-px=x*1.55
-py=y*1.55
-ts=t*drift
-;; Stage 1 vector warp field q(p, t)
-qx=fbm(px+ts*1.1,py-ts*0.7,5)
-qy=fbm(px+5.2-ts*0.8,py+1.3+ts*0.9,5)
-;; Stage 2 nested warp field r(p + warp*q)
-pxw=px+warp*qx
-pyw=py+warp*qy
-rx=fbm(pxw+1.7+ts*0.6,pyw+9.2-ts*0.5,5)
-ry=fbm(pxw+8.3-ts*0.4,pyw+2.8+ts*0.7,5)
-;; Stage 3 final density & ridge structure
-f=fbm(px+warp*rx,py+warp*ry,6)
-qmag=clamp(hypot(qx-0.5,qy-0.5)*2.4,0.0,1.0)
-rmag=clamp(rx*1.15,0.0,1.0)
-rmag2=rmag*rmag
-ridge_b=1.0-abs(f*2.0-1.0)
-ridge=ridge_b*ridge_b*ridge_b
-;; Oil-paint cosmic palette: obsidian indigo -> cerulean -> molten amber -> ivory
-b1=clamp(pow(f,1.8)*2.4,0.0,1.0)
-b2=clamp(pow(qmag,1.4)*1.05,0.0,1.0)*0.68
-b3=clamp(ridge*0.72+rmag2*rmag2*0.55,0.0,1.0)*0.62
-cr=mix(mix(mix(0.025,0.06,b1),0.94,b2),0.99,b3)
-cg=mix(mix(mix(0.032,0.34,b1),0.46,b2),0.89,b3)
-cb=mix(mix(mix(0.075,0.52,b1),0.14,b2),0.72,b3)
-;; Soft dust-lane shadows + cinematic edge vignette
-dust=smoothstep(0.32,0.72,f)
-vig=clamp(1.0-r*r*0.32,0.22,1.0)
-dust_rg=(0.16+1.05*dust)*vig
-cr=cr*dust_rg
-cg=cg*dust_rg
-cb=cb*(0.22+1.02*dust)*vig
-;; Multi-layer procedural starfield glints
-sglow=0.0
-repeat(3){
-  sc=10.0+__loop*7.5
-  gx=x*sc+__loop*13.7
-  gy=y*sc-__loop*9.3
-  ix=floor(gx)
-  iy=floor(gy)
-  h1=hash(ix+__loop*31.0,iy-__loop*17.0)
-  if h1>0.68 then {
-    fx=fract(gx)-0.5
-    fy=fract(gy)-0.5
-    h2=hash(ix*1.7+3.1,iy*2.3+7.9)
-    dx=fx-(h1-0.5)*0.65
-    dy=fy-(h2-0.5)*0.65
-    tw=0.65+0.35*sin(t*(1.4+h1*2.2)+h2*TAU)
-    sglow=sglow+exp(-(dx*dx+dy*dy)*220.0)*tw*(0.55+0.45*h2)
-  }
-}
-;; Filmic curve & final colour output
-sg=sglow*stars
-rr=cr+sg*0.95
-rg=cg+sg*0.90
-rb=cb+sg
-R=clamp(pow(max(rr,0.0),0.92),0.0,1.0)
-G=clamp(pow(max(rg,0.0),0.92),0.0,1.0)
-B=clamp(pow(max(rb,0.0),0.92),0.0,1.0)
-
-@post
-mask nebula_bright=smoothstep(0.45,0.92,luma(in))
-stage cosmic_bloom mask=nebula_bright blend {
-  out=in+blur(in,3,1.45)*0.30
-}
-stage edge_relief blend {
-  out=mix(in,convolve(in,k_sharpen(0.32)),0.22)
-}
-
-@render
-out=visual fmt=png clamp=on`,
-  },
-  {
-    id: 'preset-mslc-art-kifs-relic',
-    name: 'KIFS Golden Filigree',
-    filename: 'kifs-relic.mslc',
-    variant: 'mslc',
-    domain: 'visual',
-    isPreset: true,
-    updatedAt: 0,
-    code: `@init
-;; Kaleidoscopic IFS fractal filigree — antique gold, lapis lazuli & obsidian inlay
-#KifsRelic "KIFS Golden Filigree"
-cs=RGB fps=60 res=560x560 frames=360
-@folds=8[5..11:1]
-@twist=0.72[0.2..1.4:0.02]
-@scale=1.52[1.28..1.72:0.02]
-@spin=0.06[0.0..0.3:0.01]
-
-@process
-;; Rotate entire frame gently
-a0=t*spin
-ca0=cos(a0)
-sa0=sin(a0)
-px=(x*ca0-y*sa0)*1.32
-py=(x*sa0+y*ca0)*1.32
-min_ring=9.0
-min_axis=9.0
-min_pt=9.0
-trap_id=0.0
-inv_folds=1.0/max(folds-1.0,1.0)
-t_osc=t*0.35
-;; Kaleidoscopic Iterated Function System folding loop
-repeat(folds){
-  px=abs(px)
-  py=abs(py)
-  if px<py then {
-    tmp=px
-    px=py
-    py=tmp
-  }
-  ang=twist+__loop*0.11+0.05*sin(t_osc+__loop*0.7)
-  c=cos(ang)
-  s=sin(ang)
-  nx=px*c-py*s
-  ny=px*s+py*c
-  px=nx*scale-0.68
-  py=ny*scale-0.24
-  d_ring=abs(hypot(px,py)-0.46)
-  d_axis=min(abs(px),abs(py))
-  d_pt=hypot(px-0.22,py-0.18)
-  if d_ring<min_ring then {
-    min_ring=d_ring
-    trap_id=__loop*inv_folds
-  }
-  min_axis=min(min_axis,d_axis)
-  min_pt=min(min_pt,d_pt)
-}
-;; Material masks from fractal orbit traps
-gold_wire=exp(-min_ring*24.0)
-hairline=exp(-min_axis*38.0)*0.75
-jewel=exp(-min_pt*11.0)
-bevel=smoothstep(0.015,0.16,min_ring)
-etch=fbm(x*16.0,y*16.0,3)
-;; Layered materials: obsidian recess -> lapis enamel -> brushed gold -> pearl jewel
-if gold_wire>0.46 then {
-  ;; Brushed antique gold filigree ridges
-  sheen=0.84+0.36*sin(atan2(py,px)*2.0+r*6.0-t*0.6)+0.16*etch
-  R=clamp(1.00*sheen,0.0,1.0)
-  G=clamp(0.80*sheen,0.0,1.0)
-  B=clamp(0.32*sheen,0.0,1.0)
-} else if trap_id>0.26 then {
-  ;; Deep lapis lazuli inlay with subtle gold fleck
-  fleck=step(0.76,noise(x*42.0,y*42.0))*0.48
-  shade=(0.55+0.65*bevel)*(0.82+0.35*etch)
-  R=clamp(0.08*shade+jewel*0.88+fleck*0.85,0.0,1.0)
-  G=clamp(0.28*shade+jewel*0.84+fleck*0.68,0.0,1.0)
-  B=clamp(0.82*shade+jewel*0.98+fleck*0.22,0.0,1.0)
-} else {
-  ;; Engraved charcoal obsidian with delicate hairline gilt
-  base=(0.05+0.12*bevel)*(0.75+0.4*etch)
-  R=clamp(base*0.95+hairline*0.82+jewel*0.72,0.0,1.0)
-  G=clamp(base*0.98+hairline*0.64+jewel*0.58,0.0,1.0)
-  B=clamp(base*1.25+hairline*0.26+jewel*0.38,0.0,1.0)
-}
-;; Outer frame vignette for gallery framing
-vig=clamp(1.0-max(0.0,r-0.68)*0.65,0.35,1.0)
-R=clamp(R*vig+gold_wire*0.22,0.0,1.0)
-G=clamp(G*vig+gold_wire*0.16,0.0,1.0)
-B=clamp(B*vig+gold_wire*0.05,0.0,1.0)
-
-@post
-mask gilt_glint=smoothstep(0.62,0.96,luma(in))
-stage gold_halo mask=gilt_glint blend {
-  out=in+blur(in,2,1.1)*0.25
-}
-stage micro_bevel blend {
-  out=mix(in,convolve(in,k_sharpen(0.45)),0.28)
-}
-
-@render
-out=visual fmt=png clamp=on`,
-  },
-  {
-    id: 'preset-mslc-feedback-ink',
-    name: 'Feedback Ink Echo',
-    filename: 'feedback-ink.mslc',
-    variant: 'mslc',
-    domain: 'visual',
-    isPreset: true,
-    updatedAt: 0,
-    code: `;; Temporal prev_frame feedback ink trails with swirling advection
-@init
-#FeedbackInk "Feedback Ink Echo"
-cs=RGB fps=60 res=512x512 dur=8
-@decay=0.94[0.75..0.99:0.005]
-@swirl=0.035[0..0.12:0.002]
-@speed=1.6[0.3..4:0.05]
-
-@process
-c=cos(swirl)
-s=sin(swirl)
-px=(x*c-y*s)*0.985
-py=(x*s+y*c)*0.985
-prevCol=prev_frame(px,py)
-a1=t*speed
-a2=-t*speed*1.37+2
-b1x=cos(a1)*0.48+cos(a1*2)*0.14
-b1y=sin(a1)*0.42+sin(a1*3)*0.16
-b2x=cos(a2)*0.56
-b2y=sin(a2*2)*0.36
-d1=exp(-hypot(x-b1x,y-b1y)*26)
-d2=exp(-hypot(x-b2x,y-b2y)*24)
-R=clamp(prevCol.r*decay+d1*0.95+d2*0.18,0,1)
-G=clamp(prevCol.g*(decay-0.015)+d1*0.42+d2*0.78,0,1)
-B=clamp(prevCol.b*(decay+0.005)+d1*0.85+d2*1,0,1)
-
-@post
-stage ink_smear blend {
-  out=mix(in,motion_blur(in,5,0.65),0.34)
-}
-
-@render
-out=visual fmt=png clamp=on`,
-  },
-  {
-    id: 'preset-mslc-pointer-ripple',
-    name: 'Interactive Pointer Vortex',
-    filename: 'pointer-ripple.mslc',
-    variant: 'mslc',
-    domain: 'visual',
-    isPreset: true,
-    updatedAt: 0,
-    code: `;; Interactive pointer vortex (mx/my/md) with persistent ripple feedback
-@init
-#PointerRipple "Interactive Pointer Vortex"
-cs=RGB fps=60 res=512x512 dur=10
-@trail=0.92[0.65..0.985:0.005]
-@reach=14[5..32:0.5]
-
-@process
-dx=x-mx
-dy=y-my
-dist=hypot(dx,dy)
-pull=exp(-dist*3.8)*(0.015+md*0.045)
-sx=x-dx*pull+dy*pull*0.9
-sy=y-dy*pull-dx*pull*0.9
-prevCol=prev_frame(sx,sy)
-ripple=sin(dist*reach*2-t*6.5)*0.5+0.5
-brush=exp(-dist*reach)*(0.45+md*0.95)
-ring=exp(-abs(dist-0.14-md*0.08)*28)*(0.35+ripple*0.65)
-R=clamp(prevCol.r*trail+brush*0.28+ring*(0.55+md*0.45),0,1)
-G=clamp(prevCol.g*trail+brush*0.78+ring*0.42,0,1)
-B=clamp(prevCol.b*(trail+0.01)+brush*1+ring*0.92,0,1)
-
-@post
-mask ripple_hi=smoothstep(0.28,0.82,luma(in))
-stage soft_bloom mask=ripple_hi blend {
-  out=in+blur(in,2,1.1)*0.24
-}
-
-@render
-out=visual fmt=png clamp=on`,
-  },
-  {
-    id: 'preset-mslc-image-prism',
-    name: 'Image Kaleidoscope Prism',
-    filename: 'image-prism.mslc',
-    variant: 'mslc',
-    domain: 'visual',
-    isPreset: true,
-    updatedAt: 0,
-    code: `;; Kaleidoscopic prism sampling uploaded images via sample_img/has_img
-@init
-#ImagePrism "Image Kaleidoscope Prism"
-cs=RGB fps=60 res=512x512 dur=6
-@facets=6[2..16:1]
-@split=0.018[0..0.08:0.002]
-@twist=0.8[0..3:0.05]
-
-@process
-seg=TAU/facets
-ang=abs(mod(theta+t*0.25+r*twist,seg)-seg*0.5)
-ku=clamp(0.5+0.5*r*cos(ang),0,1)
-kv=clamp(0.5+0.5*r*sin(ang),0,1)
-sr=sample_img(clamp(ku+split,0,1),kv)
-sg=sample_img(ku,kv)
-sb=sample_img(clamp(ku-split,0,1),kv)
-wave=sin(ku*18-t*2)*0.5+0.5
-fb_r=0.5+0.5*cos(r*7-t*1.4+0+wave*0.6)
-fb_g=0.5+0.5*cos(r*7-t*1.4+2.1+ang*2)
-fb_b=0.5+0.5*cos(r*7-t*1.4+4.2+wave*0.8)
-R=has_img>0.5?sr.r:fb_r
-G=has_img>0.5?sg.g:fb_g
-B=has_img>0.5?sb.b:fb_b
-
-@post
-mask facet_edge=smoothstep(0.08,0.45,edge_mag(in))
-stage prism_sharpen mask=facet_edge blend {
-  out=mix(in,convolve(in,k_sharpen(0.65)),0.38)
-}
-
-@render
-out=visual fmt=png clamp=on`,
-  },
-  {
-    id: 'preset-mslc-sdf-sculpture',
-    name: '3D SDF Raymarched Sculpture',
-    filename: 'sdf-sculpture.mslc',
-    variant: 'mslc',
-    domain: 'visual',
-    isPreset: true,
-    updatedAt: 0,
-    code: `;; 3D SDF raymarched sculpture with twist, smooth union, and studio shading
-@init
-#SdfSculpture "3D SDF Raymarched Sculpture"
-cs=RGB fps=60 res=512x512 dur=8
-@spin=0.65[0.1..2:0.05]
-@blend=0.28[0.05..0.55:0.01]
-@ringSize=0.62[0.35..0.85:0.01]
-
-@process
-map_sdf(px,py,pz)=smin(sd_torus(rot2x(px,pz,t*spin),rot2x(py,rot2y(px,pz,t*spin),t*spin*0.6),rot2y(py,rot2y(px,pz,t*spin),t*spin*0.6),ringSize,0.18),smin(sd_round_box(rot2x(px,pz,-t*spin*0.8),py,rot2y(px,pz,-t*spin*0.8),0.26,0.26,0.26,0.07),sd_sphere(px-sin(t*1.4)*0.55,py-cos(t*1.1)*0.36,pz-cos(t*1.4)*0.45,0.23),blend),blend)
-rlen=sqrt(x*x+y*y+2.56)
-dx=x/rlen
-dy=y/rlen
-dz=-1.6/rlen
-oz=2.45
-t0=0
-t1=t0+max(0,map_sdf(dx*t0,dy*t0,oz+dz*t0))
-t2=t1+max(0,map_sdf(dx*t1,dy*t1,oz+dz*t1))
-t3=t2+max(0,map_sdf(dx*t2,dy*t2,oz+dz*t2))
-t4=t3+max(0,map_sdf(dx*t3,dy*t3,oz+dz*t3))
-t5=t4+max(0,map_sdf(dx*t4,dy*t4,oz+dz*t4))
-t6=t5+max(0,map_sdf(dx*t5,dy*t5,oz+dz*t5))
-t7=t6+max(0,map_sdf(dx*t6,dy*t6,oz+dz*t6))
-t8=t7+max(0,map_sdf(dx*t7,dy*t7,oz+dz*t7))
-t9=t8+max(0,map_sdf(dx*t8,dy*t8,oz+dz*t8))
-t10=t9+max(0,map_sdf(dx*t9,dy*t9,oz+dz*t9))
-t11=t10+max(0,map_sdf(dx*t10,dy*t10,oz+dz*t10))
-t12=t11+max(0,map_sdf(dx*t11,dy*t11,oz+dz*t11))
-t13=t12+max(0,map_sdf(dx*t12,dy*t12,oz+dz*t12))
-th=min(t13,6)
-hx=dx*th
-hy=dy*th
-hz=oz+dz*th
-hd=map_sdf(hx,hy,hz)
-hit=hd<0.04?1:0
-e=0.008
-gnx=map_sdf(hx+e,hy,hz)-map_sdf(hx-e,hy,hz)
-gny=map_sdf(hx,hy+e,hz)-map_sdf(hx,hy-e,hz)
-gnz=map_sdf(hx,hy,hz+e)-map_sdf(hx,hy,hz-e)
-gn=max(sqrt(gnx*gnx+gny*gny+gnz*gnz),0.0001)
-nx=gnx/gn
-ny=gny/gn
-nz=gnz/gn
-diff1=max(0,nx*0.58+ny*0.62+nz*0.53)
-diff2=max(0,-nx*0.65-ny*0.28+nz*0.7)
-fres=pow(clamp(1-max(0,-(nx*dx+ny*dy+nz*dz)),0,1),2.8)
-hx1=0.58-dx
-hy1=0.62-dy
-hz1=0.53-dz
-hl1=max(sqrt(hx1*hx1+hy1*hy1+hz1*hz1),0.0001)
-spec=pow(max(0,(nx*hx1+ny*hy1+nz*hz1)/hl1),24)
-glow=exp(-hd*3.8)*0.28
-bg_r=0.03+0.05*(1-r)+glow*0.35
-bg_g=0.05+0.08*(1-r)+glow*0.65
-bg_b=0.11+0.12*(1-r)+glow*1.1
-mat_r=0.08+diff1*0.94+diff2*0.16+fres*0.25+spec*1
-mat_g=0.12+diff1*0.58+diff2*0.56+fres*0.68+spec*0.98
-mat_b=0.22+diff1*0.34+diff2*0.98+fres*1+spec*1
-R=hit>0.5?mat_r:bg_r
-G=hit>0.5?mat_g:bg_g
-B=hit>0.5?mat_b:bg_b
-
-@post
-mask spec_hi=smoothstep(0.68,0.98,luma(in))
-stage studio_bloom mask=spec_hi blend {
-  out=in+blur(in,3,1.35)*0.28
-}
-stage rim_crisp blend {
-  out=mix(in,convolve(in,k_sharpen(0.35)),0.22)
-}
-
-@render
-out=visual fmt=png clamp=on`,
-  },
-  {
-    id: 'preset-mslc-multipass-bloom',
-    name: 'Multi-Pass Bloom Trails',
-    filename: 'multipass-bloom.mslc',
-    variant: 'mslc',
-    domain: 'visual',
-    isPreset: true,
-    updatedAt: 0,
-    code: `;; Multi-pass buffer pipeline: swirling trail buffer, blur halo, and bloom composite
-@init
-#MultiPassBloom "Multi-Pass Bloom Trails"
-cs=RGB fps=60 res=512x512 dur=8
-@decay=0.93[0.78..0.98:0.01]
-@speed=1.15[0.3..2.5:0.05]
-@bloom=0.85[0..2:0.05]
-
-@process
-buffer trail{
-swirlX=x*0.992-y*0.012
-swirlY=x*0.012+y*0.992
-prev=sample_buf(trail,swirlX,swirlY)
-a1=t*speed
-ox1=cos(a1*2)*0.56
-oy1=sin(a1*3)*0.52
-d1=hypot(x-ox1,y-oy1)
-c1=exp(-d1*d1*92)
-a2=a1+2.094
-ox2=cos(a2*3)*0.48
-oy2=sin(a2*2)*0.58
-d2=hypot(x-ox2,y-oy2)
-c2=exp(-d2*d2*88)
-a3=a1+4.188
-ox3=cos(a3)*0.34
-oy3=sin(a3*2)*0.34
-d3=hypot(x-ox3,y-oy3)
-c3=exp(-d3*d3*105)
-R=clamp(prev.r*decay+c1*0.22+c2*0.95+c3*0.95,0,1)
-G=clamp(prev.g*decay+c1*0.85+c2*0.28+c3*0.85,0,1)
-B=clamp(prev.b*decay+c1*1+c2*0.92+c3*0.25,0,1)
-}
-buffer blur{
-o=0.022
-p0=sample_buf(trail,x,y)
-px1=sample_buf(trail,x+o,y)
-px2=sample_buf(trail,x-o,y)
-py1=sample_buf(trail,x,y+o)
-py2=sample_buf(trail,x,y-o)
-pd1=sample_buf(trail,x+o*1.7,y+o*1.7)
-pd2=sample_buf(trail,x-o*1.7,y-o*1.7)
-pd3=sample_buf(trail,x+o*1.7,y-o*1.7)
-pd4=sample_buf(trail,x-o*1.7,y+o*1.7)
-R=(p0.r*2+px1.r+px2.r+py1.r+py2.r+pd1.r+pd2.r+pd3.r+pd4.r)*0.1
-G=(p0.g*2+px1.g+px2.g+py1.g+py2.g+pd1.g+pd2.g+pd3.g+pd4.g)*0.1
-B=(p0.b*2+px1.b+px2.b+py1.b+py2.b+pd1.b+pd2.b+pd3.b+pd4.b)*0.1
-}
-sharp=sample_buf(trail,x,y)
-halo=sample_buf(blur,x,y)
-R=0.02+sharp.r*0.95+halo.r*bloom
-G=0.03+sharp.g*0.95+halo.g*bloom
-B=0.06+sharp.b*0.95+halo.b*bloom
-
-@post
-mask peak_glow=smoothstep(0.52,0.95,luma(in))
-stage gauss_halo mask=peak_glow blend {
-  out=in+blur(in,3,1.5)*0.28
-}
-
-@render
-out=visual fmt=png clamp=on`,
-  },
-  // =========================================================================
-  // AUDIO SIGNALS (3 — all .mslc)
-  // =========================================================================
-  {
-    id: 'preset-mslc-art-cathedral-fm',
-    name: 'Cathedral FM Bell Choir',
-    filename: 'cathedral-fm-choir.mslc',
-    variant: 'mslc',
-    domain: 'audio',
-    isPreset: true,
-    updatedAt: 0,
-    code: `;; Polyphonic FM cathedral bell choir with harmonic overtones and stereo echo
-@init
-#CathedralFmChoir "Cathedral FM Bell Choir"
-cs=GRAY fps=60 res=256x256 dur=4.8 sr=44100
-@tempo=100[70..150:2]
-@brightness=2.6[0.6..5:0.1]
-@shimmer=0.48[0..0.9:0.02]
-
-@process
-bell_voice(tau,freq,idx_amt)=(sin(TAU*freq*tau+idx_amt*exp(-tau*4.5)*sin(TAU*freq*2.756*tau))*0.65+sin(TAU*freq*3*tau)*0.22*exp(-tau*7.2)+sin(TAU*freq*0.5*tau)*0.35*exp(-tau*2.2))*(1-exp(-tau*180))*exp(-tau*2.3)
-melody=[293.66,349.23,392,440,523.25,440,392,329.63]
-basses=[146.83,146.83,196,196,174.61,174.61,130.81,164.81]
-bps=tempo/60
-step_dur=1/bps
-beat=t*bps
-step_idx=floor(mod(beat,8))
-local_t=mod(t,step_dur)
-f_now=melody[step_idx]
-prev_idx=floor(mod(step_idx+7,8))
-f_prev=melody[prev_idx]
-bell=bell_voice(local_t,f_now,brightness)+bell_voice(local_t+step_dur,f_prev,brightness*0.85)*0.55
-echo=0
-for tap=1 to 3{dt=tap*0.18;tap_t=max(t-dt,0);gate=t>dt?1:0;t_idx=floor(mod(tap_t*bps,8));t_loc=mod(tap_t,step_dur);tap_gain=pow(0.54,tap);echo=echo+bell_voice(t_loc,melody[t_idx]*(tap==2?1.5:1),brightness*0.7)*tap_gain*gate}
-root=basses[step_idx]
-lfo=0.5+0.5*sin(t*0.85)
-pad=(sin(TAU*root*1.003*t)+sin(TAU*root*0.997*t)+sin(TAU*root*1.4983*t)*0.65+sin(TAU*root*2.004*t)*(0.35+0.25*lfo))*0.11
-sub=sin(TAU*root*0.5*t)*0.16
-fade=smoothstep(0,0.06,t)*(1-smoothstep(dur-0.25,dur,t))
-mix_sig=(bell*0.56+echo*shimmer+pad+sub)*fade
-=> tanh(mix_sig*1.35)*0.86
-
-@post
-stage reverb_tail blend {
-  out=delay_echo(sig,0.19,0.42,0.28)
-}
-stage warm_air blend {
-  out=lowpass(sig,4600)
-}
-stage master_lim blend {
-  out=limiter(sig,0.9)
-}
-
-@render
-out=audio fmt=wav clamp=on`,
-  },
-  {
-    id: 'preset-mslc-art-acid-arp',
-    name: 'Acid Bassline & Arp',
-    filename: 'acid-arp.mslc',
-    variant: 'mslc',
-    domain: 'audio',
-    isPreset: true,
-    updatedAt: 0,
-    code: `@init
-;; 16-step minor pentatonic TB-303 style resonant bassline, kick & crisp hat groove
-#AcidArp "Acid Bassline & Arp"
-cs=GRAY dur=4.0 sr=44100
-@bpm=128.0[96.0..160.0:2.0]
-@resonance=1.8[0.4..3.6:0.1]
-@drive=1.9[0.8..3.5:0.1]
-
-@process
-notes=[55.0,55.0,110.0,55.0,65.41,55.0,73.42,82.41,55.0,110.0,55.0,82.41,98.0,73.42,65.41,61.74]
-accents=[1.0,0.4,0.9,0.3,0.85,0.4,0.75,1.0,0.5,0.95,0.4,0.7,1.0,0.6,0.8,0.5]
-gates=[1,0,1,1,1,0,1,1,1,1,0,1,1,1,1,0]
-sixteenth=60.0/(bpm*4.0)
-pos=t/sixteenth
-idx=floor(mod(pos,16.0))
-st=mod(t,sixteenth)
-freq=notes[idx]
-acc=accents[idx]
-on=gates[idx]
-;; Resonant sweeping filter envelope over band-limited sawtooth harmonics
-fenv=exp(-st*(10.0-acc*3.5))
-cutoff=1.3+fenv*(4.2+resonance*0.9)*acc
-acid=0.0
-repeat(5){
-  h=__loop+1.0
-  peak=exp(-abs(h-cutoff)*1.15)*resonance*0.55
-  acid=acid+sin(TAU*freq*h*t)*(1.0/h)*(1.0+peak)*exp(-max(0.0,h-cutoff)*0.65)
-}
-aenv=(1.0-exp(-st*220.0))*exp(-st*(6.5-acc*2.2))*on
-bass=acid*aenv*(0.42+acc*0.24)
-;; Punchy 4-on-the-floor kick drum on beats 0, 4, 8, 12
-kpos=mod(t,sixteenth*4.0)
-kpitch=46.0+155.0*exp(-kpos*30.0)
-kick=sin(TAU*(46.0*kpos+(155.0/30.0)*(1.0-exp(-kpos*30.0))))*exp(-kpos*11.5)*0.62
-;; Crisp off-beat metallic hi-hat
-hpos=mod(t+sixteenth*2.0,sixteenth*4.0)
-hat=0.0
-if hpos<0.075 then {
-  hnoise=hash(floor(t*18000.0),idx)*2.0-1.0
-  hat=hnoise*exp(-hpos*58.0)*0.22
-}
-;; Subtle stereo-like delay bounce on acid lead + analog soft-clip drive
-d_t=max(t-sixteenth*3.0,0.0)
-d_idx=floor(mod(d_t/sixteenth,16.0))
-d_st=mod(d_t,sixteenth)
-delay=t>sixteenth*3.0 ? sin(TAU*notes[d_idx]*2.0*d_t)*exp(-d_st*14.0)*0.16*gates[d_idx] : 0.0
-fade=smoothstep(0.0,0.02,t)*(1.0-smoothstep(dur-0.08,dur,t))
-=> tanh((bass+kick+hat+delay)*drive)*fade*0.85
-
-@post
-stage acid_drive blend {
-  out=saturate(sig,1.55)
-}
-stage tight_low blend {
-  out=lowpass(sig,5200)
-}
-stage master_lim blend {
-  out=limiter(sig,0.92)
-}
-
-@render
-out=audio fmt=wav clamp=on`,
-  },
-  {
-    id: 'preset-mslc-euclid-wavefold',
-    name: 'Euclidean Wavefolder Synth',
-    filename: 'euclid-wavefold.mslc',
-    variant: 'mslc',
-    domain: 'audio',
-    isPreset: true,
-    updatedAt: 0,
-    code: `@init
-// Polyrhythmic Euclidean FM + wavefolder synthesizer using DSP primitives
-#EuclidWavefold "Euclidean Wavefolder Synth"
-cs=GRAY sr=44100 dur=4.0
-@bpm=128.0[80.0..170.0:1.0]
-@drive=2.6[1.0..6.0:0.1]
-@foldAmt=1.9[1.0..4.5:0.1]
-@crushBits=10.0[3.0..16.0:1.0]
-
-@process
-beat=t*(bpm/60.0)*2.0
-stepIdx=floor(beat)
-lt=fract(beat)/(bpm/30.0)
-gateLead=euclid(stepIdx,5.0,8.0)
-gateBass=euclid(stepIdx,3.0,8.0)
-semi=mod(stepIdx*3.0,12.0)
-leadHz=midi_hz(60.0+semi)
-bassHz=midi_hz(36.0+(mod(stepIdx,4.0)<2.0 ? 0.0 : 7.0))
-envL=env_ar(lt,0.008,0.16)*gateLead
-envB=env_ar(lt,0.01,0.22)*gateBass
-lead=fold(fm_osc(t,leadHz,leadHz*2.0,1.8*envL)*envL,foldAmt)
-bass=cheby(sin(TAU*bassHz*t),2.0)*0.65*envB
-mix=soft_clip(lead*0.58+bass*0.72,drive)
-A(t)=bitcrush(mix,crushBits)*0.82
-
-@post
-kernel fir_smooth=norm([1,2,3,2,1])
-stage fir_tame blend {
-  out=convolve_audio(sig,fir_smooth)
-}
-stage slap_echo blend {
-  out=delay_echo(sig,0.14,0.34,0.22)
-}
-stage master_lim blend {
-  out=limiter(sig,0.9)
-}
-
-@render
-out=audio fmt=wav clamp=on`,
-  },
-  // =========================================================================
-  // AUDIOVISUAL (4 — all .mslc)
-  // =========================================================================
-  {
-    id: 'preset-mslc-art-aurora-symphony',
-    name: 'Aurora Harmonics (A/V)',
-    filename: 'aurora-symphony.mslc',
-    variant: 'mslc',
-    domain: 'av',
-    isPreset: true,
-    updatedAt: 0,
-    code: `@init
-;; Domain-warped northern lights curtains locked to a Cmaj7 shimmer pad & bell arp
-#AuroraSymphony "Aurora Harmonics"
-cs=RGB fps=60 res=480x270 dur=4.0 sr=44100
-@bpm=96.0[60.0..140.0:2.0]
-@curtains=4[2..6:1]
-@warp=1.8[0.5..3.2:0.1]
-palette aurora=(0.0:"#050918", 0.28:"#083b4a", 0.55:"#10e8a4", 0.78:"#54b9ff", 0.92:"#b967ff", 1.0:"#fff3fd")
-
-@process
-chords=[130.81,164.81,196.00,246.94]
-bps=bpm/60.0
-beat=t*bps
-c_idx=floor(mod(beat,4.0))
-phase=fract(beat)
-pulse=exp(-phase*4.5)
-root=chords[c_idx]
-;; Domain-warped vertical aurora curtains responding to the chord pulse
-wx=x*1.85+fbm(x*1.6+t*0.18,y*1.2-t*0.1,3)*warp
-wy=y*0.95+t*0.08
-ribbon=0.0
-repeat(curtains){
-  k=__loop+1.0
-  center=sin(wx*(1.15+k*0.32)+t*(0.24+k*0.09)+k*1.7)*0.42+0.12
-  band=exp(-abs(y-center)*(6.5+k*1.6))
-  rays=0.55+0.45*sin(wx*(7.0+k*3.0)+fbm(wx*2.0,wy*2.0,2)*4.0-t*1.1)
-  ribbon=ribbon+band*rays*(0.32+pulse*0.24)*(1.0/(0.7+k*0.32))
-}
-;; Sky gradient + twinkling stars behind the aurora
-sky_t=clamp(0.18-y*0.22+fbm(x*2.0,y*2.0+t*0.03,2)*0.12,0.0,1.0)
-sx=floor(u*48.0)
-sy=floor(v*28.0)
-sh=hash(sx,sy)
-star_d=hypot(fract(u*48.0)-0.5,fract(v*28.0)-0.5)
-star=sh>0.965 ? exp(-star_d*star_d*120.0)*(0.5+0.5*sin(t*3.5+sh*TAU+pulse*2.0))*(1.0-clamp(ribbon*1.3,0.0,1.0)) : 0.0
-pal_u=clamp(ribbon*0.95+sky_t*0.35+(c_idx/4.0)*0.08,0.0,1.0)
-col=palette(aurora,pal_u)
-horizon=exp(-abs(y+0.85)*5.0)*0.22
-R=clamp(col.r+star*0.95+horizon*0.25,0.0,1.0)
-G=clamp(col.g+star*0.98+horizon*0.55,0.0,1.0)
-B=clamp(col.b+star+horizon*0.75,0.0,1.0)
-;; Synchronized lush Cmaj7 shimmer pad & crystalline bell arpeggio
-pad=(sin(TAU*root*t)+sin(TAU*root*1.2599*t)*0.7+sin(TAU*root*1.4983*t)*0.65+sin(TAU*root*1.8877*t)*0.45)*0.14
-arp_f=root*(c_idx==3 ? 3.0 : 2.0)
-bell=(sin(TAU*arp_f*t+1.6*pulse*sin(TAU*arp_f*2.0*t))+sin(TAU*arp_f*1.5*t)*0.3)*pulse*0.34
-sub=sin(TAU*root*0.5*t)*(0.18+0.12*pulse)
-fade=smoothstep(0.0,0.04,t)*(1.0-smoothstep(dur-0.12,dur,t))
-=> tanh((pad+bell+sub)*1.15)*fade*0.85
-
-@post
-mask aurora_glow=smoothstep(0.42,0.88,luma(in))
-stage shimmer_bloom mask=aurora_glow blend {
-  out=in+blur(in,3,1.35)*0.26
-}
-stage sky_air blend {
-  out=delay_echo(sig,0.22,0.38,0.24)
-}
-
-@render
-out=av fmt=png clamp=on`,
-  },
-  {
-    id: 'preset-mslc-art-solar-orrery',
-    name: 'Solar Orrery (A/V)',
-    filename: 'solar-orrery.mslc',
-    variant: 'mslc',
-    domain: 'av',
-    isPreset: true,
-    updatedAt: 0,
-    code: `;; Clockwork orbital orrery (A/V) with planetary chime synthesis
-@init
-#SolarOrrery "Solar Orrery Audiovisual"
-cs=RGB fps=60 res=480x360 dur=4 sr=44100
-@speed=1[0.4..2:0.1]
-@harmony=1[0.5..2:0.1]
-@glow=1.15[0.5..2:0.05]
-
-@process
-radii=[0.28,0.46,0.64,0.82]
-speeds=[1,2,3,5]
-pitches=[261.63,329.63,392,523.25]
-colors_hex=[3718648,16498468,3462041,16020150]
-tt=t*speed
-sun_gran=fbm(x*8+t*0.35,y*8-t*0.28,3)
-sun_core=exp(-r*r*68)*(1.2+sun_gran*0.45)
-corona=exp(-r*6.5)*(0.45+0.15*sin(theta*8+t*1.4))*glow
-cr=0.025+sun_core*1.1+corona*0.95
-cg=0.032+sun_core*0.82+corona*0.52
-cb=0.068+sun_core*0.35+corona*0.14
-cross=exp(-abs(x)*180)*smoothstep(0.95,0.16,r)*0.14
-cr=cr+cross*0.85
-cg=cg+cross*0.72
-cb=cb+cross*0.42
-audio_acc=0
-for k=0 to 3{orbit_r=radii[k];w_k=speeds[k];ang=tt*(TAU/dur)*w_k+k*0.785;px=cos(ang)*orbit_r;py=sin(ang)*orbit_r;ring=exp(-abs(r-orbit_r)*140)*0.28;d_pl=dist2(x,y,px,py);hit=pow(max(0,cos(ang)),12);p_glow=exp(-d_pl*d_pl*(900-hit*320))*(0.9+hit*0.6)*glow;trail_ang=mod(ang-theta+TAU*4,TAU);trail=exp(-abs(r-orbit_r)*65)*exp(-trail_ang*2.8)*0.35;pcol=hex(colors_hex[k]);cr=cr+ring*0.62+(p_glow+trail)*pcol.r;cg=cg+ring*0.54+(p_glow+trail)*pcol.g;cb=cb+ring*0.34+(p_glow+trail)*pcol.b;f_k=pitches[k]*harmony;env_k=pow(0.5+0.5*cos(ang),10);audio_acc=audio_acc+(sin(TAU*f_k*t)+sin(TAU*f_k*2*t)*0.28*env_k)*(0.14+env_k*0.26)}
-drone=sin(TAU*65.41*harmony*t)*(0.16+0.06*sin(t*2))+sin(TAU*130.81*harmony*t)*0.08
-vig=clamp(1-r*r*0.25,0.35,1)
-R=clamp(cr*vig,0,1)
-G=clamp(cg*vig,0,1)
-B=clamp(cb*vig,0,1)
-fade=smoothstep(0,0.04,t)*(1-smoothstep(dur-0.1,dur,t))
-=> tanh((audio_acc+drone)*0.85)*fade*0.82
-
-@post
-mask corona_hi=smoothstep(0.55,0.96,luma(in))
-stage solar_bloom mask=corona_hi blend {
-  out=in+blur(in,2,1.2)*0.30
-}
-stage chime_echo blend {
-  out=delay_echo(sig,0.24,0.36,0.22)
-}
-
-@render
-out=av fmt=png clamp=on`,
-  },
-  {
-    id: 'preset-mslc-audio-reactor',
-    name: 'Audio Reactor Prism',
-    filename: 'audio-reactor.mslc',
-    variant: 'mslc',
-    domain: 'av',
-    isPreset: true,
-    updatedAt: 0,
-    code: `@init
-;; Live audio-reactive radial prism driven by FFT uniforms: rms, bass, mid, high
-#AudioReactor "Audio Reactor Prism"
-cs=HSV fps=60 res=480x480 dur=6.0 sr=44100
-@pulse_hz=110.0[55.0..220.0:1.0]
-@glow=1.35[0.4..2.5:0.05]
-
-@process
-;; Visual half responds in real time to live audio energy (or uploaded track / mic!)
-warp=0.14+bass*0.38
-petals=cos(theta*6.0+t*1.2)*0.12*(0.4+mid*2.2)
-ring_r=0.34+bass*0.24+petals
-ring=exp(-abs(r-ring_r)*(16.0-min(bass*8.0,8.0)))
-spark=pow(max(0.0,cos(theta*12.0-t*4.0)),8.0)*exp(-abs(r-0.62)*14.0)*(0.2+high*3.0)
-core=exp(-r*r*(5.5-rms*2.5))*(0.25+rms*1.8)
-H=fract(0.56+r*0.28+mid*0.22+t*0.04)
-S=clamp(0.72-spark*0.35+bass*0.2,0.0,1.0)
-V=clamp((ring*0.95+core*0.85+spark*1.25)*glow,0.0,1.0)
-;; Built-in bass kick + arp synth so it pulses immediately on play
-beat=mod(t,0.5)
-kick_env=exp(-beat*9.0)
-kick=sin(TAU*(48.0+110.0*exp(-beat*26.0))*beat)*kick_env*0.65
-arp_n=floor(mod(t*4.0,4.0))
-arp_mul=arp_n==0 ? 1.0 : (arp_n==1 ? 1.25 : (arp_n==2 ? 1.5 : 1.875))
-arp_env=exp(-mod(t,0.25)*10.0)
-arp=sin(TAU*pulse_hz*2.0*arp_mul*t)*arp_env*0.24
-hat=(hash(floor(t*sr*0.5),1.0)*2.0-1.0)*exp(-mod(t+0.25,0.5)*34.0)*0.16
-fade=smoothstep(0.0,0.04,t)*(1.0-smoothstep(dur-0.12,dur,t))
-=> tanh((kick+arp+hat)*1.25)*fade*0.85
-
-@post
-mask prism_hi=smoothstep(0.50,0.92,luma(in))
-stage prism_glow mask=prism_hi blend {
-  out=in+blur(in,2,1.1)*0.26
-}
-stage bass_glue blend {
-  out=saturate(sig,1.35)
-}
-
-@render
-out=av fmt=png clamp=on`,
-  },
-  {
-    id: 'preset-mslc-av-sequencer',
-    name: 'Step Sequencer (A/V Loop)',
-    filename: 'sequencer-av.mslc',
-    variant: 'mslc',
-    domain: 'av',
-    isPreset: true,
-    updatedAt: 0,
-    code: `;; 8-step audiovisual sequencer loop driving both geometry and melody
-@init
-#SequencerAV "Step Sequencer Audiovisual"
-cs=RGB fps=60 res=320x240 dur=2 sr=44100
-@tempo=120[80..180:4]
-@rings=4[2..8:1]
-
-@process
-bps=tempo/60
-tb=t*bps
-step_idx=mod(floor(tb),4)
-phase=fract(tb)
-decay=exp(-phase*7)
-pitch=220
-cr=0.2
-cg=0.6
-cb=0.95
-if step_idx==0{pitch=220;cr=0.95;cg=0.35;cb=0.42} else if step_idx==1{pitch=261.63;cr=0.96;cg=0.72;cb=0.22} else if step_idx==2{pitch=329.63;cr=0.25;cg=0.88;cb=0.56} else{pitch=392;cr=0.36;cg=0.64;cb=0.98}
-glow=0
-ring_scale=(0.45+phase*0.65)/rings
-for k=1 to rings{radius=k*ring_scale;glow=glow+exp(-abs(r-radius)*24)/k}
-mix_g=glow*0.75+decay*0.25
-=> rgb(clamp(0.05+cr*mix_g,0,1),clamp(0.07+cg*mix_g,0,1),clamp(0.11+cb*mix_g,0,1))
-omega_t=TAU*pitch*t
-tone=0
-for h=1 to 4{tone=tone+sin(omega_t*h)/h}
-=> clamp(tone*0.36*decay,-1,1)
-
-@post
-mask pulse_ring=smoothstep(0.35,0.85,luma(in))
-stage pulse_halo mask=pulse_ring blend {
-  out=in+blur(in,2,1.05)*0.24
-}
-stage synth_echo blend {
-  out=delay_echo(sig,0.16,0.36,0.24)
-}
-
-@render
-out=av fmt=png clamp=on`,
-  },
-  {
-    id: 'preset-mslc-ascii-invert-pulse',
-    name: 'ASCII Invert Pulse (A/V)',
-    filename: 'ascii-invert-pulse.mslc',
-    variant: 'mslc',
-    domain: 'av',
-    isPreset: true,
-    updatedAt: 0,
-    code: `;; Simple A/V ASCII lab: compare normal glyphs vs inverted cutout mask & cell-rate snapping
-@init
-#AsciiInvertPulse "ASCII Invert Pulse (A/V)"
-cs=RGB fps=60 res=1920x1080 dur=4.0 sr=44100
-@cell_px=42[18..108:6]
-@invert_mask=1.0[0.0..1.0:1.0]
-@split_compare=1.0[0.0..1.0:1.0]
-@cell_snap=1.0[0.0..1.0:1.0]
-@bpm=120[72..160:1]
-
-@process
-beat_dur=60.0/max(bpm,1.0)
-bt=mod(t,beat_dur)
-step_i=floor(t/beat_dur)
-kick=exp(-bt*8.5)
-hat=exp(-mod(t+beat_dur*0.5,beat_dur)*34.0)
-px=cell_snap>0.5 ? (floor((u*1920.0)/cell_px)*cell_px+cell_px*0.5)/1920.0*2.0*(1920.0/1080.0)-(1920.0/1080.0) : x
-py=cell_snap>0.5 ? 1.0-(floor((v*1080.0)/cell_px)*cell_px+cell_px*0.5)/1080.0*2.0 : y
-pr=hypot(px,py)
-pa=atan2(py,px)
-ring=exp(-abs(pr-(0.28+kick*0.36))*7.5)
-rays=0.5+0.5*sin(pa*6.0+t*1.2)
-orb=exp(-pr*pr*(3.2-kick*1.4))
-field=clamp(orb*0.82+ring*(0.65+rays*0.35),0.0,1.0)
-R=clamp(field*(0.28+kick*0.85)+ring*0.42,0.0,1.0)
-G=clamp(field*(0.68+0.30*rays),0.0,1.0)
-B=clamp(0.18+field*0.88-kick*0.18,0.0,1.0)
-notes=[261.63,311.13,392.0,466.16,523.25,392.0,311.13,261.63]
-ni=mod(step_i,8.0)
-f0=notes[ni]
-kick_s=sin(TAU*(52.0+95.0*exp(-bt*28.0))*bt)*kick*0.58
-arp_s=(sin(TAU*f0*t)+0.25*sin(TAU*f0*2.0*t))*exp(-bt*5.5)*0.24
-hat_s=sin(t*18432.0+sin(t*7919.0)*4.0)*hat*0.08
-fade=smoothstep(0.0,0.02,t)*(1.0-smoothstep(dur-0.06,dur,t))
-=> tanh((kick_s+arp_s+hat_s)*1.15)*fade*0.82
-
-@post
-mask lum=luma(in)
-mask glyph_norm=ascii_mask("dense",lum,cell_px,0.0)
-mask glyph_inv=ascii_mask("dense",lum,cell_px,1.0)
-stage ascii_mix blend {
-  is_inv=split_compare>0.5 ? (u>0.5 ? 1.0 : 0.0) : invert_mask
-  g=mix(glyph_norm,glyph_inv,is_inv)
-  norm_col=mix(rgb(0.04,0.06,0.09),in*1.45+rgb(0.04,0.12,0.16),g)
-  inv_col=mix(in*1.12+rgb(0.06,0.08,0.10),rgb(0.03,0.04,0.07),g)
-  div_line=split_compare>0.5 ? (abs(u-0.5)<0.001 ? 1.0 : 0.0) : 0.0
-  out=mix(mix(norm_col,inv_col,is_inv),rgb(0.9,0.94,1.0),div_line*0.7)
-}
-stage soft_lp blend {
-  out=lowpass(sig,4200)
-}
-stage safe_lim blend {
-  out=limiter(sig,0.85)
-}
-
-@render
-out=av fmt=png clamp=on`,
-  },
-  // =========================================================================
-  // PARAMETRIC CURVES (5 — all .mslc)
-  // =========================================================================
-  {
-    id: 'preset-mslc-curve',
-    name: 'Lissajous Curve (Audio)',
-    filename: 'lissajous.mslc',
-    variant: 'mslc',
-    domain: 'curve',
-    isPreset: true,
-    updatedAt: 0,
-    code: `@init
-;; Oscilloscope Lissajous figure paired with its exact dual-tone harmonic audio
-#Lissajous "Lissajous Harmonic"
-cs=RGB fps=60 res=256x256 dur=6.0 sr=44100
-@kx=3.0[1.0..12.0:1.0]
-@ky=4.0[1.0..12.0:1.0]
-@phase=1.57[0.0..6.28:0.02]
-
-@process
-px=sin(kx*s+phase+t*0.45)*0.86
-py=sin(ky*s)*0.86
-=> vec2(px,py)
-;; Synchronized pure harmonic pair (base 110 Hz) matching the Lissajous X:Y ratio
-base_f=110.0
-tone_x=sin(TAU*base_f*kx*t+phase+t*0.45)
-tone_y=sin(TAU*base_f*ky*t)
-fade=smoothstep(0.0,0.05,t)*(1.0-smoothstep(dur-0.15,dur,t))
-=> (tone_x*0.48+tone_y*0.48)*fade*0.62
-
-@post
-stage warm_lp blend {
-  out=lowpass(sig,2800)
-}
-stage master_lim blend {
-  out=limiter(sig,0.88)
-}
-
-@render
-out=curve fmt=png clamp=off`,
-  },
-  {
-    id: 'preset-mslc-curve-fourier',
-    name: 'Fourier Square (Audio)',
-    filename: 'fourier-wave.mslc',
-    variant: 'mslc',
-    domain: 'curve',
-    isPreset: true,
-    updatedAt: 0,
-    code: `@init
-;; Additive Fourier square-wave plot paired with its exact odd-harmonic synth tone
-#FourierWave "Fourier Series Square Wave"
-cs=RGB fps=60 res=512x384 dur=4.0 sr=44100
-@terms=6[1..20:1]
-
-@process
-ang=u*TAU+t*0.5
-four_pi=4.0/PI
-acc=0.0
-repeat(terms){
-  n=2.0*__loop+1.0
-  acc=acc+(four_pi/n)*sin(n*ang)
-}
-px=u*2.0-1.0
-py=clamp(acc*0.65,-0.92,0.92)
-if u<0.5 then => vec2(px,py) else => vec2(px,-py)
-;; Exact odd-harmonic additive audio matching the drawn Fourier term count
-a_ang=TAU*164.81*t
-a_sum=0.0
-repeat(terms){
-  nh=2.0*__loop+1.0
-  a_sum=a_sum+(four_pi/nh)*sin(nh*a_ang)
-}
-fade=smoothstep(0.0,0.04,t)*(1.0-smoothstep(dur-0.12,dur,t))
-=> clamp(a_sum*0.42,-1.0,1.0)*fade
-
-@post
-stage analog_warm blend {
-  out=lowpass(sig,3400)
-}
-stage soft_lim blend {
-  out=limiter(sig,0.9)
-}
-
-@render
-out=curve fmt=png clamp=off`,
-  },
-  {
-    id: 'preset-mslc-art-harmonograph',
-    name: 'Victorian Harmonograph (Audio)',
-    filename: 'victorian-harmonograph.mslc',
-    variant: 'mslc',
-    domain: 'curve',
-    isPreset: true,
-    updatedAt: 0,
-    code: `;; Four-pendulum damped Victorian harmonograph with resonant audio output
-@init
-#VictorianHarmonograph "Victorian Harmonograph"
-cs=RGB fps=60 res=560x560 dur=6
-@ratio_x=3[1..7:0.25]
-@ratio_y=2[1..7:0.25]
-@damping=1.45[0.1..3.5:0.05]
-
-@process
-sweep=u*18*TAU
-env_d=exp(-u*damping)
-env_r=exp(-u*damping*0.72)
-drift=t*0.42
-px=(sin(sweep*ratio_x+drift)*0.56+sin(sweep*(ratio_x+0.015)-drift*0.65+1.1)*0.44)*env_d
-py=(sin(sweep*ratio_y+PI*0.5+drift*0.8)*0.55+sin(sweep*(ratio_y+1.008)+0.45-drift*0.45)*0.45)*env_r
-ct=cos(sweep*0.055+t*0.15)
-st=sin(sweep*0.055+t*0.15)
-rx=(px*ct-py*st)*0.92
-ry=(px*st+py*ct)*0.92
-=> vec2(rx,ry)
-root=98
-a_env=exp(-mod(t,3)*damping*0.42)*(0.45+0.55*smoothstep(0,0.04,mod(t,3)))
-a_lfo=0.5+0.5*sin(t*0.42)
-voice_x=sin(TAU*root*ratio_x*t+drift)*0.5+sin(TAU*root*(ratio_x+0.015)*t-drift*0.65)*0.4
-voice_y=sin(TAU*root*ratio_y*t+PI*0.5)*0.5+sin(TAU*root*(ratio_y+1.008)*t)*(0.28+0.16*a_lfo)
-sub=sin(TAU*root*t)*0.35
-fade=smoothstep(0,0.05,t)*(1-smoothstep(dur-0.18,dur,t))
-=> tanh((voice_x*0.34+voice_y*0.36+sub)*a_env*1.1)*fade*0.82
-
-@post
-stage room_echo blend {
-  out=delay_echo(sig,0.21,0.34,0.24)
-}
-stage soft_lim blend {
-  out=limiter(sig,0.9)
-}
-
-@render
-out=curve fmt=svg clamp=off`,
-  },
-  {
-    id: 'preset-mslc-art-lorenz-knot',
-    name: 'Harmonic Torus Knot (Audio)',
-    filename: 'harmonic-torus-knot.mslc',
-    variant: 'mslc',
-    domain: 'curve',
-    isPreset: true,
-    updatedAt: 0,
-    code: `@init
-;; 3D (p,q) torus knot with epicyclic braiding and locked polyrhythmic FM audio
-#HarmonicTorusKnot "Harmonic Torus Knot"
-cs=RGB fps=60 res=560x560 dur=6.0 sr=44100
-@p_lobe=3.0[2.0..7.0:1.0]
-@q_twist=7.0[3.0..13.0:1.0]
-@braid=0.14[0.0..0.32:0.01]
-
-@process
-ang=u*TAU*2.0
-is_outer=u<0.5
-a=is_outer ? ang*1.0 : -ang
-rad_mod=cos(q_twist*a)*(is_outer ? 0.34 : 0.24)+0.60
-br_ang=(q_twist*p_lobe)*a+t*(is_outer ? 1.4 : -1.1)
-rr=rad_mod+cos(br_ang)*braid
-;; 3D torus knot coordinates
-kx=rr*cos(p_lobe*a)
-ky=rr*sin(p_lobe*a)
-kz=sin(q_twist*a)*(is_outer ? 0.42 : 0.32)+sin(br_ang)*braid
-;; Dual-axis smooth 3D rotation over time t
-ry_ang=t*0.52
-rx_ang=0.45+0.25*sin(t*0.38)
-cy=cos(ry_ang)
-sy=sin(ry_ang)
-cx=cos(rx_ang)
-sx=sin(rx_ang)
-x1=kx*cy+kz*sy
-z1=-kx*sy+kz*cy
-y2=ky*cx-z1*sx
-z2=ky*sx+z1*cx
-persp=2.6/(2.6-z2)
-=> vec2(x1*persp*0.76,y2*persp*0.76)
-;; Polyrhythmic FM audio driven by the exact (p_lobe, q_twist) knot topology & braid
-base_hz=73.42
-p_env=0.4+0.6*pow(0.5+0.5*cos(t*p_lobe*TAU/dur*2.0),4.0)
-q_env=0.35+0.65*pow(0.5+0.5*sin(t*q_twist*TAU/dur),6.0)
-fm_idx=braid*12.0*q_env
-carrier=sin(TAU*base_hz*p_lobe*t+fm_idx*sin(TAU*base_hz*q_twist*0.5*t))
-sub_drone=sin(TAU*base_hz*t)*0.32+sin(TAU*base_hz*2.0*t)*0.18*p_env
-shimmer=sin(TAU*base_hz*q_twist*0.5*t)*0.22*q_env
-fade=smoothstep(0.0,0.05,t)*(1.0-smoothstep(dur-0.18,dur,t))
-=> tanh((carrier*0.42*p_env+shimmer+sub_drone)*1.2)*fade*0.80
-
-@post
-stage knot_space blend {
-  out=delay_echo(sig,0.18,0.40,0.26)
-}
-stage master_lim blend {
-  out=limiter(sig,0.9)
-}
-
-@render
-out=curve fmt=svg clamp=off`,
-  },
-  {
-    id: 'preset-mslc-prismatic-spirograph',
-    name: 'Prismatic Harmonic Spirograph',
-    filename: 'prismatic-spirograph.mslc',
-    variant: 'mslc',
-    domain: 'curve',
-    isPreset: true,
-    updatedAt: 0,
-    code: `@init
-// Multi-stroke colored parametric curve with crisp per-stroke SVG export
-#PrismaticSpirograph "Prismatic Harmonic Spirograph"
-cs=RGB fps=60 res=560x560 dur=6.0
-@petals=5.0[3.0..9.0:1.0]
-@twist=0.35[0.0..1.5:0.05]
-
-@process
-uNorm=s/TAU
-sid=floor(uNorm*3.0)
-localA=fract(uNorm*3.0)*TAU
-phase=t*0.45+sid*twist
-rr=sid<0.5 ? 0.56+0.26*cos(petals*localA) : (sid<1.5 ? 0.44+0.24*sin((petals+1.0)*localA) : 0.32+0.18*cos((petals-1.0)*localA))
-px=rr*cos(localA+phase)
-py=rr*sin(localA+phase)
-cr=sid<0.5 ? 0.18 : (sid<1.5 ? 0.96 : 0.98)
-cg=sid<0.5 ? 0.85 : (sid<1.5 ? 0.32 : 0.78)
-cb=sid<0.5 ? 1.0 : (sid<1.5 ? 0.74 : 0.18)
-sw=sid<0.5 ? 2.4 : (sid<1.5 ? 2.0 : 1.7)
-=> stroke(px,py,sid,cr,cg,cb,sw)
-
-@post
-stage tone_polish blend {
-  out=in
-}
-
-@render
-out=curve fmt=svg clamp=off`,
-  },
-  // =========================================================================
-  // POST-PROCESSING SHOWCASES (2 — 1 .mslc, 1 .msls)
-  // =========================================================================
-  {
-    id: 'preset-mslc-ascii-mask-lab',
-    name: 'ASCII Luminance & Mask Lab',
-    filename: 'ascii-mask-lab.mslc',
-    variant: 'mslc',
-    domain: 'visual',
-    isPreset: true,
-    updatedAt: 0,
-    code: `;; Post-processing showcase: procedural ASCII glyph masks driven by luminance & edges
-@init
-#AsciiMaskLab "ASCII Luminance & Mask Lab"
-cs=RGB fps=60 res=640x480 dur=6.0
-@ascii_size=0.017[0.006..0.08:0.002]
-@invert_mask=0.0[0.0..1.0:1.0]
-@blend_amt=0.92[0.0..1.0:0.02]
-
-@process
-swirl=sin(r*9.0-t*1.6+theta*2.0)*0.5+0.5
-warp=fbm(x*2.4+t*0.25,y*2.4-t*0.18,4)
-orb=exp(-r*r*1.85)
-lum_field=clamp(orb*0.65+swirl*0.32+warp*0.28,0.0,1.0)
-R=clamp(lum_field*0.22+pow(swirl,2.0)*0.82,0.0,1.0)
-G=clamp(lum_field*0.88+warp*0.22,0.0,1.0)
-B=clamp(0.28+lum_field*0.72,0.0,1.0)
-
-@post
-mask scene_lum=luma(in)
-mask glyph_cov=ascii_mask("dense",scene_lum,ascii_size,invert_mask)
-stage ascii_print blend {
-  out=mix(in*0.10,in*1.55+rgb(0.06,0.18,0.26),glyph_cov*blend_amt)
-}
-stage edge_tint ch=G,B blend {
-  out=mix(in,in+rgb(0.0,0.24,0.32)*edge_mag(orig),0.55)
-}
-
-@render
-out=visual fmt=png clamp=on`,
-  },
-  {
-    id: 'preset-msls-kernel-workbench',
-    name: 'Convolution Kernel Workbench',
-    filename: 'kernel-workbench.msls',
-    variant: 'msls',
-    domain: 'visual',
-    isPreset: true,
-    updatedAt: 0,
-    code: `// Post-processing showcase: 1D/2D array math, separable Gaussian blur, motion blur & Sobel edges
-program KernelWorkbench "Convolution Kernel Workbench"
-
-init {
-  identity {
-    colorspace: RGB;
-    fps: 60;
-    resolution: 640x480;
-    duration: 6.0;
-  }
-
-  define {
-    param blur_len = 5.0 in [3.0, 9.0] step 2.0;
-    param edge_mix = 0.72 in [0.0, 1.0] step 0.02;
-    param motion_amt = 0.48 in [0.0, 1.0] step 0.02;
-  }
-}
-
-process {
-  execute {
-    let gx = sin((x + sin(y * 2.5 + t * 0.7) * 0.18) * 14.0 - t * 1.4);
-    let gy = cos((y + cos(x * 2.5 - t * 0.6) * 0.18) * 14.0 + t * 1.1);
-    let grid = smoothstep(-0.1, 0.2, gx * gy);
-    let ring = exp(-abs(r - 0.52 - 0.12 * sin(t * 1.5)) * 18.0);
-    let orb = exp(-r * r * 7.5);
-    R = clamp(0.06 + ring * 0.92 + orb * 0.85, 0.0, 1.0);
-    G = clamp(0.10 + grid * 0.58 + ring * 0.44 + orb * 0.72, 0.0, 1.0);
-    B = clamp(0.18 + grid * 0.78 + ring * 0.68 + orb * 0.42, 0.0, 1.0);
-  }
-}
-
-post {
-  kernel g1d = k_gauss(2, 1.15);
-  kernel sharp_k = k_sharpen(0.85);
-  mask rim = smoothstep(0.14, 0.62, edge_mag(in));
-
-  stage soft_blur blend {
-    out = mix(in, convolve(in, g1d), 0.35);
-  }
-
-  stage dir_motion blend {
-    out = mix(in, motion_blur(in, blur_len, 0.45), motion_amt);
-  }
-
-  stage edge_neon mask rim blend {
-    out = mix(in, convolve(orig, sharp_k) + rgb(0.12, 0.86, 1.0) * rim, edge_mix);
-  }
-}
-
-render {
-  mode: visual;
-  format: png;
-  clamp: true;
-}`,
-  },
-  {
     id: 'preset-msls-custom-kernel-studio',
     name: 'Custom Kernel Studio',
     filename: 'custom-kernels.msls',
@@ -1930,6 +776,1576 @@ render {
 }`,
   },
   {
+    id: 'preset-msls-autodiff-relief',
+    name: 'Differentiable SDF Relief',
+    filename: 'autodiff-relief.msls',
+    variant: 'msls',
+    domain: 'visual',
+    isPreset: true,
+    updatedAt: 0,
+    code: `program AutodiffRelief "Differentiable SDF Relief"
+
+// Showcases: first-class symbolic/AD derivatives (deriv, ddx, ddy, grad,
+// div, curl, lap), optional named arguments on user functions, swizzling,
+// CMYK halftone print toggle, and clean seamless loop verification.
+
+init {
+  identity {
+    colorspace: RGB;
+    res: 640x360;
+    fps: 30;
+    duration: 4.0;
+  }
+  define {
+    param relief = 1.0 in [0.2, 2.5] step 0.05 exp(e);
+    param contour_freq = 14 in [4, 36] step 1 log(10);
+    param halftone_amt = 0.0 in [0.0, 1.0] step 0.05;
+  }
+}
+
+process {
+  functions {
+    fn shade(diff, spec, rim, tint_k) = mix(diff * 0.85 + spec * 0.55, diff + rim * 0.72, tint_k);
+  }
+  execute {
+    let phase = t * TAU;
+    let f = sin(r * 6.5 - phase) * 0.45 + 0.35 * sin(x * 4.5 + y * 2.5) + 0.20 * cos(x * 3.0 - y * 4.5 + phase);
+    let dx = deriv(f, x);
+    let dy = ddy(f);
+    let g = grad(f);
+    let dv = div(x * 0.35, y * 0.35);
+    let cl = curl(x * y * 0.5);
+    let lp = lap(f);
+
+    let nx = -g.x * relief;
+    let ny = -g.y * relief;
+    let nz = 1.0;
+    let inv_len = 1.0 / max(0.001, hypot(hypot(nx, ny), nz));
+    let lx = cos(phase) * 0.65;
+    let ly = sin(phase) * 0.55;
+    let lz = 0.62;
+    let diff = clamp((nx * lx + ny * ly + nz * lz) * inv_len, 0.0, 1.0);
+    let spec = pow(clamp((nz + ny * ly * 0.7) * inv_len, 0.0, 1.0), 10.0);
+    let rim = clamp(abs(lp) * 0.04 + abs(dx + dy) * 0.05, 0.0, 1.0);
+    let contour = smoothstep(0.88, 1.0, abs(sin(f * contour_freq)));
+    let lit = shade(diff, spec, rim, tint_k = 0.45);
+
+    let sp = spectrum(460.0 + clamp(f * 0.5 + 0.5 + cl.x * 0.1 + dv * 0.05, 0.0, 1.0) * 190.0);
+    output vec3(
+      clamp(sp.r * lit + contour * 0.65, 0.0, 1.0),
+      clamp(sp.g * lit + contour * 0.52, 0.0, 1.0),
+      clamp(sp.b * lit + contour * 0.35, 0.0, 1.0)
+    );
+  }
+}
+
+post {
+  stage cmyk blend {
+    out = mix(in, halftone_cmyk(in, 6, 0.28), halftone_amt);
+  }
+  stage crisp blend {
+    let vig = 1.0 - smoothstep(0.55, 1.45, hypot(u * 2.0 - 1.0, v * 2.0 - 1.0)) * 0.26;
+    out = in |> pow(0.95);
+    out = out * vig;
+  }
+}
+
+render {
+  mode: visual;
+  format: png;
+  clamp: true;
+}`,
+  },
+  {
+    id: 'preset-mslc-art-domain-nebula',
+    name: 'Domain-Warped Nebula',
+    filename: 'domain-warp-nebula.mslc',
+    variant: 'mslc',
+    domain: 'visual',
+    isPreset: true,
+    updatedAt: 0,
+    code: `@init
+;; Animated triple domain-warped FBM oil-painting nebula with layered starfield
+#DomainWarpNebula "Domain-Warped Cosmic Nebula"
+cs=RGB fps=60 res=640x360 dur=6.0
+@warp=2.8[0.8..4.5:0.1]
+@drift=0.09[0.0..0.4:0.01]
+@stars=0.9[0.0..1.5:0.05]
+
+@process
+px=x*1.55
+py=y*1.55
+ts=t*drift
+;; Stage 1 vector warp field q(p, t)
+qx=fbm(px+ts*1.1,py-ts*0.7,5)
+qy=fbm(px+5.2-ts*0.8,py+1.3+ts*0.9,5)
+;; Stage 2 nested warp field r(p + warp*q)
+pxw=px+warp*qx
+pyw=py+warp*qy
+rx=fbm(pxw+1.7+ts*0.6,pyw+9.2-ts*0.5,5)
+ry=fbm(pxw+8.3-ts*0.4,pyw+2.8+ts*0.7,5)
+;; Stage 3 final density & ridge structure
+f=fbm(px+warp*rx,py+warp*ry,6)
+qmag=clamp(hypot(qx-0.5,qy-0.5)*2.4,0.0,1.0)
+rmag=clamp(rx*1.15,0.0,1.0)
+rmag2=rmag*rmag
+ridge_b=1.0-abs(f*2.0-1.0)
+ridge=ridge_b*ridge_b*ridge_b
+;; Oil-paint cosmic palette: obsidian indigo -> cerulean -> molten amber -> ivory
+b1=clamp(pow(f,1.8)*2.4,0.0,1.0)
+b2=clamp(pow(qmag,1.4)*1.05,0.0,1.0)*0.68
+b3=clamp(ridge*0.72+rmag2*rmag2*0.55,0.0,1.0)*0.62
+cr=mix(mix(mix(0.025,0.06,b1),0.94,b2),0.99,b3)
+cg=mix(mix(mix(0.032,0.34,b1),0.46,b2),0.89,b3)
+cb=mix(mix(mix(0.075,0.52,b1),0.14,b2),0.72,b3)
+;; Soft dust-lane shadows + cinematic edge vignette
+dust=smoothstep(0.32,0.72,f)
+vig=clamp(1.0-r*r*0.32,0.22,1.0)
+dust_rg=(0.16+1.05*dust)*vig
+cr=cr*dust_rg
+cg=cg*dust_rg
+cb=cb*(0.22+1.02*dust)*vig
+;; Multi-layer procedural starfield glints
+sglow=0.0
+repeat(3){
+  sc=10.0+__loop*7.5
+  gx=x*sc+__loop*13.7
+  gy=y*sc-__loop*9.3
+  ix=floor(gx)
+  iy=floor(gy)
+  h1=hash(ix+__loop*31.0,iy-__loop*17.0)
+  if h1>0.68 then {
+    fx=fract(gx)-0.5
+    fy=fract(gy)-0.5
+    h2=hash(ix*1.7+3.1,iy*2.3+7.9)
+    dx=fx-(h1-0.5)*0.65
+    dy=fy-(h2-0.5)*0.65
+    tw=0.65+0.35*sin(t*(1.4+h1*2.2)+h2*TAU)
+    sglow=sglow+exp(-(dx*dx+dy*dy)*220.0)*tw*(0.55+0.45*h2)
+  }
+}
+;; Filmic curve & final colour output
+sg=sglow*stars
+rr=cr+sg*0.95
+rg=cg+sg*0.90
+rb=cb+sg
+R=clamp(pow(max(rr,0.0),0.92),0.0,1.0)
+G=clamp(pow(max(rg,0.0),0.92),0.0,1.0)
+B=clamp(pow(max(rb,0.0),0.92),0.0,1.0)
+
+@post
+mask nebula_bright=smoothstep(0.45,0.92,luma(in))
+stage cosmic_bloom mask=nebula_bright blend {
+  out=in+blur(in,3,1.45)*0.30
+}
+stage edge_relief blend {
+  out=mix(in,convolve(in,k_sharpen(0.32)),0.22)
+}
+
+@render
+out=visual fmt=png clamp=on`,
+  },
+  {
+    id: 'preset-mslc-euclid-wavefold',
+    name: 'Euclidean Wavefolder Synth',
+    filename: 'euclid-wavefold.mslc',
+    variant: 'mslc',
+    domain: 'audio',
+    isPreset: true,
+    updatedAt: 0,
+    code: `@init
+// Polyrhythmic Euclidean FM + wavefolder synthesizer using DSP primitives
+#EuclidWavefold "Euclidean Wavefolder Synth"
+cs=GRAY sr=44100 dur=4.0
+@bpm=128.0[80.0..170.0:1.0]
+@drive=2.6[1.0..6.0:0.1]
+@foldAmt=1.9[1.0..4.5:0.1]
+@crushBits=10.0[3.0..16.0:1.0]
+
+@process
+beat=t*(bpm/60.0)*2.0
+stepIdx=floor(beat)
+lt=fract(beat)/(bpm/30.0)
+gateLead=euclid(stepIdx,5.0,8.0)
+gateBass=euclid(stepIdx,3.0,8.0)
+semi=mod(stepIdx*3.0,12.0)
+leadHz=midi_hz(60.0+semi)
+bassHz=midi_hz(36.0+(mod(stepIdx,4.0)<2.0 ? 0.0 : 7.0))
+envL=env_ar(lt,0.008,0.16)*gateLead
+envB=env_ar(lt,0.01,0.22)*gateBass
+lead=fold(fm_osc(t,leadHz,leadHz*2.0,1.8*envL)*envL,foldAmt)
+bass=cheby(sin(TAU*bassHz*t),2.0)*0.65*envB
+mix=soft_clip(lead*0.58+bass*0.72,drive)
+A(t)=bitcrush(mix,crushBits)*0.82
+
+@post
+kernel fir_smooth=norm([1,2,3,2,1])
+stage fir_tame blend {
+  out=convolve_audio(sig,fir_smooth)
+}
+stage slap_echo blend {
+  out=delay_echo(sig,0.14,0.34,0.22)
+}
+stage master_lim blend {
+  out=limiter(sig,0.9)
+}
+
+@render
+out=audio fmt=wav clamp=on`,
+  },
+  {
+    id: 'preset-msls-geometry-synth',
+    name: 'Geometry-to-Sound Synth',
+    filename: 'geometry-synth.msls',
+    variant: 'msls',
+    domain: 'av',
+    isPreset: true,
+    updatedAt: 0,
+    code: `program GeometrySynth "Geometry-to-Sound Synth"
+
+// Cross-domain A/V preset: the rendered curve/slice geometry IS the wavetable synth.
+//   Audio -> wavetable() + sonify() + harmonic partials locked 1:1 to curve ratios
+//   Visual -> Lissajous harmonic trace, SDF slice waveform, & phosphor glow post
+
+init {
+  identity {
+    colorspace: RGB;
+    res: 640x360;
+    fps: 30;
+    duration: 8.0;
+    sr: 44100;
+  }
+  define {
+    param base_hz = 110 in [55, 440] step 1 log(10);
+    param harm_a = 3 in [1, 7] step 1;
+    param harm_b = 4 in [1, 9] step 1;
+    param phase_mod = 0.55 in [0.0, 1.5] step 0.02;
+    param glow = 0.85 in [0.0, 1.5] step 0.05;
+  }
+}
+
+process {
+  functions {
+    fn wave_y(ang, tt) = 0.58 * sin(ang * harm_a + tt * 1.5707963) + 0.28 * sin(ang * harm_b - tt * 0.7853981 + phase_mod * sin(ang * 2.0 + tt * 3.1415926));
+  }
+
+  execute {
+    // 1. Live morphing scanline waveform (X = phase u, Y = wave amplitude)
+    let wv = wave_y(u * TAU, t) * 0.44;
+    let d_wave = abs(y - wv);
+    let wave_line = smoothstep(0.028, 0.004, d_wave);
+    let wave_halo = exp(-d_wave * 11.0) * 0.55;
+
+    // 2. Parametric Lissajous knot centered in the viewport driven by the exact same ratios
+    let d_liss = 9.0;
+    for k = 0 to 31 {
+      let ang = (k / 32.0) * TAU;
+      let lx = sin(ang * harm_a + t * 0.7853981) * 0.82;
+      let ly = sin(ang * harm_b - t * 1.5707963 + phase_mod * 2.0) * 0.62;
+      let dk = hypot(x - lx, y - ly);
+      d_liss = min(d_liss, dk);
+    }
+    let liss_dot = smoothstep(0.052, 0.012, d_liss);
+    let liss_aura = exp(-d_liss * 7.5) * 0.42;
+
+    // 3. Subtle CRT graticule + live scan beam
+    let grid_x = smoothstep(0.008, 0.0, abs(fract(x * 2.5 + 0.5) - 0.5)) * 0.06;
+    let grid_y = smoothstep(0.010, 0.0, abs(fract(y * 2.5 + 0.5) - 0.5)) * 0.06;
+    let scan_x = fract(t * 0.5);
+    let beam = exp(-abs(u - scan_x) * 26.0) * 0.22;
+
+    let bg_c = rgb(0.025, 0.038, 0.068) + rgb(0.06, 0.16, 0.24) * (grid_x + grid_y + beam);
+    let liss_c = mix(rgb(0.98, 0.42, 0.72), rgb(0.28, 0.92, 1.0), 0.5 + 0.5 * sin(u * 3.14159 + t));
+    let wave_c = rgb(0.36, 0.96, 0.82);
+
+    R = clamp(bg_c.r + wave_c.r * (wave_line + wave_halo * 0.65) + liss_c.r * (liss_dot + liss_aura * 0.7), 0.0, 1.0);
+    G = clamp(bg_c.g + wave_c.g * (wave_line + wave_halo * 0.65) + liss_c.g * (liss_dot + liss_aura * 0.7), 0.0, 1.0);
+    B = clamp(bg_c.b + wave_c.b * (wave_line + wave_halo * 0.65) + liss_c.b * (liss_dot + liss_aura * 0.7), 0.0, 1.0);
+
+    // Cross-domain Audio Synthesis: sound literally follows the curve ratios + wavetable scan!
+    let ph = t * base_hz;
+    let geo_wt = wavetable(0.5 + 0.5 * sin(t * TAU * 0.25), ph, scan_x);
+    let geo_curve = wave_y(TAU * fract(ph), t) * 0.42;
+    let geo_scan = sonify(fract(ph), 0.5 + 0.18 * sin(t * TAU * 0.125)) * 0.25;
+    let env_pulse = 0.58 + 0.42 * smoothstep(0.0, 0.15, sin(t * TAU * 0.5) * 0.5 + 0.5);
+    let snd = (geo_wt * 0.36 + geo_curve * 0.64 + geo_scan) * env_pulse;
+    let fade = smoothstep(0.0, 0.04, t) * (1.0 - smoothstep(7.85, 7.995, t));
+    output clamp(snd * fade, -1.0, 1.0);
+  }
+}
+
+post {
+  mask bright_m = smoothstep(0.32, 0.92, luma(in));
+  stage phosphor_bloom mask=bright_m blend {
+    out = in + blur(in, 4, 1.6) * (0.48 * glow);
+  }
+  stage tube_finish blend {
+    let vig = 1.0 - smoothstep(0.58, 1.45, hypot(u * 2.0 - 1.0, v * 2.0 - 1.0)) * 0.26;
+    out = mix(in, chroma_ab(in, 0.0018, 0.0), 0.45) * vig;
+  }
+
+  stage synth_hpf blend {
+    out = highpass(sig, 42.0);
+  }
+  stage synth_echo blend {
+    out = delay_echo(sig, 0.1875, 0.32, 0.22);
+  }
+  stage synth_lim blend {
+    out = limiter(sig, 0.88);
+  }
+}
+
+render {
+  mode: av;
+  format: png;
+  clamp: true;
+}`,
+  },
+  {
+    id: 'preset-msls-harmonic',
+    name: 'Harmonic Field',
+    filename: 'harmonic-field.msls',
+    variant: 'msls',
+    domain: 'visual',
+    isPreset: true,
+    updatedAt: 0,
+    code: `// FBMSL Standard (.msls) — Modular init / process / render blocks
+program HarmonicField "Harmonic Interference Field"
+
+init {
+  identity {
+    colorspace: RGB;
+    fps: 60;
+    resolution: 256x256;
+    duration: 4.0;
+    frame_offset: 0;
+    time_offset: 0;
+  }
+
+  plugins {
+    use math.trig as trig;
+  }
+
+  define {
+    param freq = 7.5 in [2.0, 20.0] step 0.25;
+    param twist = 1.0 in [0.0, 3.0] step 0.05;
+  }
+}
+
+process {
+  functions {
+    // Hoisted block function: callable before its declaration
+    fn radial(px, py) = hypot(px, py);
+    fn ring(dist, ang, time) = sin(dist * freq - time * 2.2 + sin(ang * 4.0) * twist);
+  }
+
+  execute {
+    let d = radial(x, y);
+    let a = atan2(y, x);
+    let w = ring(d, a, t) * 0.5 + 0.5;
+
+    /* Ordered expression composition:
+       seed expression establishes value, each prefixed line transforms sequentially */
+    R(x, y, t) = { x, y, t;
+      pow(w, 1.25);
+      + 0.08;
+      * (0.85 + 0.15 * cos(x * 3.0 + t))
+    };
+    G(x, y, t) = clamp(0.18 + 0.72 * sin(w * PI * 0.9), 0.0, 1.0);
+    B(x, y, t) = clamp(0.32 + 0.64 * (1.0 - w * 0.65), 0.0, 1.0);
+  }
+}
+
+post {
+  kernel glow_k = k_gauss(2, 1.1);
+  mask crest = smoothstep(0.56, 0.94, luma(in));
+
+  stage bloom mask crest blend {
+    out = in + convolve(in, glow_k) * 0.28;
+  }
+
+  stage edge_crisp channels R, G, B blend {
+    out = mix(in, convolve(in, k_sharpen(0.45)), 0.25);
+  }
+}
+
+render {
+  mode: visual;
+  format: png;
+  gamma: 1.0;
+  clamp: true;
+}`,
+  },
+  {
+    id: 'preset-mslc-art-lorenz-knot',
+    name: 'Harmonic Torus Knot (Audio)',
+    filename: 'harmonic-torus-knot.mslc',
+    variant: 'mslc',
+    domain: 'curve',
+    isPreset: true,
+    updatedAt: 0,
+    code: `@init
+;; 3D (p,q) torus knot with epicyclic braiding and locked polyrhythmic FM audio
+#HarmonicTorusKnot "Harmonic Torus Knot"
+cs=RGB fps=60 res=560x560 dur=6.0 sr=44100
+@p_lobe=3.0[2.0..7.0:1.0]
+@q_twist=7.0[3.0..13.0:1.0]
+@braid=0.14[0.0..0.32:0.01]
+
+@process
+ang=u*TAU*2.0
+is_outer=u<0.5
+a=is_outer ? ang*1.0 : -ang
+rad_mod=cos(q_twist*a)*(is_outer ? 0.34 : 0.24)+0.60
+br_ang=(q_twist*p_lobe)*a+t*(is_outer ? 1.4 : -1.1)
+rr=rad_mod+cos(br_ang)*braid
+;; 3D torus knot coordinates
+kx=rr*cos(p_lobe*a)
+ky=rr*sin(p_lobe*a)
+kz=sin(q_twist*a)*(is_outer ? 0.42 : 0.32)+sin(br_ang)*braid
+;; Dual-axis smooth 3D rotation over time t
+ry_ang=t*0.52
+rx_ang=0.45+0.25*sin(t*0.38)
+cy=cos(ry_ang)
+sy=sin(ry_ang)
+cx=cos(rx_ang)
+sx=sin(rx_ang)
+x1=kx*cy+kz*sy
+z1=-kx*sy+kz*cy
+y2=ky*cx-z1*sx
+z2=ky*sx+z1*cx
+persp=2.6/(2.6-z2)
+=> vec2(x1*persp*0.76,y2*persp*0.76)
+;; Polyrhythmic FM audio driven by the exact (p_lobe, q_twist) knot topology & braid
+base_hz=73.42
+p_env=0.4+0.6*pow(0.5+0.5*cos(t*p_lobe*TAU/dur*2.0),4.0)
+q_env=0.35+0.65*pow(0.5+0.5*sin(t*q_twist*TAU/dur),6.0)
+fm_idx=braid*12.0*q_env
+carrier=sin(TAU*base_hz*p_lobe*t+fm_idx*sin(TAU*base_hz*q_twist*0.5*t))
+sub_drone=sin(TAU*base_hz*t)*0.32+sin(TAU*base_hz*2.0*t)*0.18*p_env
+shimmer=sin(TAU*base_hz*q_twist*0.5*t)*0.22*q_env
+fade=smoothstep(0.0,0.05,t)*(1.0-smoothstep(dur-0.18,dur,t))
+=> tanh((carrier*0.42*p_env+shimmer+sub_drone)*1.2)*fade*0.80
+
+@post
+stage knot_space blend {
+  out=delay_echo(sig,0.18,0.40,0.26)
+}
+stage master_lim blend {
+  out=limiter(sig,0.9)
+}
+
+@render
+out=curve fmt=svg clamp=off`,
+  },
+  {
+    id: 'preset-msls-human-voice',
+    name: 'Human Voice & Breath (Speech)',
+    filename: 'human-voice.msls',
+    variant: 'msls',
+    domain: 'audio',
+    isPreset: true,
+    updatedAt: 0,
+    code: `// Intimate pure-math human vocal study with natural breathing, soft lip-part
+// transient, phrase-end vocal creak, sighing exhale, and warm closed-mouth hum.
+// Script: [inhale] "Hey... I'm still here." [lip-part + breath]
+//         "Take a slow breath... listen." [sigh -> warm mm-hm hum]
+program HumanVoiceStudy "Human Voice & Breath (Speech)"
+
+init {
+  identity {
+    colorspace: GRAY;
+    fps: 60;
+    resolution: 640x360;
+    duration: 9.0;
+    sampleRate: 44100;
+  }
+
+  define {
+    param pitch = 126.0 in [85.0, 235.0] step 1.0;
+    param tract = 1.00 in [0.78, 1.24] step 0.01;
+    param breathiness = 0.40 in [0.0, 0.9] step 0.02;
+    param human_noise = 0.68 in [0.0, 1.0] step 0.02;
+    param creak = 0.36 in [0.0, 1.0] step 0.02;
+    param warmth = 0.40 in [0.0, 0.85] step 0.02;
+  }
+}
+
+process {
+  functions {
+    fn win(tt, a, b, s) = smoothstep(a - s, a + s, tt) * (1.0 - smoothstep(b - s, b + s, tt));
+    fn burst(tt, t0, decay, t1) = exp(-max(0.0, tt - t0) * decay) * step(t0, tt) * (1.0 - step(t1, tt));
+    fn bump(tt, s, d) = tt <= s ? 0.0 : (tt >= s + d ? 0.0 : 0.5 * (1.0 - cos(TAU * (tt - s) / d)));
+    fn bump_int(tt, s, d) = tt <= s ? 0.0 : (tt >= s + d ? 0.5 * d : 0.5 * ((tt - s) - (d / TAU) * sin(TAU * (tt - s) / d)));
+  }
+
+  execute {
+    // Three intimate vocal sections:
+    //   0: [inhale] "Hey... I'm still here."       (0.00 - 2.62s)
+    //   1: [lip-part + breath] "Take a slow breath... listen." (2.62 - 6.02s)
+    //   2: [warm exhale sigh -> soft mm-hm hum]    (6.02 - 9.00s)
+    let sec = piecewise(t) { < 2.62: 0.0, < 6.02: 1.0, else: 2.0 };
+    let lt = piecewise(t) { < 2.62: t, < 6.02: t - 2.62, else: t - 6.02 };
+
+    // Exact C1-continuous prosodic intonation & antiderivative glottal phase
+    let f0_base = piecewise(t) {
+      < 2.62: 1.08 - 0.092 * lt + 0.24 * bump(lt, 0.50, 0.50) + 0.16 * bump(lt, 1.24, 0.42) + 0.19 * bump(lt, 1.72, 0.36) - 0.14 * bump(lt, 2.08, 0.52),
+      < 6.02: 1.09 - 0.088 * lt + 0.22 * bump(lt, 0.58, 0.44) + 0.18 * bump(lt, 1.18, 0.52) + 0.14 * bump(lt, 1.82, 0.46) - 0.12 * bump(lt, 2.62, 0.72),
+      else: 1.00 - 0.105 * lt + 0.14 * bump(lt, 0.72, 0.56) + 0.18 * bump(lt, 1.16, 0.44) - 0.12 * bump(lt, 1.62, 0.90)
+    };
+    let f0_int = piecewise(t) {
+      < 2.62: 1.08 * lt - 0.046 * lt * lt + 0.24 * bump_int(lt, 0.50, 0.50) + 0.16 * bump_int(lt, 1.24, 0.42) + 0.19 * bump_int(lt, 1.72, 0.36) - 0.14 * bump_int(lt, 2.08, 0.52),
+      < 6.02: 1.09 * lt - 0.044 * lt * lt + 0.22 * bump_int(lt, 0.58, 0.44) + 0.18 * bump_int(lt, 1.18, 0.52) + 0.14 * bump_int(lt, 1.82, 0.46) - 0.12 * bump_int(lt, 2.62, 0.72),
+      else: 1.00 * lt - 0.0525 * lt * lt + 0.14 * bump_int(lt, 0.72, 0.56) + 0.18 * bump_int(lt, 1.16, 0.44) - 0.12 * bump_int(lt, 1.62, 0.90)
+    };
+
+    let f0_ratio = max(0.70, f0_base);
+    // Organic laryngeal micro-jitter + relaxed breathing drift (zero robotic vibrato)
+    let jitter_f = 0.0052 * sin(t * 29.3 + cos(t * 11.9) * 1.6) + 0.0034 * sin(t * 51.7 + sin(t * 17.3));
+    let f0 = pitch * (f0_ratio + jitter_f);
+    let vib_env = smoothstep(0.18, 0.55, lt) * 0.0085;
+    let ph_jit = 0.013 * sin(t * 26.9) + 0.008 * sin(t * 44.3) + vib_env * sin(t * 32.0);
+    let ph = pitch * f0_int + ph_jit;
+    let glot_mod = 0.55 + 0.45 * sin(TAU * ph);
+
+    // Cycle-to-cycle shimmer, soft glottal closure, and phrase-end vocal fry
+    let shimmer = 0.93 + 0.042 * sin(t * 21.7 + cos(t * 8.9) * 1.4) + 0.028 * sin(t * 39.1);
+    let end_drop = smoothstep(0.90, 0.73, f0_ratio);
+    let fry = 1.0 - end_drop * creak * 0.42 * (0.5 + 0.5 * sin(TAU * ph * 0.5));
+    let att_soft = 0.96 + end_drop * 0.85 + breathiness * 0.85;
+
+    let f1 = 430.0;
+    let f2 = 1350.0;
+    let f3 = 2440.0;
+    let nasal = 0.0;
+    let lat = 0.0;
+    let v_gain = 0.0;
+    let unv = 0.0;
+    let h_noise = 0.0;
+
+    if (sec < 0.5) {
+      // ── Section 0: [inhale] "Hey... I'm still here." ──
+      // Soft natural inhalation (0.004 - 0.42s) with rising vocal-tract sweep
+      let inh = bump(lt, 0.004, 0.42) * (0.75 + 0.25 * smoothstep(0.01, 0.26, lt));
+      h_noise = inh > 0.003 ? (band_noise(t, 1380.0 + lt * 2600.0, 1280.0) * 0.44 + band_noise(t, 640.0, 520.0) * 0.18) * inh : 0.0;
+
+      // "Hey" (soft /h/ + warm /eɪ/ diphthong)
+      let whe = win(lt, 0.57, 0.96, 0.032);
+      let heg = smoothstep(0.60, 0.92, lt);
+      // "I'm" (open /aɪ/ -> warm nasal /m/)
+      let wai = win(lt, 1.24, 1.48, 0.028);
+      let aig = smoothstep(1.26, 1.46, lt);
+      let wm = win(lt, 1.48, 1.61, 0.026);
+      // "still" (/s/ + /t/ + /ɪ/ + dark /l/)
+      let wih1 = win(lt, 1.77, 1.91, 0.022);
+      let wl = win(lt, 1.91, 2.04, 0.024);
+      // "here" (soft /h/ + /ɪ/ -> low rhotic /ɚ/)
+      let wih2 = win(lt, 2.13, 2.27, 0.024);
+      let wer = win(lt, 2.27, 2.52, 0.038);
+
+      let vs = whe + wai + wm + wih1 + wl + wih2 + wer;
+      let vn = max(0.0001, vs);
+      f1 = (whe * mix(530.0, 345.0, heg) + wai * mix(730.0, 385.0, aig) + wm * 260.0 + wih1 * 405.0 + wl * 355.0 + wih2 * 395.0 + wer * 490.0) / vn * tract;
+      f2 = (whe * mix(1840.0, 2240.0, heg) + wai * mix(1120.0, 2120.0, aig) + wm * 1060.0 + wih1 * 1960.0 + wl * 980.0 + wih2 * 2040.0 + wer * 1330.0) / vn * tract;
+      f3 = (whe * 2520.0 + wai * 2500.0 + wm * 2240.0 + wih1 * 2550.0 + wl * 2580.0 + wih2 * 2520.0 + wer * 1540.0) / vn * tract;
+      nasal = clamp(wm / vn, 0.0, 1.0);
+      lat = clamp(wl / vn, 0.0, 1.0);
+
+      let dyn = 0.90 + 0.16 * bump(lt, 0.54, 0.36) + 0.10 * bump(lt, 1.24, 0.28) - 0.18 * smoothstep(2.26, 2.56, lt);
+      let gap = (1.0 - win(lt, 1.04, 1.19, 0.022)) * (1.0 - win(lt, 1.63, 1.75, 0.016));
+      v_gain = clamp(vs, 0.0, 1.0) * gap * dyn * smoothstep(0.55, 0.61, lt) * (1.0 - smoothstep(2.42, 2.58, lt));
+
+      let eh1 = win(lt, 0.45, 0.60, 0.024);
+      let es = win(lt, 1.64, 1.74, 0.016);
+      let et = burst(lt, 1.73, 140.0, 1.78) * 1.08;
+      let eh2 = win(lt, 2.04, 2.15, 0.020);
+      let exh = bump(lt, 0.90, 0.20) * 0.22;
+      unv = (eh1 > 0.002 ? band_noise(t, 1780.0 * tract, 1180.0) * eh1 * 0.60 : 0.0) + (es > 0.002 ? band_noise(t, 5600.0, 1850.0) * es * 0.64 : 0.0) + (et > 0.002 ? band_noise(t, 4200.0, 1650.0) * et * 0.72 : 0.0) + (eh2 > 0.002 ? band_noise(t, 1850.0 * tract, 1100.0) * eh2 * 0.56 : 0.0) + (exh > 0.002 ? band_noise(t, 1550.0, 1300.0) * exh : 0.0);
+    } else if (sec < 1.5) {
+      // ── Section 1: [lip-part + breath] "Take a slow breath... listen." ──
+      // Soft realistic mouth/lip-part click + subtle bridge inhale
+      let lip_click = burst(lt, 0.09, 260.0, 0.125) * 0.28 + burst(lt, 0.105, 190.0, 0.145) * 0.14;
+      let br_mid = bump(lt, 0.16, 0.30) * 0.36;
+      h_noise = (lip_click > 0.002 ? band_noise(t, 2850.0, 1800.0) * lip_click : 0.0) + (br_mid > 0.003 ? band_noise(t, 1480.0 + lt * 1400.0, 1200.0) * br_mid : 0.0);
+
+      // "Take" (/t/ + /eɪ/ + /k/)
+      let wei = win(lt, 0.61, 0.85, 0.026);
+      let eig = smoothstep(0.63, 0.83, lt);
+      // "a" (unstressed soft schwa)
+      let wsc1 = win(lt, 0.96, 1.09, 0.024);
+      // "slow" (/s/ + /l/ + /oʊ/)
+      let wl1 = win(lt, 1.24, 1.35, 0.022);
+      let woh = win(lt, 1.35, 1.66, 0.030);
+      let ohg = smoothstep(1.37, 1.64, lt);
+      // "breath" (/b/ + /r/ + /ɛ/ + /θ/)
+      let wr = win(lt, 1.77, 1.88, 0.022);
+      let we = win(lt, 1.88, 2.13, 0.026);
+      // "listen" (/l/ + /ɪ/ + /s/ + /ə/ + /n/)
+      let wl2 = win(lt, 2.58, 2.68, 0.022);
+      let wih = win(lt, 2.68, 2.83, 0.024);
+      let wsc2 = win(lt, 2.94, 3.04, 0.022);
+      let wn = win(lt, 3.04, 3.24, 0.034);
+
+      let vs = wei + wsc1 + wl1 + woh + wr + we + wl2 + wih + wsc2 + wn;
+      let vn = max(0.0001, vs);
+      f1 = (wei * mix(520.0, 340.0, eig) + wsc1 * 485.0 + wl1 * 365.0 + woh * mix(500.0, 330.0, ohg) + wr * 385.0 + we * 585.0 + wl2 * 365.0 + wih * 405.0 + wsc2 * 475.0 + wn * 268.0) / vn * tract;
+      f2 = (wei * mix(1860.0, 2240.0, eig) + wsc1 * 1420.0 + wl1 * 1050.0 + woh * mix(960.0, 690.0, ohg) + wr * 1140.0 + we * 1790.0 + wl2 * 1050.0 + wih * 1970.0 + wsc2 * 1430.0 + wn * 1680.0) / vn * tract;
+      f3 = (wei * 2550.0 + wsc1 * 2400.0 + wl1 * 2610.0 + woh * 2280.0 + wr * 1510.0 + we * 2470.0 + wl2 * 2610.0 + wih * 2550.0 + wsc2 * 2410.0 + wn * 2510.0) / vn * tract;
+      nasal = clamp(wn / vn, 0.0, 1.0);
+      lat = clamp((wl1 + wl2) / vn, 0.0, 1.0);
+
+      let dyn = 0.88 + 0.14 * bump(lt, 0.60, 0.28) - 0.18 * wsc1 + 0.12 * bump(lt, 1.32, 0.36) - 0.18 * smoothstep(2.45, 3.22, lt);
+      let gap = (1.0 - win(lt, 0.87, 0.95, 0.014)) * (1.0 - win(lt, 1.12, 1.23, 0.016)) * (1.0 - win(lt, 1.69, 1.76, 0.015)) * (1.0 - win(lt, 2.24, 2.55, 0.024)) * (1.0 - win(lt, 2.84, 2.93, 0.014));
+      v_gain = clamp(vs, 0.0, 1.0) * gap * dyn * smoothstep(0.58, 0.64, lt) * (1.0 - smoothstep(3.14, 3.30, lt));
+
+      let et = burst(lt, 0.56, 145.0, 0.62) * 1.10;
+      let ek = burst(lt, 0.89, 138.0, 0.94) * 1.02;
+      let es1 = win(lt, 1.11, 1.25, 0.018);
+      let eb = burst(lt, 1.72, 150.0, 1.77) * 0.68;
+      let eth = win(lt, 2.12, 2.29, 0.020);
+      let es2 = win(lt, 2.82, 2.95, 0.016);
+      unv = (et > 0.002 ? band_noise(t, 4250.0, 1650.0) * et * 0.74 : 0.0) + (ek > 0.002 ? band_noise(t, 1820.0 * tract, 880.0) * ek * 0.70 : 0.0) + (es1 > 0.002 ? band_noise(t, 5650.0, 1850.0) * es1 * 0.68 : 0.0) + (eb > 0.002 ? band_noise(t, 760.0, 620.0) * eb * 0.52 : 0.0) + (eth > 0.002 ? band_noise(t, 4950.0, 2250.0) * eth * 0.62 : 0.0) + (es2 > 0.002 ? band_noise(t, 5550.0, 1800.0) * es2 * 0.62 : 0.0);
+    } else {
+      // ── Section 2: [gentle human sigh -> warm closed-mouth mm-hm hum] ──
+      let sigh = bump(lt, 0.06, 0.64);
+      h_noise = sigh > 0.003 ? (band_noise(t, 2050.0 - lt * 1250.0, 1450.0) * 0.44 + band_noise(t, 720.0 - lt * 260.0, 520.0) * 0.24) * sigh : 0.0;
+
+      // Soft warm descending hum ("mm-hm...")
+      let wh1 = win(lt, 0.68, 1.12, 0.055);
+      let wh2 = win(lt, 1.12, 1.98, 0.065);
+      let vs = wh1 + wh2;
+      let vn = max(0.0001, vs);
+      f1 = (wh1 * 268.0 + wh2 * mix(295.0, 252.0, smoothstep(1.12, 1.96, lt))) / vn * tract;
+      f2 = (wh1 * 1040.0 + wh2 * mix(1160.0, 960.0, smoothstep(1.12, 1.96, lt))) / vn * tract;
+      f3 = (wh1 * 2240.0 + wh2 * 2200.0) / vn * tract;
+      nasal = 0.88;
+      v_gain = clamp(vs, 0.0, 1.0) * 0.68 * smoothstep(0.64, 0.78, lt) * (1.0 - smoothstep(1.75, 2.28, lt));
+      let eh_mid = bump(lt, 1.05, 0.16) * 0.26;
+      unv = eh_mid > 0.002 ? band_noise(t, 1520.0 * tract, 1100.0) * eh_mid : 0.0;
+    }
+
+    let bw1 = mix(74.0, 134.0, nasal);
+    let bw2 = mix(106.0, 240.0, nasal + lat * 0.4);
+    let bw3 = mix(155.0, 305.0, nasal);
+    let a2 = mix(0.84, 0.16, nasal) * mix(1.0, 0.54, lat);
+    let a3 = mix(0.46, 0.07, nasal);
+    let voiced = formant_bank(ph, f0, f1, f2, f3, bw1, bw2, bw3, 1.0, a2, a3, att_soft) * v_gain * shimmer * fry * (1.0 - 0.30 * nasal) * (1.0 - 0.14 * lat);
+
+    // Subtle glottal breath air proportional to voicing + delicate room mic air floor
+    let glot_air = v_gain > 0.01 ? band_noise(t, 2250.0, 1650.0) * v_gain * (0.062 + end_drop * 0.072) * (0.55 + breathiness) : 0.0;
+    let room_air = band_noise(t, 920.0, 1400.0) * 0.0025;
+    let human_mix = (h_noise + room_air) * (0.25 + human_noise * 1.10);
+    let clip_fade = smoothstep(0.0, 0.025, t) * (1.0 - smoothstep(8.72, 8.98, t));
+
+    output clamp((voiced * 1.48 + (unv + glot_air) * (0.42 + breathiness * 1.05) + human_mix * 1.15) * clip_fade, -1.0, 1.0);
+  }
+}
+
+post {
+  // Warm close-mic condenser chain (toggle PP to hear dry math vs studio polish)
+  stage mic_hpf blend {
+    out = highpass(sig, 68.0);
+  }
+  stage mic_silk blend {
+    out = lowpass(sig, 7600.0);
+  }
+  stage tube_body blend {
+    out = mix(sig, saturate(sig * 1.22, 1.26), warmth);
+  }
+  stage booth_early blend {
+    out = delay_echo(sig, 0.015, 0.12, 0.08);
+  }
+  stage booth_tail blend {
+    out = delay_echo(sig, 0.037, 0.15, 0.05);
+  }
+  stage master_lim blend {
+    out = limiter(sig, 0.90);
+  }
+}
+
+render {
+  mode: audio;
+  format: wav;
+  clamp: true;
+}`,
+  },
+  {
+    id: 'preset-mslc-image-prism',
+    name: 'Image Kaleidoscope Prism',
+    filename: 'image-prism.mslc',
+    variant: 'mslc',
+    domain: 'visual',
+    isPreset: true,
+    updatedAt: 0,
+    code: `;; Kaleidoscopic prism sampling uploaded images via sample_img/has_img
+@init
+#ImagePrism "Image Kaleidoscope Prism"
+cs=RGB fps=60 res=512x512 dur=6
+@facets=6[2..16:1]
+@split=0.018[0..0.08:0.002]
+@twist=0.8[0..3:0.05]
+
+@process
+seg=TAU/facets
+ang=abs(mod(theta+t*0.25+r*twist,seg)-seg*0.5)
+ku=clamp(0.5+0.5*r*cos(ang),0,1)
+kv=clamp(0.5+0.5*r*sin(ang),0,1)
+sr=sample_img(clamp(ku+split,0,1),kv)
+sg=sample_img(ku,kv)
+sb=sample_img(clamp(ku-split,0,1),kv)
+wave=sin(ku*18-t*2)*0.5+0.5
+fb_r=0.5+0.5*cos(r*7-t*1.4+0+wave*0.6)
+fb_g=0.5+0.5*cos(r*7-t*1.4+2.1+ang*2)
+fb_b=0.5+0.5*cos(r*7-t*1.4+4.2+wave*0.8)
+R=has_img>0.5?sr.r:fb_r
+G=has_img>0.5?sg.g:fb_g
+B=has_img>0.5?sb.b:fb_b
+
+@post
+mask facet_edge=smoothstep(0.08,0.45,edge_mag(in))
+stage prism_sharpen mask=facet_edge blend {
+  out=mix(in,convolve(in,k_sharpen(0.65)),0.38)
+}
+
+@render
+out=visual fmt=png clamp=on`,
+  },
+  {
+    id: 'preset-mslc-art-kifs-relic',
+    name: 'KIFS Golden Filigree',
+    filename: 'kifs-relic.mslc',
+    variant: 'mslc',
+    domain: 'visual',
+    isPreset: true,
+    updatedAt: 0,
+    code: `@init
+;; Kaleidoscopic IFS fractal filigree — antique gold, lapis lazuli & obsidian inlay
+#KifsRelic "KIFS Golden Filigree"
+cs=RGB fps=60 res=560x560 frames=360
+@folds=8[5..11:1]
+@twist=0.72[0.2..1.4:0.02]
+@scale=1.52[1.28..1.72:0.02]
+@spin=0.06[0.0..0.3:0.01]
+
+@process
+;; Rotate entire frame gently
+a0=t*spin
+ca0=cos(a0)
+sa0=sin(a0)
+px=(x*ca0-y*sa0)*1.32
+py=(x*sa0+y*ca0)*1.32
+min_ring=9.0
+min_axis=9.0
+min_pt=9.0
+trap_id=0.0
+inv_folds=1.0/max(folds-1.0,1.0)
+t_osc=t*0.35
+;; Kaleidoscopic Iterated Function System folding loop
+repeat(folds){
+  px=abs(px)
+  py=abs(py)
+  if px<py then {
+    tmp=px
+    px=py
+    py=tmp
+  }
+  ang=twist+__loop*0.11+0.05*sin(t_osc+__loop*0.7)
+  c=cos(ang)
+  s=sin(ang)
+  nx=px*c-py*s
+  ny=px*s+py*c
+  px=nx*scale-0.68
+  py=ny*scale-0.24
+  d_ring=abs(hypot(px,py)-0.46)
+  d_axis=min(abs(px),abs(py))
+  d_pt=hypot(px-0.22,py-0.18)
+  if d_ring<min_ring then {
+    min_ring=d_ring
+    trap_id=__loop*inv_folds
+  }
+  min_axis=min(min_axis,d_axis)
+  min_pt=min(min_pt,d_pt)
+}
+;; Material masks from fractal orbit traps
+gold_wire=exp(-min_ring*24.0)
+hairline=exp(-min_axis*38.0)*0.75
+jewel=exp(-min_pt*11.0)
+bevel=smoothstep(0.015,0.16,min_ring)
+etch=fbm(x*16.0,y*16.0,3)
+;; Layered materials: obsidian recess -> lapis enamel -> brushed gold -> pearl jewel
+if gold_wire>0.46 then {
+  ;; Brushed antique gold filigree ridges
+  sheen=0.84+0.36*sin(atan2(py,px)*2.0+r*6.0-t*0.6)+0.16*etch
+  R=clamp(1.00*sheen,0.0,1.0)
+  G=clamp(0.80*sheen,0.0,1.0)
+  B=clamp(0.32*sheen,0.0,1.0)
+} else if trap_id>0.26 then {
+  ;; Deep lapis lazuli inlay with subtle gold fleck
+  fleck=step(0.76,noise(x*42.0,y*42.0))*0.48
+  shade=(0.55+0.65*bevel)*(0.82+0.35*etch)
+  R=clamp(0.08*shade+jewel*0.88+fleck*0.85,0.0,1.0)
+  G=clamp(0.28*shade+jewel*0.84+fleck*0.68,0.0,1.0)
+  B=clamp(0.82*shade+jewel*0.98+fleck*0.22,0.0,1.0)
+} else {
+  ;; Engraved charcoal obsidian with delicate hairline gilt
+  base=(0.05+0.12*bevel)*(0.75+0.4*etch)
+  R=clamp(base*0.95+hairline*0.82+jewel*0.72,0.0,1.0)
+  G=clamp(base*0.98+hairline*0.64+jewel*0.58,0.0,1.0)
+  B=clamp(base*1.25+hairline*0.26+jewel*0.38,0.0,1.0)
+}
+;; Outer frame vignette for gallery framing
+vig=clamp(1.0-max(0.0,r-0.68)*0.65,0.35,1.0)
+R=clamp(R*vig+gold_wire*0.22,0.0,1.0)
+G=clamp(G*vig+gold_wire*0.16,0.0,1.0)
+B=clamp(B*vig+gold_wire*0.05,0.0,1.0)
+
+@post
+mask gilt_glint=smoothstep(0.62,0.96,luma(in))
+stage gold_halo mask=gilt_glint blend {
+  out=in+blur(in,2,1.1)*0.25
+}
+stage micro_bevel blend {
+  out=mix(in,convolve(in,k_sharpen(0.45)),0.28)
+}
+
+@render
+out=visual fmt=png clamp=on`,
+  },
+  {
+    id: 'preset-msls-liquid-tank',
+    name: 'Liquid Tank Simulation',
+    filename: 'liquid-tank.msls',
+    variant: 'msls',
+    domain: 'av',
+    isPreset: true,
+    updatedAt: 0,
+    code: `program LiquidTank "Liquid Tank Simulation"
+
+// Pure-math falling liquid simulation inside a glass border container.
+//   PP OFF -> crisp, simplistic flat solid-colored silhouette (air / wall / liquid)
+//   PP ON  -> separable thickness field, refraction, Beer-Lambert depth shading,
+//             animated caustics, Fresnel rim, aerated foam crest, & glass glow
+//   Mouse  -> drag near top to aim faucet, drag in water to stir waves & splashes
+//   Audio  -> Minnaert bubble plinks + rising tank cavity pitch + splash turbulence
+
+init {
+  identity {
+    colorspace: RGB;
+    res: 640x360;
+    fps: 30;
+    duration: 6.0;
+    sr: 44100;
+  }
+  define {
+    param pour_x = 0.0 in [-1.15, 1.15] step 0.02;
+    param flow = 1.0 in [0.25, 2.0] step 0.05 exp(e);
+    param gravity = 2.6 in [1.0, 5.0] step 0.1;
+    param splash = 1.0 in [0.0, 1.8] step 0.05;
+    param caustics_amt = 0.85 in [0.0, 1.6] step 0.05;
+    param drain_mode = 1 in [0, 1] step 1;
+  }
+}
+
+process {
+  functions {
+    fn smin(a, b, k) = (a + b - sqrt((a - b) * (a - b) + k * k)) * 0.5;
+    fn hash1(n) = fract(sin(n * 127.1 + 311.7) * 43758.5453);
+    fn bounce_x(x0, vx, tau, xL, xR) = xL + (mod(mod(x0 - xL + vx * tau, 2.0 * (xR - xL)) + 2.0 * (xR - xL), 2.0 * (xR - xL)) <= (xR - xL) ? mod(mod(x0 - xL + vx * tau, 2.0 * (xR - xL)) + 2.0 * (xR - xL), 2.0 * (xR - xL)) : 2.0 * (xR - xL) - mod(mod(x0 - xL + vx * tau, 2.0 * (xR - xL)) + 2.0 * (xR - xL), 2.0 * (xR - xL)));
+    fn bubble_plink(tau, f0, decay) = tau >= 0.0 && tau < 0.35 ? sin(TAU * f0 * tau * (1.0 + 0.55 * tau)) * exp(-tau * decay) * smoothstep(0.0, 0.005, tau) : 0.0;
+  }
+
+  execute {
+    // Container inner walls (border acts directly as the tank!)
+    let xL = -1.62;
+    let xR = 1.62;
+    let yB = -0.86;
+    let yTop = 1.18;
+
+    // Seamless 6s fill-and-drain cycle (or continuous fill when drain_mode = 0)
+    let tc = drain_mode > 0.5 ? mod(t, 6.0) : clamp(t, 0.0, 6.0);
+    let drain_env = drain_mode > 0.5 ? smoothstep(4.85, 5.75, tc) : 0.0;
+    let pour_active = drain_mode > 0.5 ? (1.0 - smoothstep(4.55, 4.92, tc)) : 1.0;
+    let fill_t = clamp(tc, 0.0, 4.85);
+    let fill_frac = clamp((0.05 + fill_t * 0.175 * clamp(flow, 0.25, 2.0)) * (1.0 - drain_env), 0.03, 0.92);
+    let level_y = yB + fill_frac * 0.98;
+
+    // Pointer interaction: drag above water to aim faucet, drag inside pool to stir waves
+    let m_active = md > 0.5 ? 1.0 : 0.0;
+    let m_aim = (md > 0.5 && my > level_y + 0.18) ? 1.0 : 0.0;
+    let m_spd = clamp(hypot(mvx, mvy) * 0.85, 0.0, 2.0);
+    let base_spout = pour_x + sin(t * 2.0943951) * 0.08 * flow;
+    let spout_x = clamp(mix(base_spout, mx, m_aim), xL + 0.18, xR - 0.18);
+
+    // 1. Rising liquid pool + impact crater + radiating capillary waves + wall slosh + mouse stir + meniscus
+    let dx_imp = abs(x - spout_x);
+    let dx_m = abs(x - mx);
+    let stir_wave = m_active * (0.045 + 0.055 * m_spd) * sin(dx_m * 15.0 - t * 14.0) * exp(-dx_m * 2.2) * (1.0 - m_aim * 0.7);
+    let stir_dip = -m_active * (0.04 + 0.04 * m_spd) * exp(-(dx_m * dx_m) * 20.0) * (1.0 - m_aim);
+    let crater = -0.075 * pour_active * flow * exp(-(dx_imp * dx_imp) * 28.0);
+    let crown = 0.068 * pour_active * splash * flow * exp(-((dx_imp - 0.17) * (dx_imp - 0.17)) * 34.0);
+    let ripples = 0.032 * pour_active * splash * sin(dx_imp * 16.0 - t * 11.5) * exp(-dx_imp * 1.15);
+    let slosh1 = 0.038 * (0.4 + 0.6 * fill_frac) * sin((x - xL) * 1.939 + t * 2.0943951) * sin(t * 3.1415926);
+    let slosh2 = 0.018 * cos((x - xL) * 3.878 - t * 4.18879);
+    let menL = 0.058 * exp(-max(0.0, x - xL) * 10.5);
+    let menR = 0.058 * exp(-max(0.0, xR - x) * 10.5);
+    let surf_y = level_y + crater + crown + ripples + slosh1 + slosh2 + stir_wave + stir_dip + menL + menR;
+    let d_pool = y - surf_y;
+
+    // 2. Falling liquid stream (conservation of flux: accelerates & narrows under gravity)
+    let fall_d = max(0.0, yTop - y);
+    let fall_spd = sqrt(1.4 + 2.0 * gravity * fall_d);
+    let stream_r = (0.115 * sqrt(flow) / sqrt(fall_spd / 1.18)) * (0.86 + 0.16 * sin(y * 14.0 + t * 18.0));
+    let stream_sway = spout_x + sin(y * 4.5 + t * 8.0) * 0.022 * fall_d * 0.5;
+    let in_fall = y > surf_y - 0.08 ? 0.0 : 1.0;
+    let d_stream = (abs(x - stream_sway) - max(0.012, stream_r)) + in_fall * 2.0 + (1.0 - pour_active) * 2.0;
+
+    // Smooth metaball liquid distance field
+    let d_liq = smin(d_pool, d_stream, 0.10);
+
+    // 3. 10 ballistic splash droplets + falling beads (gravity, elastic border bounce, velocity stretch)
+    for k = 0 to 9 {
+      let fk = k;
+      let period = 0.52 + hash1(fk + 1.3) * 0.42;
+      let tau = mod(t + hash1(fk + 4.7) * period, period);
+      let is_fall = k < 3 ? 1.0 : 0.0;
+
+      // Falling detached stream beads vs splash droplets ejected from impact crown
+      let vx_s = (hash1(fk + 9.2) - 0.5) * 2.35 * (0.55 + 0.55 * splash);
+      let vy_s = (0.95 + hash1(fk + 13.7) * 1.15) * (0.45 + 0.65 * splash);
+      let y_sp = level_y + 0.02 + vy_s * tau - 0.5 * gravity * tau * tau;
+      let x_sp = bounce_x(spout_x, vx_s, tau, xL + 0.04, xR - 0.04);
+
+      let y_fb = yTop - 0.5 * gravity * (tau * 1.15) * (tau * 1.15);
+      let x_fb = spout_x + (hash1(fk + 2.1) - 0.5) * 0.06;
+
+      let px = is_fall > 0.5 ? x_fb : x_sp;
+      let py = is_fall > 0.5 ? y_fb : y_sp;
+      let d_rad = (0.032 + hash1(fk + 17.4) * 0.028) * (is_fall > 0.5 ? sqrt(flow) * 1.1 : (0.55 + 0.5 * splash));
+      let d_active = (py >= yB + 0.01 && pour_active > 0.15 && (is_fall <= 0.5 || py > level_y - 0.02)) ? 0.0 : 2.0;
+
+      // Stretch droplet along vertical velocity for convincing liquid teardrop feel
+      let vy_cur = is_fall > 0.5 ? -gravity * tau : (vy_s - gravity * tau);
+      let stretch = clamp(1.0 + abs(vy_cur) * 0.32, 1.0, 2.2);
+      let dd = hypot(x - px, (y - py) / stretch) - d_rad + d_active;
+      d_liq = smin(d_liq, dd, 0.055);
+    }
+
+    // Clip liquid cleanly inside the container cavity
+    let d_in_wall = max(max(xL - x, x - xR), yB - y);
+    let inside_tank = d_in_wall <= 0.0 ? 1.0 : 0.0;
+    let wall_mask = smoothstep(-0.008, 0.008, d_in_wall);
+
+    // Subtle rising trapped air bubbles inside pool near impact zone
+    let b_mask = 0.0;
+    for b = 0 to 3 {
+      let fb = b;
+      let bper = 0.65 + hash1(fb + 31.1) * 0.5;
+      let btau = mod(t + hash1(fb + 41.9) * bper, bper);
+      let bx = spout_x + (hash1(fb + 52.3) - 0.5) * 0.72 + sin(btau * 11.0 + fb) * 0.035;
+      let by = level_y - 0.24 + btau * 0.42;
+      let br = 0.018 + hash1(fb + 61.7) * 0.016;
+      let bv = (by < surf_y - 0.03 && by > yB + 0.04 && pour_active > 0.2) ? smoothstep(br + 0.006, br - 0.004, hypot(x - bx, y - by)) : 0.0;
+      b_mask = max(b_mask, bv);
+    }
+
+    // Small top faucet nozzle framing the falling stream
+    let noz_w = 0.14 * sqrt(flow) + 0.05;
+    let noz = (y > 0.89 && abs(x - spout_x) < noz_w) ? 1.0 : 0.0;
+    let liq_mask = smoothstep(0.014, -0.012, d_liq) * inside_tank * (1.0 - b_mask * 0.88);
+    let solid_wall = max(wall_mask, noz);
+
+    // Pure simplistic solid colors for PP OFF:
+    //   Air = dark slate-navy (0.043, 0.071, 0.118)
+    //   Wall/Nozzle = matte steel-slate (0.20, 0.26, 0.34)
+    //   Liquid = flat solid cerulean blue (0.12, 0.64, 0.96)
+    let base_r = mix(0.043, 0.20, solid_wall);
+    let base_g = mix(0.071, 0.26, solid_wall);
+    let base_b = mix(0.118, 0.34, solid_wall);
+    R = mix(base_r, 0.12, liq_mask);
+    G = mix(base_g, 0.64, liq_mask);
+    B = mix(base_b, 0.96, liq_mask);
+
+    // ── Water-physics-driven Audio Synthesis ─────────────────────────
+    // 1. Rising air-column cavity resonance (empty tank ~290 Hz -> full ~960 Hz)
+    let cavity_f = 290.0 + fill_frac * 670.0;
+    let drain_whoosh = drain_env * (1.0 - drain_env) * 4.0;
+    let flow_sig = pour_active * clamp(flow, 0.25, 2.0);
+    let rush_mid = band_noise(t, cavity_f + 380.0, 520.0 + 360.0 * splash) * (0.20 * flow_sig + 0.16 * drain_whoosh);
+    let rush_air = band_noise(t, 2850.0 + 1200.0 * fill_frac, 1900.0) * (0.11 * flow_sig * (0.45 + 0.65 * splash));
+    let sub_body = band_noise(t, 165.0 + fill_frac * 95.0, 120.0) * (0.14 * flow_sig);
+
+    // 2. Minnaert bubble plinks synced to droplet impact periods
+    let plinks = 0.0;
+    for m = 0 to 5 {
+      let fm = m;
+      let mper = 0.36 + hash1(fm + 7.4) * 0.34;
+      let mtau = mod(t + hash1(fm + 19.2) * mper, mper);
+      // Higher pitch as tank fills and for smaller droplets
+      let f_minn = (380.0 + hash1(fm + 33.8) * 980.0) * (0.85 + 0.42 * fill_frac);
+      let dec = 16.0 + hash1(fm + 44.1) * 18.0;
+      plinks = plinks + bubble_plink(mtau, f_minn, dec) * (0.12 + 0.08 * hash1(fm + 55.6));
+    }
+    let water_snd = (rush_mid + rush_air + sub_body + plinks * (0.55 + 0.65 * splash) * flow_sig);
+    let clip_fade = smoothstep(0.0, 0.03, t) * (1.0 - smoothstep(5.90, 5.995, t));
+    output clamp(water_snd * clip_fade, -1.0, 1.0);
+  }
+}
+
+post {
+  kernel blur_k = k_gauss(4, 2.4);
+
+  // Stage 1-2: Fast separable 9x9 Gaussian thickness & dome curvature field
+  stage thickness_x blend {
+    out = convolve_x(orig, blur_k, "clamp");
+  }
+  stage thickness_y blend {
+    out = convolve_y(in, blur_k, "clamp");
+  }
+
+  // Stage 3: Full liquid shading, Beer-Lambert depth, caustics, Fresnel, foam & glass wall glow
+  stage water_shade blend {
+    let w_mask = smoothstep(0.30, 0.56, orig.b - orig.r);
+    let wall_m = smoothstep(0.09, 0.16, orig.r) * (1.0 - w_mask);
+    let air_m = clamp(1.0 - w_mask - wall_m, 0.0, 1.0);
+
+    // Smooth dome thickness & surface edge derived strictly from the solid silhouette
+    let thick = clamp((in.b - in.r) * 1.48, 0.0, 1.0);
+    let rim = clamp(1.0 - smoothstep(0.36, 0.96, thick), 0.0, 1.0) * w_mask;
+    let depth_t = clamp((1.0 - v) * 1.18 - 0.12, 0.0, 1.0);
+
+    // Beer-Lambert water absorption (crystal aqua top -> deep sapphire floor)
+    let shallow_c = rgb(0.18, 0.86, 0.98);
+    let deep_c = rgb(0.02, 0.19, 0.46);
+    let body_c = mix(shallow_c, deep_c, depth_t * (0.45 + 0.55 * thick));
+
+    // Animated underwater caustics concentrated inside the liquid body
+    let ca1 = caustics(x * 1.9, y * 1.9 - t * 0.35, t * 1.15, 3.0);
+    let ca2 = caustics(x * 2.8 + 0.4, y * 2.8 + t * 0.25, t * 0.85, 2.2);
+    let ca = clamp(ca1 * 0.65 + ca2 * 0.45, 0.0, 1.0) * caustics_amt;
+    let ca_floor = ca * (0.35 + 0.85 * depth_t) * w_mask;
+
+    // Fresnel grazing rim + subtle thin-film glint on droplets and crests
+    let fr = fresnel(clamp(1.0 - rim * 0.92, 0.0, 1.0), 0.04);
+    let irid = thin_film(310.0 + thick * 220.0, clamp(thick, 0.15, 1.0), 1.333);
+
+    // Aerated bright foam crest along the air-water boundary
+    let foam = w_mask * smoothstep(0.45, 0.86, 1.0 - abs(thick - 0.54) * 4.2);
+
+    // Backlit tank air + caustic bounce glow cast just outside the liquid
+    let air_grad = mix(rgb(0.025, 0.048, 0.088), rgb(0.075, 0.135, 0.225), clamp(1.0 - v, 0.0, 1.0));
+    let glow = rgb(0.09, 0.48, 0.78) * (clamp(in.b - in.r, 0.0, 1.0) * 0.55 * caustics_amt);
+    let air_c = air_grad + glow * (1.0 - wall_m);
+
+    // Shaded glass container border with diagonal reflection + wet inner rim
+    let sheen = smoothstep(0.18, 0.55, sin((u + v) * 4.2) * 0.5 + 0.5) * 0.10;
+    let wet_rim = wall_m * clamp(in.b - in.r, 0.0, 1.0) * 1.15;
+    let wall_c = rgb(0.16, 0.23, 0.33) + rgb(0.28, 0.42, 0.58) * sheen + rgb(0.14, 0.68, 0.92) * (wet_rim * 0.45 * (0.4 + 0.6 * ca));
+
+    let water_c = body_c + rgb(0.32, 0.88, 1.0) * (ca_floor * 0.62) + rgb(0.84, 0.97, 1.0) * (fr * 0.68 + foam * 0.52) + irid * (rim * 0.18);
+
+    out = air_c * air_m + wall_c * wall_m + water_c * w_mask;
+  }
+
+  // Stage 4: Subtle optical refraction & prismatic dispersion around liquid edges
+  stage refract_glass blend {
+    out = mix(in, refract_post(in, orig, 0.012), 0.72);
+  }
+  stage optic_finish blend {
+    let vig = 1.0 - smoothstep(0.62, 1.48, hypot(u * 2.0 - 1.0, v * 2.0 - 1.0)) * 0.22;
+    out = mix(in, dispersion(in, 0.002, 0.0), 0.35) * vig;
+  }
+
+  // ── Glass-tank Audio Post DSP ────────────────────────────────────
+  stage tank_hpf blend {
+    out = highpass(sig, 68.0);
+  }
+  stage tank_lpf blend {
+    out = lowpass(sig, 5800.0);
+  }
+  stage glass_echo blend {
+    out = delay_echo(sig, 0.044, 0.24, 0.14);
+  }
+  stage tank_lim blend {
+    out = limiter(sig, 0.88);
+  }
+}
+
+render {
+  mode: av;
+  format: png;
+  clamp: true;
+}`,
+  },
+  {
+    id: 'preset-mslc-macro-glyph-av',
+    name: 'Macro-Glyph Sonify',
+    filename: 'macro-glyph-av.mslc',
+    variant: 'mslc',
+    domain: 'av',
+    isPreset: true,
+    updatedAt: 0,
+    code: `@init
+#MacroGlyphAV "Macro-Glyph Sonify"
+;; Showcases: procedural macro-glyph declarations inside @init, live
+;; "audio_wave" glyph ramp, cross-domain audio IS geometry primitives
+;; (sonify, sonify_col, wavetable, curve_audio), named args, and pipes.
+cs=RGB fps=30 res=640x360 dur=4.0 sr=44100
+@cell_px=26[12..64:2]
+@scan_y=0.5[0.1..0.9:0.02]
+@tone=220[55..880:1] log(music)
+@invert_mask=0[0..1:1]
+glyph "@" { abs(x)+abs(y)<0.72 ? 1.0 : 0.0 }
+glyph "+" { min(abs(x),abs(y))<0.24 ? 1.0 : 0.0 }
+glyph "#" { abs(hypot(x,y)-0.58)<0.2 ? 1.0 : 0.0 }
+
+@process
+phase=t*TAU
+wave=0.5+0.5*sin(x*5.0+phase)*cos(y*4.0-phase)
+ring=smoothstep(0.06,0.0,abs(r-0.46-0.12*sin(atan2(y,x)*5.0+phase)))
+scan_band=smoothstep(0.018,0.0,abs(v-scan_y))
+R=clamp(wave*0.32+ring*0.95+scan_band*0.65,0.0,1.0)
+G=clamp(wave*0.68+ring*0.58+scan_band*0.85,0.0,1.0)
+B=clamp(0.28+wave*0.72+ring*0.32+scan_band*0.9,0.0,1.0)
+s_row=sonify(u,scan_y)
+s_col=sonify_col(v,0.5)
+wt=wavetable(0.5+0.5*sin(t*TAU*0.25),t*tone,scan_y)
+cv=curve_audio(cos(t*TAU*2.0),sin(t*TAU*3.0),0.0)
+=>(s_row*0.35+s_col*0.15+wt*0.28+cv*0.22)|>clamp(-1.0,1.0)
+
+@post
+mask custom_m=ascii_mask("@",luma(in),size=cell_px,invert=invert_mask)
+mask wave_m=ascii_mask("audio_wave",luma(in),size=cell_px,invert=0)
+stage glyph_comp blend {
+  out=mix(in*0.22,in*1.12+rgb(0.1,0.22,0.28),max(custom_m*0.8,wave_m*0.65))
+}
+stage optic_finish blend {
+  vig=1.0-smoothstep(0.55,1.45,hypot(u*2.0-1.0,v*2.0-1.0))*0.24
+  out=in|>chroma_ab(0.003)
+  out=out*vig
+}
+stage hpf blend {
+  out=highpass(sig,75.0)
+}
+stage lim blend {
+  out=limiter(sig,0.88)
+}
+
+@render
+out=av fmt=png clamp=on`,
+  },
+  {
+    id: 'preset-mslc-mandelbrot-static',
+    name: 'Mandelbrot (Static Loop)',
+    filename: 'mandelbrot-static.mslc',
+    variant: 'mslc',
+    domain: 'visual',
+    isPreset: true,
+    updatedAt: 0,
+    code: `;; Static Mandelbrot — Copper Canyon & Glacier Orbit-Trap Contours with DE Shoreline
+@init
+#MandelbrotStatic "Mandelbrot Set (Static)"
+cs=RGB fps=60 res=640x480
+@max_iter=96[24..160:8]
+@zoom=0.82[0.4..6:0.05]
+@cx=-0.60[-1.6..0.5:0.02]
+@cy=0[-0.9..0.9:0.02]
+@bands=9[4..24:1]
+
+@process
+inv_zoom=1/zoom
+inv_max_iter=1/max_iter
+cr=x*inv_zoom+cx
+ci=y*inv_zoom+cy
+zr=0
+zi=0
+zr2=0
+zi2=0
+dr=1
+di=0
+min_o=99
+sum_d=0
+escaped=0
+iters=0
+for k=0 to max_iter{if escaped==0{ndr=2*(zr*dr-zi*di)+1;ndi=2*(zr*di+zi*dr);nr=zr2-zi2+cr;ni=2*zr*zi+ci;zr=nr;zi=ni;dr=ndr;di=ndi;zr2=zr*zr;zi2=zi*zi;om=zr2+zi2;if om<min_o{min_o=om};sum_d=sum_d+sqrt(dr*dr+di*di);if om>256{escaped=1;iters=k}}}
+mag=sqrt(max(zr2+zi2,0.0001))
+dmag=sqrt(max(dr*dr+di*di,0.0001))
+trap=sqrt(max(min_o,0.000001))
+;; Bold stepped orbit-trap bands producing clean scalloped exterior copper arcs
+tw=trap*bands
+ring_step=smoothstep(-0.22,0.22,sin(tw*TAU))
+ring_bevel=0.5+0.5*cos(tw*TAU)
+if escaped==1{
+  s=iters*inv_max_iter
+  mu=max(0,iters+1-log(max(1.0001,log(max(1.01,mag))))*1.4427)
+  sn=clamp(mu*inv_max_iter,0,1)
+  ;; Analytic distance estimator for crisp ivory shoreline & deep espresso-obsidian shadow moat
+  de=0.5*mag*log(max(1.0001,mag))/dmag
+  dz=de*zoom
+  shore=exp(-dz*620)
+  moat=smoothstep(0.010,0.072,dz)
+  ;; Subtle Continuum sea-glass cyan caustic tucked along the moat transition
+  cd=dz*38-1.15
+  caustic=exp(-cd*cd*4.2)*smoothstep(0.08,0.34,moat)*(1-shore)
+  ;; Warm honey-copper & toasted-bronze canyon contours with soft bevel lift
+  cu_r=mix(0.68,0.88,ring_step)+ring_bevel*0.035
+  cu_g=mix(0.42,0.61,ring_step)+ring_bevel*0.024
+  cu_b=mix(0.16,0.28,ring_step)+ring_bevel*0.012
+  base_r=mix(0.016,cu_r,moat)+caustic*0.025
+  base_g=mix(0.012,cu_g,moat)+caustic*0.18
+  base_b=mix(0.014,cu_b,moat)+caustic*0.22
+  depth_lift=1-sn*0.16
+  R(x,y)=clamp(mix(base_r*depth_lift,0.98,shore),0,1)
+  G(x,y)=clamp(mix(base_g*depth_lift,0.99,shore),0,1)
+  B(x,y)=clamp(mix(base_b*depth_lift,1.0,shore),0,1)
+} else{
+  ;; Bright icy cerulean concentric rings in the centers fading to a deep midnight-navy perimeter
+  in_t=trap*bands*2.05
+  in_step=smoothstep(-0.22,0.22,sin(in_t*TAU))
+  in_bev=0.5+0.5*cos(in_t*TAU)
+  avg_d=log(1+sum_d*inv_max_iter)
+  rim_trap=smoothstep(0.18,0.31,trap)
+  rim_d=smoothstep(0.88,1.72,avg_d)
+  edge=max(rim_trap,rim_d)
+  in_glow=1-edge
+  ice_r=mix(0.50,0.79,in_step)+in_bev*0.04
+  ice_g=mix(0.69,0.90,in_step)+in_bev*0.035
+  ice_b=mix(0.86,0.98,in_step)+in_bev*0.025
+  ;; Signature Continuum aqua glow easing between deep midnight rim and frost-blue interior
+  ed=edge-0.66
+  aqua=exp(-ed*ed*20)*0.18
+  R(x,y)=clamp(mix(0.012,ice_r,in_glow)+aqua*0.14,0,1)
+  G(x,y)=clamp(mix(0.024,ice_g,in_glow)+aqua*0.64,0,1)
+  B(x,y)=clamp(mix(0.046,ice_b,in_glow)+aqua*0.74,0,1)
+}
+
+@post
+mask shore_hi=smoothstep(0.76,0.98,luma(in))
+stage shoreline_halo mask=shore_hi blend {
+  out=mix(in,in+blur(in,2,1.15)*0.22,0.75)
+}
+stage tonal_polish blend {
+  out=clamp(pow(in,0.98)*1.02,0,1)
+}
+
+@render
+out=visual fmt=png clamp=on`,
+  },
+  {
+    id: 'preset-msls-midnight-phonk',
+    name: 'Midnight Drift Phonk',
+    filename: 'midnight-phonk.msls',
+    variant: 'msls',
+    domain: 'audio',
+    isPreset: true,
+    updatedAt: 0,
+    code: `program MidnightPhonk "Midnight Drift Phonk"
+
+// Seamless 8-bar Memphis / Drift Phonk banger (32 beats @ 150 BPM = 12.800s)
+// Features:
+//   - Iconic detuned 808 cowbell duo (540/800 ratio) in dark Phrygian with A/B hook variation
+//   - Heavy clipped 808 sub-bass with punchy pitch-drop & bar-to-bar root slides
+//   - Half-time trap snare/clap, rapid triplet hi-hat rolls & gritty tape saturation
+
+init {
+  identity {
+    colorspace: GRAY;
+    duration: 12.8;
+    sr: 44100;
+  }
+  define {
+    param bpm = 150.0 in [115.0, 175.0] step 1.0;
+    param drive = 2.4 in [1.0, 4.5] step 0.1;
+    param cowbell = 0.85 in [0.0, 1.4] step 0.05;
+    param sub_amt = 0.95 in [0.2, 1.4] step 0.05;
+    param roll_amt = 0.85 in [0.0, 1.4] step 0.05;
+  }
+}
+
+process {
+  functions {
+    // Classic TR-808 metallic cowbell: detuned square pair (ratio ~1.481) with sharp snap
+    fn cb_hit(tau, f_base, dec) = (tau >= 0.0 && tau < 0.34) ? tanh((square(TAU * f_base * tau) * 0.62 + square(TAU * f_base * 1.481 * tau) * 0.58 + sin(TAU * f_base * 2.0 * tau) * 0.22) * 1.65) * (1.0 - exp(-tau * 420.0)) * exp(-tau * dec) : 0.0;
+    // Heavy clipped 808 kick-sub hybrid with pitch envelope
+    fn kick_808(tau, f_sub, punch, dec) = (tau >= 0.0 && tau < 0.65) ? tanh(sin(TAU * (f_sub * tau + (punch / 34.0) * (1.0 - exp(-tau * 34.0)))) * (1.2 + sub_amt * 0.55)) * (1.0 - exp(-tau * 520.0)) * exp(-tau * dec) : 0.0;
+  }
+
+  execute {
+    // Exact 8-bar (32-beat) seamless loop period at chosen BPM
+    let loop_dur = 60.0 * 32.0 / bpm;
+    let tl = mod(t, loop_dur);
+    let step_dur = 60.0 / (bpm * 2.0); // 8th-note grid (64 steps across 8 bars)
+    let beat_dur = 60.0 / bpm;
+    let pos8 = tl / step_dur;
+    let bar = floor(mod(tl / (beat_dur * 4.0), 8.0));
+    let s16 = floor(mod(pos8, 16.0));
+    let lt8 = mod(tl, step_dur);
+    let s16_dur = step_dur * 0.5;
+    let lt16 = mod(tl, s16_dur);
+    let i16 = floor(mod(tl / s16_dur, 16.0));
+
+    // Dark F Phrygian drift cowbell riff (MIDI notes, 0 = rest)
+    let hookA = [65, 65, 66, 0, 68, 65, 66, 65, 65, 0, 72, 70, 68, 66, 65, 64];
+    let hookB = [77, 72, 73, 0, 77, 73, 72, 68, 66, 65, 68, 66, 65, 64, 65, 0];
+    let n_cb = bar < 4.0 ? hookA[s16] : hookB[s16];
+    let oct_drop = (bar >= 6.0 && mod(s16, 4.0) == 2.0) ? 0.5 : 1.0;
+    let cb_f = n_cb > 0.0 ? midi_hz(n_cb) * oct_drop : 0.0;
+    let cb_dec = (mod(s16, 4.0) == 0.0) ? 8.5 : 12.5;
+    // Slight flutter for gritty cassette/drift tape character (periodic across loop)
+    let flutter = 1.0 + 0.004 * sin(TAU * tl * 2.0 / loop_dur * 8.0);
+    let cb_dry = n_cb > 0.0 ? cb_hit(lt8, cb_f * flutter, cb_dec) : 0.0;
+    // Circularly-wrapped 3/8-beat dark slap echo on cowbell
+    let d_tl = mod(tl - step_dur * 3.0 + loop_dur, loop_dur);
+    let d_bar = floor(mod(d_tl / (beat_dur * 4.0), 8.0));
+    let d_s16 = floor(mod(d_tl / step_dur, 16.0));
+    let d_lt = mod(d_tl, step_dur);
+    let d_n = d_bar < 4.0 ? hookA[d_s16] : hookB[d_s16];
+    let cb_echo = d_n > 0.0 ? cb_hit(d_lt, midi_hz(d_n) * flutter, 10.5) * 0.34 : 0.0;
+    let cb_sig = (cb_dry + cb_echo) * cowbell * 0.34;
+
+    // 808 Sub-bass progression following F1 -> Db1 -> Eb1 -> F1 dark roots
+    let roots = [43.65, 43.65, 34.65, 38.89, 43.65, 41.20, 34.65, 38.89];
+    let f_root = roots[bar];
+    let k_pat = [1, 0, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 1, 0, 0];
+    let k_on = k_pat[i16];
+    // Brief rhythmic bass sustain triggered on kick hits
+    let k_sig = k_on > 0.5 ? kick_808(lt16, f_root, 145.0, 6.2) : 0.0;
+    let k_tail = (k_pat[floor(mod(i16 + 15.0, 16.0))] > 0.5) ? kick_808(lt16 + s16_dur, f_root, 145.0, 6.2) * 0.72 : 0.0;
+    // Extra heavy bass drop at start of bar 5 (drop section)
+    let drop_boost = bar == 4.0 ? 1.12 : (bar == 3.0 && s16 >= 12.0 ? 0.55 : 1.0);
+    let sub_sig = (k_sig + k_tail) * 0.58 * drop_boost;
+
+    // Half-time trap snare/clap on beat 3 (i16 == 8) + bar-end turnaround fill
+    let sn_on = (i16 == 8.0 || (bar == 3.0 && i16 == 14.0) || (bar == 7.0 && (i16 == 12.0 || i16 == 14.0))) ? 1.0 : 0.0;
+    let sn_n = hash(floor(lt16 * 16500.0), i16 + bar * 17.0) * 2.0 - 1.0;
+    let sn_body = sin(TAU * 185.0 * lt16) * exp(-lt16 * 32.0);
+    let sn_sig = sn_on > 0.5 ? (sn_n * exp(-lt16 * 24.0) * 0.65 + sn_body * 0.42) * 0.52 * (1.0 - exp(-lt16 * 400.0)) : 0.0;
+
+    // Rapid dark hi-hats with 1/32 triplet rolls on bars 2, 4, 6, 8
+    let in_roll = (mod(bar, 2.0) == 1.0 && (i16 == 10.0 || i16 == 11.0 || i16 == 15.0)) ? 1.0 : 0.0;
+    let ht_period = in_roll > 0.5 ? s16_dur / 3.0 : s16_dur;
+    let ht_lt = mod(tl, ht_period);
+    let ht_gain = in_roll > 0.5 ? 0.24 * roll_amt : (mod(i16, 2.0) == 0.0 ? 0.16 : 0.10);
+    let ht_n = hash(floor(ht_lt * 22000.0), floor(tl / ht_period)) * 2.0 - 1.0;
+    let ht_sig = ht_n * exp(-ht_lt * (in_roll > 0.5 ? 85.0 : 62.0)) * ht_gain * (1.0 - exp(-ht_lt * 500.0));
+
+    // Dark atmospheric Memphis drone pad (subtle, periodic across 8 bars)
+    let pad = (sin(TAU * f_root * 2.0 * tl) * 0.35 + sin(TAU * f_root * 3.0 * tl) * 0.22 + sin(TAU * f_root * 2.12 * tl) * 0.16) * 0.09;
+
+    // Gentle sidechain pump against kick for that glued drift-phonk bounce
+    let sc = 1.0 - 0.36 * k_on * exp(-lt16 * 14.0);
+    let mix_sig = sub_sig + sn_sig + (cb_sig + pad) * sc + ht_sig;
+    output tanh(mix_sig * drive) * 0.88;
+  }
+}
+
+post {
+  stage phonk_hp blend {
+    out = highpass(sig, 32.0);
+  }
+  stage phonk_sat blend {
+    out = saturate(sig, 1.45);
+  }
+  stage phonk_lp blend {
+    out = lowpass(sig, 6400.0);
+  }
+  stage phonk_lim blend {
+    out = limiter(sig, 0.92);
+  }
+}
+
+render {
+  mode: audio;
+  format: wav;
+  clamp: true;
+}`,
+  },
+  {
+    id: 'preset-mslc-multipass-bloom',
+    name: 'Multi-Pass Bloom Trails',
+    filename: 'multipass-bloom.mslc',
+    variant: 'mslc',
+    domain: 'visual',
+    isPreset: true,
+    updatedAt: 0,
+    code: `;; Multi-pass buffer pipeline: swirling trail buffer, blur halo, and bloom composite
+@init
+#MultiPassBloom "Multi-Pass Bloom Trails"
+cs=RGB fps=60 res=512x512 dur=8
+@decay=0.93[0.78..0.98:0.01]
+@speed=1.15[0.3..2.5:0.05]
+@bloom=0.85[0..2:0.05]
+
+@process
+buffer trail{
+swirlX=x*0.992-y*0.012
+swirlY=x*0.012+y*0.992
+prev=sample_buf(trail,swirlX,swirlY)
+a1=t*speed
+ox1=cos(a1*2)*0.56
+oy1=sin(a1*3)*0.52
+d1=hypot(x-ox1,y-oy1)
+c1=exp(-d1*d1*92)
+a2=a1+2.094
+ox2=cos(a2*3)*0.48
+oy2=sin(a2*2)*0.58
+d2=hypot(x-ox2,y-oy2)
+c2=exp(-d2*d2*88)
+a3=a1+4.188
+ox3=cos(a3)*0.34
+oy3=sin(a3*2)*0.34
+d3=hypot(x-ox3,y-oy3)
+c3=exp(-d3*d3*105)
+R=clamp(prev.r*decay+c1*0.22+c2*0.95+c3*0.95,0,1)
+G=clamp(prev.g*decay+c1*0.85+c2*0.28+c3*0.85,0,1)
+B=clamp(prev.b*decay+c1*1+c2*0.92+c3*0.25,0,1)
+}
+buffer blur{
+o=0.022
+p0=sample_buf(trail,x,y)
+px1=sample_buf(trail,x+o,y)
+px2=sample_buf(trail,x-o,y)
+py1=sample_buf(trail,x,y+o)
+py2=sample_buf(trail,x,y-o)
+pd1=sample_buf(trail,x+o*1.7,y+o*1.7)
+pd2=sample_buf(trail,x-o*1.7,y-o*1.7)
+pd3=sample_buf(trail,x+o*1.7,y-o*1.7)
+pd4=sample_buf(trail,x-o*1.7,y+o*1.7)
+R=(p0.r*2+px1.r+px2.r+py1.r+py2.r+pd1.r+pd2.r+pd3.r+pd4.r)*0.1
+G=(p0.g*2+px1.g+px2.g+py1.g+py2.g+pd1.g+pd2.g+pd3.g+pd4.g)*0.1
+B=(p0.b*2+px1.b+px2.b+py1.b+py2.b+pd1.b+pd2.b+pd3.b+pd4.b)*0.1
+}
+sharp=sample_buf(trail,x,y)
+halo=sample_buf(blur,x,y)
+R=0.02+sharp.r*0.95+halo.r*bloom
+G=0.03+sharp.g*0.95+halo.g*bloom
+B=0.06+sharp.b*0.95+halo.b*bloom
+
+@post
+mask peak_glow=smoothstep(0.52,0.95,luma(in))
+stage gauss_halo mask=peak_glow blend {
+  out=in+blur(in,3,1.5)*0.28
+}
+
+@render
+out=visual fmt=png clamp=on`,
+  },
+  {
+    id: 'preset-msls-liquid-dnb',
+    name: 'Neon Rainbreaks (DnB)',
+    filename: 'neon-dnb.msls',
+    variant: 'msls',
+    domain: 'audio',
+    isPreset: true,
+    updatedAt: 0,
+    code: `program NeonRainbreaks "Neon Rainbreaks (DnB)"
+
+// Seamless 8-bar Liquid Drum & Bass roller (32 beats @ 160 BPM = 12.000s)
+// Features:
+//   - Crisp Amen-inspired two-step breakbeat with ghost snares & ride cymbals
+//   - Warm Am9 -> Fmaj9 -> Dm9 -> Em7 electric piano chords with stereo-feel delay
+//   - Rolling detuned Reese sub-bass with periodic filter breathing
+
+init {
+  identity {
+    colorspace: GRAY;
+    duration: 12.0;
+    sr: 44100;
+  }
+  define {
+    param bpm = 160.0 in [135.0, 180.0] step 1.0;
+    param pad_mix = 0.85 in [0.0, 1.4] step 0.05;
+    param bass_growl = 0.85 in [0.2, 1.5] step 0.05;
+    param break_punch = 1.0 in [0.4, 1.5] step 0.05;
+  }
+}
+
+process {
+  functions {
+    fn ep_chord(tau, f1, f2, f3, f4) = (sin(TAU * f1 * tau) * 0.42 + sin(TAU * f2 * tau) * 0.34 + sin(TAU * f3 * tau) * 0.30 + sin(TAU * f4 * tau) * 0.26 + sin(TAU * f2 * 2.0 * tau) * exp(-tau * 4.0) * 0.14) * (1.0 - exp(-tau * 75.0)) * exp(-tau * 1.15);
+  }
+
+  execute {
+    let loop_dur = 60.0 * 32.0 / bpm;
+    let tl = mod(t, loop_dur);
+    let beat_dur = 60.0 / bpm;
+    let bar_dur = beat_dur * 4.0;
+    let s16_dur = beat_dur * 0.25;
+    let bar = floor(mod(tl / bar_dur, 8.0));
+    let chord_idx = floor(mod(bar, 4.0));
+    let lt_bar = mod(tl, bar_dur);
+    let i16 = floor(mod(tl / s16_dur, 16.0));
+    let lt16 = mod(tl, s16_dur);
+
+    // Lush minor-9th chord roots & voicings: Am9 -> Fmaj9 -> Dm9 -> Em7
+    let c_r = [220.0, 174.61, 146.83, 164.81];
+    let c_3 = [261.63, 220.0, 174.61, 196.0];
+    let c_7 = [392.0, 329.63, 261.63, 293.66];
+    let c_9 = [493.88, 392.0, 329.63, 392.0];
+    let ep_dry = ep_chord(lt_bar, c_r[chord_idx], c_3[chord_idx], c_7[chord_idx], c_9[chord_idx]);
+    // Circularly-wrapped 3/8-bar shimmer echo for lush liquid depth
+    let dt_ep = mod(tl - beat_dur * 0.75 + loop_dur, loop_dur);
+    let ci_d = floor(mod(floor(mod(dt_ep / bar_dur, 8.0)), 4.0));
+    let lt_d = mod(dt_ep, bar_dur);
+    let ep_echo = ep_chord(lt_d, c_r[ci_d], c_3[ci_d], c_7[ci_d], c_9[ci_d]) * 0.34;
+    let pad_sig = (ep_dry + ep_echo) * 0.24 * pad_mix;
+
+    // Rolling Reese bass (detuned dual sawtooth + clean sub sine breathing smoothly)
+    let b_hz = c_r[chord_idx] * 0.25; // deep octave (A1=55, F1=43.65, D1=36.7, E1=41.2)
+    let reese_lfo = 0.5 + 0.5 * sin(TAU * tl * 4.0 / loop_dur);
+    let reese = (saw(TAU * b_hz * 0.994 * tl) + saw(TAU * b_hz * 1.006 * tl)) * 0.22 * (0.55 + 0.45 * reese_lfo) * bass_growl;
+    let sub = sin(TAU * b_hz * tl) * 0.44;
+    // Slight sidechain duck on kick hits
+    let k_pat = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0];
+    let sn_pat = [0, 0, 0, 0, 1, 0, 0, 0.35, 0, 0.35, 0, 0, 1, 0, 0, 0.4];
+    let k_on = k_pat[i16];
+    let sc = 1.0 - 0.38 * k_on * exp(-lt16 * 18.0);
+    let bass_sig = (sub + reese * 0.7) * sc * 0.68;
+
+    // Two-step DnB breakbeat: snappy kick, crisp snare + ghost notes, rolling ride/hat
+    let k_sig = k_on > 0.5 ? sin(TAU * (52.0 * lt16 + (160.0 / 42.0) * (1.0 - exp(-lt16 * 42.0)))) * exp(-lt16 * 16.0) * 0.62 : 0.0;
+    let sn_amt = sn_pat[i16];
+    let sn_n = hash(floor(lt16 * 19000.0), i16 + bar * 13.0) * 2.0 - 1.0;
+    let sn_body = sin(TAU * 210.0 * lt16) * exp(-lt16 * 34.0);
+    let sn_sig = sn_amt > 0.0 ? (sn_n * exp(-lt16 * 26.0) * 0.68 + sn_body * 0.42) * 0.48 * sn_amt * (1.0 - exp(-lt16 * 420.0)) : 0.0;
+    // Fast 16th-note ride/hat with subtle groove velocity
+    let h_vel = mod(i16, 4.0) == 0.0 ? 0.16 : (mod(i16, 2.0) == 0.0 ? 0.11 : 0.07);
+    let h_n = hash(floor(lt16 * 24000.0), i16 * 3.0 + bar) * 2.0 - 1.0;
+    let hat_sig = h_n * exp(-lt16 * 64.0) * h_vel;
+    let drums = (k_sig + sn_sig + hat_sig) * break_punch;
+
+    // Subtle floating bell arpeggio on bars 5-8 for melodic lift
+    let arp_n = [69, 72, 76, 83, 77, 81, 76, 72];
+    let ai = floor(mod(tl / (beat_dur * 0.5), 8.0));
+    let alt = mod(tl, beat_dur * 0.5);
+    let arp_f = midi_hz(arp_n[ai]);
+    let arp_sig = bar >= 4.0 ? (sin(TAU * arp_f * alt) + sin(TAU * arp_f * 2.0 * alt) * 0.25) * (1.0 - exp(-alt * 140.0)) * exp(-alt * 6.5) * 0.14 * pad_mix : 0.0;
+
+    output tanh((pad_sig + bass_sig + drums + arp_sig) * 1.45) * 0.88;
+  }
+}
+
+post {
+  stage dnb_hp blend {
+    out = highpass(sig, 35.0);
+  }
+  stage dnb_echo blend {
+    out = delay_echo(sig, 0.1875, 0.28, 0.16);
+  }
+  stage dnb_lp blend {
+    out = lowpass(sig, 7600.0);
+  }
+  stage dnb_lim blend {
+    out = limiter(sig, 0.92);
+  }
+}
+
+render {
+  mode: audio;
+  format: wav;
+  clamp: true;
+}`,
+  },
+  {
     id: 'preset-msls-post-fx-lab',
     name: 'Post-FX Primitive Lab',
     filename: 'post-fx-lab.msls',
@@ -2014,6 +2430,153 @@ post {
 render {
   mode: visual;
   format: png;
+  clamp: true;
+}`,
+  },
+  {
+    id: 'preset-mslc-prismatic-spirograph',
+    name: 'Prismatic Harmonic Spirograph',
+    filename: 'prismatic-spirograph.mslc',
+    variant: 'mslc',
+    domain: 'curve',
+    isPreset: true,
+    updatedAt: 0,
+    code: `@init
+// Multi-stroke colored parametric curve with crisp per-stroke SVG export
+#PrismaticSpirograph "Prismatic Harmonic Spirograph"
+cs=RGB fps=60 res=560x560 dur=6.0
+@petals=5.0[3.0..9.0:1.0]
+@twist=0.35[0.0..1.5:0.05]
+
+@process
+uNorm=s/TAU
+sid=floor(uNorm*3.0)
+localA=fract(uNorm*3.0)*TAU
+phase=t*0.45+sid*twist
+rr=sid<0.5 ? 0.56+0.26*cos(petals*localA) : (sid<1.5 ? 0.44+0.24*sin((petals+1.0)*localA) : 0.32+0.18*cos((petals-1.0)*localA))
+px=rr*cos(localA+phase)
+py=rr*sin(localA+phase)
+cr=sid<0.5 ? 0.18 : (sid<1.5 ? 0.96 : 0.98)
+cg=sid<0.5 ? 0.85 : (sid<1.5 ? 0.32 : 0.78)
+cb=sid<0.5 ? 1.0 : (sid<1.5 ? 0.74 : 0.18)
+sw=sid<0.5 ? 2.4 : (sid<1.5 ? 2.0 : 1.7)
+=> stroke(px,py,sid,cr,cg,cb,sw)
+
+@post
+stage tone_polish blend {
+  out=in
+}
+
+@render
+out=curve fmt=svg clamp=off`,
+  },
+  {
+    id: 'preset-msls-brazilian-phonk',
+    name: 'Rio Bassline Phonk',
+    filename: 'brazilian-phonk.msls',
+    variant: 'msls',
+    domain: 'audio',
+    isPreset: true,
+    updatedAt: 0,
+    code: `program BrazilianPhonk "Rio Bassline Phonk"
+
+// Seamless 8-bar Funk Carioca / Brazilian Phonk anthem (32 beats @ 128 BPM = 15.000s)
+// Features:
+//   - Syncopated Tamborzão kick bounce + metallic pitched cowbell stabs
+//   - Formant-synthesized vocal chop hook (pure math vocal tract!)
+//   - Monstrous saturated octave 808 bassline + 4-bar A/B arrangement drop
+
+init {
+  identity {
+    colorspace: GRAY;
+    duration: 15.0;
+    sr: 44100;
+  }
+  define {
+    param bpm = 128.0 in [110.0, 148.0] step 1.0;
+    param drive = 2.6 in [1.0, 4.8] step 0.1;
+    param chop_amt = 0.85 in [0.0, 1.4] step 0.05;
+    param bass_amt = 1.0 in [0.3, 1.5] step 0.05;
+  }
+}
+
+process {
+  functions {
+    fn tamb_kick(tau, f_base) = (tau >= 0.0 && tau < 0.38) ? tanh(sin(TAU * (f_base * tau + (190.0 / 38.0) * (1.0 - exp(-tau * 38.0)))) * 1.8) * (1.0 - exp(-tau * 500.0)) * exp(-tau * 9.5) : 0.0;
+    fn metallic_stab(tau, f0) = (tau >= 0.0 && tau < 0.24) ? (pulse(TAU * f0 * tau, 0.34) * 0.52 + square(TAU * f0 * 1.498 * tau) * 0.42 + sin(TAU * f0 * 3.0 * tau) * 0.25) * (1.0 - exp(-tau * 380.0)) * exp(-tau * 15.0) : 0.0;
+  }
+
+  execute {
+    let loop_dur = 60.0 * 32.0 / bpm;
+    let tl = mod(t, loop_dur);
+    let beat_dur = 60.0 / bpm;
+    let s16_dur = beat_dur * 0.25;
+    let bar = floor(mod(tl / (beat_dur * 4.0), 8.0));
+    let i16 = floor(mod(tl / s16_dur, 16.0));
+    let lt16 = mod(tl, s16_dur);
+
+    // Classic Tamborzão 16-step groove: booming syncopated low-mid kicks
+    let k_pat = [1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0];
+    let k_on = k_pat[i16];
+    let k_prev = k_pat[floor(mod(i16 + 15.0, 16.0))];
+    let root_notes = [38, 38, 41, 36, 38, 38, 45, 43];
+    let r_hz = midi_hz(root_notes[bar]);
+    let kick_sig = (k_on > 0.5 ? tamb_kick(lt16, 48.0) : 0.0) + (k_prev > 0.5 ? tamb_kick(lt16 + s16_dur, 48.0) * 0.45 : 0.0);
+
+    // Huge distorted 808/Reese bassline hitting the off-beat syncopations
+    let b_pat = [1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0, 1, 0];
+    let b_oct = (bar >= 4.0 && mod(i16, 4.0) == 2.0) ? 2.0 : 1.0;
+    let b_on = b_pat[i16];
+    let b_raw = saw(TAU * r_hz * b_oct * lt16) * 0.48 + sin(TAU * r_hz * lt16) * 0.72 + square(TAU * r_hz * 0.5 * lt16) * 0.25;
+    let b_env = (1.0 - exp(-lt16 * 260.0)) * exp(-lt16 * 7.5);
+    let bass_sig = b_on > 0.5 ? tanh(b_raw * (1.5 + bass_amt * 0.7)) * b_env * 0.56 * bass_amt : 0.0;
+
+    // Pitched cowbell/brass stab riff with bar 5-8 double-time energy
+    let stab_a = [62, 0, 62, 65, 0, 69, 65, 0, 62, 0, 74, 0, 69, 65, 64, 0];
+    let stab_b = [74, 0, 74, 72, 69, 0, 72, 69, 65, 0, 69, 72, 74, 72, 69, 65];
+    let sn = bar < 4.0 ? stab_a[i16] : stab_b[i16];
+    let stab_sig = sn > 0.0 ? metallic_stab(lt16, midi_hz(sn)) * 0.28 : 0.0;
+
+    // Formant vocal chop hook ("ah / eh / oh" hype chant synced to the beat)
+    let v_pat = [1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0, 1, 0];
+    let v_f1 = [720, 520, 440, 650, 760, 480, 580, 420];
+    let v_f2 = [1220, 1850, 920, 1520, 1340, 1980, 1180, 960];
+    let v_pitch = midi_hz(bar < 4.0 ? 50.0 : 57.0);
+    let v_env = (1.0 - exp(-lt16 * 180.0)) * exp(-lt16 * 11.5);
+    let v_raw = v_pat[i16] > 0.5 ? formant_bank(lt16 * v_pitch, v_pitch, v_f1[bar], v_f2[bar], 2650.0, 95.0, 130.0, 170.0) * v_env * 0.36 * chop_amt : 0.0;
+
+    // Crisp rimshot/clack & sizzling shaker on 16ths
+    let clack_on = (i16 == 4.0 || i16 == 12.0 || (bar == 7.0 && i16 >= 13.0)) ? 1.0 : 0.0;
+    let cl_n = hash(floor(lt16 * 14000.0), i16) * 2.0 - 1.0;
+    let clack = clack_on > 0.5 ? (cl_n * exp(-lt16 * 36.0) * 0.58 + sin(TAU * 420.0 * lt16) * exp(-lt16 * 48.0) * 0.42) * 0.38 : 0.0;
+    let sh_n = hash(floor(lt16 * 26000.0), i16 + bar * 19.0) * 2.0 - 1.0;
+    let shaker = sh_n * exp(-lt16 * 72.0) * (mod(i16, 2.0) == 1.0 ? 0.14 : 0.07);
+
+    // Subtle 1-bar buildup filter dip before the bar-5 drop (continuous!)
+    let build_env = (bar == 3.0) ? (0.72 + 0.28 * smoothstep(0.0, 1.0, i16 / 16.0)) : 1.0;
+    let mix_sig = (kick_sig * 0.56 + bass_sig * build_env + stab_sig + v_raw + clack + shaker);
+    output tanh(mix_sig * drive) * 0.88;
+  }
+}
+
+post {
+  stage rio_hp blend {
+    out = highpass(sig, 34.0);
+  }
+  stage rio_sat blend {
+    out = saturate(sig, 1.5);
+  }
+  stage rio_lp blend {
+    out = lowpass(sig, 7200.0);
+  }
+  stage rio_lim blend {
+    out = limiter(sig, 0.92);
+  }
+}
+
+render {
+  mode: audio;
+  format: wav;
   clamp: true;
 }`,
   },
@@ -2470,237 +3033,6 @@ render {
 }`,
   },
   {
-    id: 'preset-msls-human-voice',
-    name: 'Human Voice & Breath (Speech)',
-    filename: 'human-voice.msls',
-    variant: 'msls',
-    domain: 'audio',
-    isPreset: true,
-    updatedAt: 0,
-    code: `// Intimate pure-math human vocal study with natural breathing, soft lip-part
-// transient, phrase-end vocal creak, sighing exhale, and warm closed-mouth hum.
-// Script: [inhale] "Hey... I'm still here." [lip-part + breath]
-//         "Take a slow breath... listen." [sigh -> warm mm-hm hum]
-program HumanVoiceStudy "Human Voice & Breath (Speech)"
-
-init {
-  identity {
-    colorspace: GRAY;
-    fps: 60;
-    resolution: 640x360;
-    duration: 9.0;
-    sampleRate: 44100;
-  }
-
-  define {
-    param pitch = 126.0 in [85.0, 235.0] step 1.0;
-    param tract = 1.00 in [0.78, 1.24] step 0.01;
-    param breathiness = 0.40 in [0.0, 0.9] step 0.02;
-    param human_noise = 0.68 in [0.0, 1.0] step 0.02;
-    param creak = 0.36 in [0.0, 1.0] step 0.02;
-    param warmth = 0.40 in [0.0, 0.85] step 0.02;
-  }
-}
-
-process {
-  functions {
-    fn win(tt, a, b, s) = smoothstep(a - s, a + s, tt) * (1.0 - smoothstep(b - s, b + s, tt));
-    fn burst(tt, t0, decay, t1) = exp(-max(0.0, tt - t0) * decay) * step(t0, tt) * (1.0 - step(t1, tt));
-    fn bump(tt, s, d) = tt <= s ? 0.0 : (tt >= s + d ? 0.0 : 0.5 * (1.0 - cos(TAU * (tt - s) / d)));
-    fn bump_int(tt, s, d) = tt <= s ? 0.0 : (tt >= s + d ? 0.5 * d : 0.5 * ((tt - s) - (d / TAU) * sin(TAU * (tt - s) / d)));
-  }
-
-  execute {
-    // Three intimate vocal sections:
-    //   0: [inhale] "Hey... I'm still here."       (0.00 - 2.62s)
-    //   1: [lip-part + breath] "Take a slow breath... listen." (2.62 - 6.02s)
-    //   2: [warm exhale sigh -> soft mm-hm hum]    (6.02 - 9.00s)
-    let sec = piecewise(t) { < 2.62: 0.0, < 6.02: 1.0, else: 2.0 };
-    let lt = piecewise(t) { < 2.62: t, < 6.02: t - 2.62, else: t - 6.02 };
-
-    // Exact C1-continuous prosodic intonation & antiderivative glottal phase
-    let f0_base = piecewise(t) {
-      < 2.62: 1.08 - 0.092 * lt + 0.24 * bump(lt, 0.50, 0.50) + 0.16 * bump(lt, 1.24, 0.42) + 0.19 * bump(lt, 1.72, 0.36) - 0.14 * bump(lt, 2.08, 0.52),
-      < 6.02: 1.09 - 0.088 * lt + 0.22 * bump(lt, 0.58, 0.44) + 0.18 * bump(lt, 1.18, 0.52) + 0.14 * bump(lt, 1.82, 0.46) - 0.12 * bump(lt, 2.62, 0.72),
-      else: 1.00 - 0.105 * lt + 0.14 * bump(lt, 0.72, 0.56) + 0.18 * bump(lt, 1.16, 0.44) - 0.12 * bump(lt, 1.62, 0.90)
-    };
-    let f0_int = piecewise(t) {
-      < 2.62: 1.08 * lt - 0.046 * lt * lt + 0.24 * bump_int(lt, 0.50, 0.50) + 0.16 * bump_int(lt, 1.24, 0.42) + 0.19 * bump_int(lt, 1.72, 0.36) - 0.14 * bump_int(lt, 2.08, 0.52),
-      < 6.02: 1.09 * lt - 0.044 * lt * lt + 0.22 * bump_int(lt, 0.58, 0.44) + 0.18 * bump_int(lt, 1.18, 0.52) + 0.14 * bump_int(lt, 1.82, 0.46) - 0.12 * bump_int(lt, 2.62, 0.72),
-      else: 1.00 * lt - 0.0525 * lt * lt + 0.14 * bump_int(lt, 0.72, 0.56) + 0.18 * bump_int(lt, 1.16, 0.44) - 0.12 * bump_int(lt, 1.62, 0.90)
-    };
-
-    let f0_ratio = max(0.70, f0_base);
-    // Organic laryngeal micro-jitter + relaxed breathing drift (zero robotic vibrato)
-    let jitter_f = 0.0052 * sin(t * 29.3 + cos(t * 11.9) * 1.6) + 0.0034 * sin(t * 51.7 + sin(t * 17.3));
-    let f0 = pitch * (f0_ratio + jitter_f);
-    let vib_env = smoothstep(0.18, 0.55, lt) * 0.0085;
-    let ph_jit = 0.013 * sin(t * 26.9) + 0.008 * sin(t * 44.3) + vib_env * sin(t * 32.0);
-    let ph = pitch * f0_int + ph_jit;
-    let glot_mod = 0.55 + 0.45 * sin(TAU * ph);
-
-    // Cycle-to-cycle shimmer, soft glottal closure, and phrase-end vocal fry
-    let shimmer = 0.93 + 0.042 * sin(t * 21.7 + cos(t * 8.9) * 1.4) + 0.028 * sin(t * 39.1);
-    let end_drop = smoothstep(0.90, 0.73, f0_ratio);
-    let fry = 1.0 - end_drop * creak * 0.42 * (0.5 + 0.5 * sin(TAU * ph * 0.5));
-    let att_soft = 0.96 + end_drop * 0.85 + breathiness * 0.85;
-
-    let f1 = 430.0;
-    let f2 = 1350.0;
-    let f3 = 2440.0;
-    let nasal = 0.0;
-    let lat = 0.0;
-    let v_gain = 0.0;
-    let unv = 0.0;
-    let h_noise = 0.0;
-
-    if (sec < 0.5) {
-      // ── Section 0: [inhale] "Hey... I'm still here." ──
-      // Soft natural inhalation (0.004 - 0.42s) with rising vocal-tract sweep
-      let inh = bump(lt, 0.004, 0.42) * (0.75 + 0.25 * smoothstep(0.01, 0.26, lt));
-      h_noise = inh > 0.003 ? (band_noise(t, 1380.0 + lt * 2600.0, 1280.0) * 0.44 + band_noise(t, 640.0, 520.0) * 0.18) * inh : 0.0;
-
-      // "Hey" (soft /h/ + warm /eɪ/ diphthong)
-      let whe = win(lt, 0.57, 0.96, 0.032);
-      let heg = smoothstep(0.60, 0.92, lt);
-      // "I'm" (open /aɪ/ -> warm nasal /m/)
-      let wai = win(lt, 1.24, 1.48, 0.028);
-      let aig = smoothstep(1.26, 1.46, lt);
-      let wm = win(lt, 1.48, 1.61, 0.026);
-      // "still" (/s/ + /t/ + /ɪ/ + dark /l/)
-      let wih1 = win(lt, 1.77, 1.91, 0.022);
-      let wl = win(lt, 1.91, 2.04, 0.024);
-      // "here" (soft /h/ + /ɪ/ -> low rhotic /ɚ/)
-      let wih2 = win(lt, 2.13, 2.27, 0.024);
-      let wer = win(lt, 2.27, 2.52, 0.038);
-
-      let vs = whe + wai + wm + wih1 + wl + wih2 + wer;
-      let vn = max(0.0001, vs);
-      f1 = (whe * mix(530.0, 345.0, heg) + wai * mix(730.0, 385.0, aig) + wm * 260.0 + wih1 * 405.0 + wl * 355.0 + wih2 * 395.0 + wer * 490.0) / vn * tract;
-      f2 = (whe * mix(1840.0, 2240.0, heg) + wai * mix(1120.0, 2120.0, aig) + wm * 1060.0 + wih1 * 1960.0 + wl * 980.0 + wih2 * 2040.0 + wer * 1330.0) / vn * tract;
-      f3 = (whe * 2520.0 + wai * 2500.0 + wm * 2240.0 + wih1 * 2550.0 + wl * 2580.0 + wih2 * 2520.0 + wer * 1540.0) / vn * tract;
-      nasal = clamp(wm / vn, 0.0, 1.0);
-      lat = clamp(wl / vn, 0.0, 1.0);
-
-      let dyn = 0.90 + 0.16 * bump(lt, 0.54, 0.36) + 0.10 * bump(lt, 1.24, 0.28) - 0.18 * smoothstep(2.26, 2.56, lt);
-      let gap = (1.0 - win(lt, 1.04, 1.19, 0.022)) * (1.0 - win(lt, 1.63, 1.75, 0.016));
-      v_gain = clamp(vs, 0.0, 1.0) * gap * dyn * smoothstep(0.55, 0.61, lt) * (1.0 - smoothstep(2.42, 2.58, lt));
-
-      let eh1 = win(lt, 0.45, 0.60, 0.024);
-      let es = win(lt, 1.64, 1.74, 0.016);
-      let et = burst(lt, 1.73, 140.0, 1.78) * 1.08;
-      let eh2 = win(lt, 2.04, 2.15, 0.020);
-      let exh = bump(lt, 0.90, 0.20) * 0.22;
-      unv = (eh1 > 0.002 ? band_noise(t, 1780.0 * tract, 1180.0) * eh1 * 0.60 : 0.0) + (es > 0.002 ? band_noise(t, 5600.0, 1850.0) * es * 0.64 : 0.0) + (et > 0.002 ? band_noise(t, 4200.0, 1650.0) * et * 0.72 : 0.0) + (eh2 > 0.002 ? band_noise(t, 1850.0 * tract, 1100.0) * eh2 * 0.56 : 0.0) + (exh > 0.002 ? band_noise(t, 1550.0, 1300.0) * exh : 0.0);
-    } else if (sec < 1.5) {
-      // ── Section 1: [lip-part + breath] "Take a slow breath... listen." ──
-      // Soft realistic mouth/lip-part click + subtle bridge inhale
-      let lip_click = burst(lt, 0.09, 260.0, 0.125) * 0.28 + burst(lt, 0.105, 190.0, 0.145) * 0.14;
-      let br_mid = bump(lt, 0.16, 0.30) * 0.36;
-      h_noise = (lip_click > 0.002 ? band_noise(t, 2850.0, 1800.0) * lip_click : 0.0) + (br_mid > 0.003 ? band_noise(t, 1480.0 + lt * 1400.0, 1200.0) * br_mid : 0.0);
-
-      // "Take" (/t/ + /eɪ/ + /k/)
-      let wei = win(lt, 0.61, 0.85, 0.026);
-      let eig = smoothstep(0.63, 0.83, lt);
-      // "a" (unstressed soft schwa)
-      let wsc1 = win(lt, 0.96, 1.09, 0.024);
-      // "slow" (/s/ + /l/ + /oʊ/)
-      let wl1 = win(lt, 1.24, 1.35, 0.022);
-      let woh = win(lt, 1.35, 1.66, 0.030);
-      let ohg = smoothstep(1.37, 1.64, lt);
-      // "breath" (/b/ + /r/ + /ɛ/ + /θ/)
-      let wr = win(lt, 1.77, 1.88, 0.022);
-      let we = win(lt, 1.88, 2.13, 0.026);
-      // "listen" (/l/ + /ɪ/ + /s/ + /ə/ + /n/)
-      let wl2 = win(lt, 2.58, 2.68, 0.022);
-      let wih = win(lt, 2.68, 2.83, 0.024);
-      let wsc2 = win(lt, 2.94, 3.04, 0.022);
-      let wn = win(lt, 3.04, 3.24, 0.034);
-
-      let vs = wei + wsc1 + wl1 + woh + wr + we + wl2 + wih + wsc2 + wn;
-      let vn = max(0.0001, vs);
-      f1 = (wei * mix(520.0, 340.0, eig) + wsc1 * 485.0 + wl1 * 365.0 + woh * mix(500.0, 330.0, ohg) + wr * 385.0 + we * 585.0 + wl2 * 365.0 + wih * 405.0 + wsc2 * 475.0 + wn * 268.0) / vn * tract;
-      f2 = (wei * mix(1860.0, 2240.0, eig) + wsc1 * 1420.0 + wl1 * 1050.0 + woh * mix(960.0, 690.0, ohg) + wr * 1140.0 + we * 1790.0 + wl2 * 1050.0 + wih * 1970.0 + wsc2 * 1430.0 + wn * 1680.0) / vn * tract;
-      f3 = (wei * 2550.0 + wsc1 * 2400.0 + wl1 * 2610.0 + woh * 2280.0 + wr * 1510.0 + we * 2470.0 + wl2 * 2610.0 + wih * 2550.0 + wsc2 * 2410.0 + wn * 2510.0) / vn * tract;
-      nasal = clamp(wn / vn, 0.0, 1.0);
-      lat = clamp((wl1 + wl2) / vn, 0.0, 1.0);
-
-      let dyn = 0.88 + 0.14 * bump(lt, 0.60, 0.28) - 0.18 * wsc1 + 0.12 * bump(lt, 1.32, 0.36) - 0.18 * smoothstep(2.45, 3.22, lt);
-      let gap = (1.0 - win(lt, 0.87, 0.95, 0.014)) * (1.0 - win(lt, 1.12, 1.23, 0.016)) * (1.0 - win(lt, 1.69, 1.76, 0.015)) * (1.0 - win(lt, 2.24, 2.55, 0.024)) * (1.0 - win(lt, 2.84, 2.93, 0.014));
-      v_gain = clamp(vs, 0.0, 1.0) * gap * dyn * smoothstep(0.58, 0.64, lt) * (1.0 - smoothstep(3.14, 3.30, lt));
-
-      let et = burst(lt, 0.56, 145.0, 0.62) * 1.10;
-      let ek = burst(lt, 0.89, 138.0, 0.94) * 1.02;
-      let es1 = win(lt, 1.11, 1.25, 0.018);
-      let eb = burst(lt, 1.72, 150.0, 1.77) * 0.68;
-      let eth = win(lt, 2.12, 2.29, 0.020);
-      let es2 = win(lt, 2.82, 2.95, 0.016);
-      unv = (et > 0.002 ? band_noise(t, 4250.0, 1650.0) * et * 0.74 : 0.0) + (ek > 0.002 ? band_noise(t, 1820.0 * tract, 880.0) * ek * 0.70 : 0.0) + (es1 > 0.002 ? band_noise(t, 5650.0, 1850.0) * es1 * 0.68 : 0.0) + (eb > 0.002 ? band_noise(t, 760.0, 620.0) * eb * 0.52 : 0.0) + (eth > 0.002 ? band_noise(t, 4950.0, 2250.0) * eth * 0.62 : 0.0) + (es2 > 0.002 ? band_noise(t, 5550.0, 1800.0) * es2 * 0.62 : 0.0);
-    } else {
-      // ── Section 2: [gentle human sigh -> warm closed-mouth mm-hm hum] ──
-      let sigh = bump(lt, 0.06, 0.64);
-      h_noise = sigh > 0.003 ? (band_noise(t, 2050.0 - lt * 1250.0, 1450.0) * 0.44 + band_noise(t, 720.0 - lt * 260.0, 520.0) * 0.24) * sigh : 0.0;
-
-      // Soft warm descending hum ("mm-hm...")
-      let wh1 = win(lt, 0.68, 1.12, 0.055);
-      let wh2 = win(lt, 1.12, 1.98, 0.065);
-      let vs = wh1 + wh2;
-      let vn = max(0.0001, vs);
-      f1 = (wh1 * 268.0 + wh2 * mix(295.0, 252.0, smoothstep(1.12, 1.96, lt))) / vn * tract;
-      f2 = (wh1 * 1040.0 + wh2 * mix(1160.0, 960.0, smoothstep(1.12, 1.96, lt))) / vn * tract;
-      f3 = (wh1 * 2240.0 + wh2 * 2200.0) / vn * tract;
-      nasal = 0.88;
-      v_gain = clamp(vs, 0.0, 1.0) * 0.68 * smoothstep(0.64, 0.78, lt) * (1.0 - smoothstep(1.75, 2.28, lt));
-      let eh_mid = bump(lt, 1.05, 0.16) * 0.26;
-      unv = eh_mid > 0.002 ? band_noise(t, 1520.0 * tract, 1100.0) * eh_mid : 0.0;
-    }
-
-    let bw1 = mix(74.0, 134.0, nasal);
-    let bw2 = mix(106.0, 240.0, nasal + lat * 0.4);
-    let bw3 = mix(155.0, 305.0, nasal);
-    let a2 = mix(0.84, 0.16, nasal) * mix(1.0, 0.54, lat);
-    let a3 = mix(0.46, 0.07, nasal);
-    let voiced = formant_bank(ph, f0, f1, f2, f3, bw1, bw2, bw3, 1.0, a2, a3, att_soft) * v_gain * shimmer * fry * (1.0 - 0.30 * nasal) * (1.0 - 0.14 * lat);
-
-    // Subtle glottal breath air proportional to voicing + delicate room mic air floor
-    let glot_air = v_gain > 0.01 ? band_noise(t, 2250.0, 1650.0) * v_gain * (0.062 + end_drop * 0.072) * (0.55 + breathiness) : 0.0;
-    let room_air = band_noise(t, 920.0, 1400.0) * 0.0025;
-    let human_mix = (h_noise + room_air) * (0.25 + human_noise * 1.10);
-    let clip_fade = smoothstep(0.0, 0.025, t) * (1.0 - smoothstep(8.72, 8.98, t));
-
-    output clamp((voiced * 1.48 + (unv + glot_air) * (0.42 + breathiness * 1.05) + human_mix * 1.15) * clip_fade, -1.0, 1.0);
-  }
-}
-
-post {
-  // Warm close-mic condenser chain (toggle PP to hear dry math vs studio polish)
-  stage mic_hpf blend {
-    out = highpass(sig, 68.0);
-  }
-  stage mic_silk blend {
-    out = lowpass(sig, 7600.0);
-  }
-  stage tube_body blend {
-    out = mix(sig, saturate(sig * 1.22, 1.26), warmth);
-  }
-  stage booth_early blend {
-    out = delay_echo(sig, 0.015, 0.12, 0.08);
-  }
-  stage booth_tail blend {
-    out = delay_echo(sig, 0.037, 0.15, 0.05);
-  }
-  stage master_lim blend {
-    out = limiter(sig, 0.90);
-  }
-}
-
-render {
-  mode: audio;
-  format: wav;
-  clamp: true;
-}`,
-  },
-  {
     id: 'preset-msls-spectral-optics',
     name: 'Spectral Optics & Pipes',
     filename: 'spectral-optics.msls',
@@ -2788,69 +3120,6 @@ render {
 }`,
   },
   {
-    id: 'preset-mslc-tracker-pulse',
-    name: 'Tracker Micro-Score',
-    filename: 'tracker-pulse.mslc',
-    variant: 'mslc',
-    domain: 'av',
-    isPreset: true,
-    updatedAt: 0,
-    code: `@init
-#TrackerPulse "Tracker Micro-Score"
-;; Showcases: live tracker micro-score (pat, pat_gate, pat_note, pat_vel),
-;; log(music) & exp(e) params, persistent state orbit, optional named args
-;; on ascii_mask, pipe chains (|>), and audio post DSP.
-cs=RGB fps=30 res=640x360 dur=4.0 sr=44100
-@bpm=120[60..200:1]
-@cutoff=1400[80..12000:1] log(music)
-@drive=0.32[0.0..1.0:0.01] exp(e)
-@cell_px=24[10..64:2]
-@invert_mask=0[0..1:1]
-state orbit=0.0
-
-@process
-next orbit=orbit+0.025
-pulse=pat("x . o x | [x x] . o .",t,bpm,9.0)
-kick=pat_gate("x . . . | x . . .",t,bpm)
-vel=pat_vel("X . o x | x . O .",t,bpm)
-freq=pat_note("c3 e3 g3 b3 | a3 g3 e3 d3",t,bpm)
-ring=smoothstep(0.09,0.0,abs(r-0.28-pulse*0.36))
-px=cos(orbit*TAU)*0.42
-py=sin(orbit*TAU)*0.42
-dot=smoothstep(0.18,0.0,hypot(x-px,y-py))
-grid=smoothstep(0.04,0.0,abs(sin(x*10.0+t*TAU*0.5)*sin(y*6.0)))
-glow=clamp(ring*0.9+dot*0.85+kick*0.35*exp(-r*2.4)+grid*0.18,0.0,1.0)
-R=clamp(glow*(0.35+vel*0.75)+kick*0.25,0.0,1.0)
-G=clamp(ring*0.82+dot*0.55+grid*0.24,0.0,1.0)
-B=clamp(glow*0.92+(1.0-r)*0.22+pulse*0.25,0.0,1.0)
-sub=sin(TAU*55.0*t)*kick*0.42
-lead=(sin(TAU*freq*t)+0.35*sin(TAU*freq*2.0*t))*pulse*vel*0.28
-=>(sub+lead)|>clamp(-1.0,1.0)
-
-@post
-mask m=ascii_mask("dense",luma(in),size=cell_px,invert=invert_mask)
-stage ascii_mix blend {
-  out=mix(in,in*0.12+rgb(0.18,0.92,0.78)*0.92,m*0.58)
-}
-stage bloom_v blend {
-  vig=1.0-smoothstep(0.58,1.45,hypot(u*2.0-1.0,v*2.0-1.0))*0.26
-  out=in|>chroma_ab(0.004)
-  out=out*vig
-}
-stage filt blend {
-  out=lowpass(sig,cutoff)
-}
-stage grit blend {
-  out=mix(sig,saturate(sig*(1.0+drive*2.2),1.25),drive)
-}
-stage lim blend {
-  out=limiter(sig,0.88)
-}
-
-@render
-out=av fmt=png clamp=on`,
-  },
-  {
     id: 'preset-msls-temporal-flow',
     name: 'Temporal Curl & History',
     filename: 'temporal-flow.msls',
@@ -2929,54 +3198,60 @@ render {
 }`,
   },
   {
-    id: 'preset-mslc-macro-glyph-av',
-    name: 'Macro-Glyph Sonify',
-    filename: 'macro-glyph-av.mslc',
+    id: 'preset-mslc-tracker-pulse',
+    name: 'Tracker Micro-Score',
+    filename: 'tracker-pulse.mslc',
     variant: 'mslc',
     domain: 'av',
     isPreset: true,
     updatedAt: 0,
     code: `@init
-#MacroGlyphAV "Macro-Glyph Sonify"
-;; Showcases: procedural macro-glyph declarations inside @init, live
-;; "audio_wave" glyph ramp, cross-domain audio IS geometry primitives
-;; (sonify, sonify_col, wavetable, curve_audio), named args, and pipes.
+#TrackerPulse "Tracker Micro-Score"
+;; Showcases: live tracker micro-score (pat, pat_gate, pat_note, pat_vel),
+;; log(music) & exp(e) params, persistent state orbit, optional named args
+;; on ascii_mask, pipe chains (|>), and audio post DSP.
 cs=RGB fps=30 res=640x360 dur=4.0 sr=44100
-@cell_px=26[12..64:2]
-@scan_y=0.5[0.1..0.9:0.02]
-@tone=220[55..880:1] log(music)
+@bpm=120[60..200:1]
+@cutoff=1400[80..12000:1] log(music)
+@drive=0.32[0.0..1.0:0.01] exp(e)
+@cell_px=24[10..64:2]
 @invert_mask=0[0..1:1]
-glyph "@" { abs(x)+abs(y)<0.72 ? 1.0 : 0.0 }
-glyph "+" { min(abs(x),abs(y))<0.24 ? 1.0 : 0.0 }
-glyph "#" { abs(hypot(x,y)-0.58)<0.2 ? 1.0 : 0.0 }
+state orbit=0.0
 
 @process
-phase=t*TAU
-wave=0.5+0.5*sin(x*5.0+phase)*cos(y*4.0-phase)
-ring=smoothstep(0.06,0.0,abs(r-0.46-0.12*sin(atan2(y,x)*5.0+phase)))
-scan_band=smoothstep(0.018,0.0,abs(v-scan_y))
-R=clamp(wave*0.32+ring*0.95+scan_band*0.65,0.0,1.0)
-G=clamp(wave*0.68+ring*0.58+scan_band*0.85,0.0,1.0)
-B=clamp(0.28+wave*0.72+ring*0.32+scan_band*0.9,0.0,1.0)
-s_row=sonify(u,scan_y)
-s_col=sonify_col(v,0.5)
-wt=wavetable(0.5+0.5*sin(t*TAU*0.25),t*tone,scan_y)
-cv=curve_audio(cos(t*TAU*2.0),sin(t*TAU*3.0),0.0)
-=>(s_row*0.35+s_col*0.15+wt*0.28+cv*0.22)|>clamp(-1.0,1.0)
+next orbit=orbit+0.025
+pulse=pat("x . o x | [x x] . o .",t,bpm,9.0)
+kick=pat_gate("x . . . | x . . .",t,bpm)
+vel=pat_vel("X . o x | x . O .",t,bpm)
+freq=pat_note("c3 e3 g3 b3 | a3 g3 e3 d3",t,bpm)
+ring=smoothstep(0.09,0.0,abs(r-0.28-pulse*0.36))
+px=cos(orbit*TAU)*0.42
+py=sin(orbit*TAU)*0.42
+dot=smoothstep(0.18,0.0,hypot(x-px,y-py))
+grid=smoothstep(0.04,0.0,abs(sin(x*10.0+t*TAU*0.5)*sin(y*6.0)))
+glow=clamp(ring*0.9+dot*0.85+kick*0.35*exp(-r*2.4)+grid*0.18,0.0,1.0)
+R=clamp(glow*(0.35+vel*0.75)+kick*0.25,0.0,1.0)
+G=clamp(ring*0.82+dot*0.55+grid*0.24,0.0,1.0)
+B=clamp(glow*0.92+(1.0-r)*0.22+pulse*0.25,0.0,1.0)
+sub=sin(TAU*55.0*t)*kick*0.42
+lead=(sin(TAU*freq*t)+0.35*sin(TAU*freq*2.0*t))*pulse*vel*0.28
+=>(sub+lead)|>clamp(-1.0,1.0)
 
 @post
-mask custom_m=ascii_mask("@",luma(in),size=cell_px,invert=invert_mask)
-mask wave_m=ascii_mask("audio_wave",luma(in),size=cell_px,invert=0)
-stage glyph_comp blend {
-  out=mix(in*0.22,in*1.12+rgb(0.1,0.22,0.28),max(custom_m*0.8,wave_m*0.65))
+mask m=ascii_mask("dense",luma(in),size=cell_px,invert=invert_mask)
+stage ascii_mix blend {
+  out=mix(in,in*0.12+rgb(0.18,0.92,0.78)*0.92,m*0.58)
 }
-stage optic_finish blend {
-  vig=1.0-smoothstep(0.55,1.45,hypot(u*2.0-1.0,v*2.0-1.0))*0.24
-  out=in|>chroma_ab(0.003)
+stage bloom_v blend {
+  vig=1.0-smoothstep(0.58,1.45,hypot(u*2.0-1.0,v*2.0-1.0))*0.26
+  out=in|>chroma_ab(0.004)
   out=out*vig
 }
-stage hpf blend {
-  out=highpass(sig,75.0)
+stage filt blend {
+  out=lowpass(sig,cutoff)
+}
+stage grit blend {
+  out=mix(sig,saturate(sig*(1.0+drive*2.2),1.25),drive)
 }
 stage lim blend {
   out=limiter(sig,0.88)
@@ -2986,344 +3261,51 @@ stage lim blend {
 out=av fmt=png clamp=on`,
   },
   {
-    id: 'preset-msls-autodiff-relief',
-    name: 'Differentiable SDF Relief',
-    filename: 'autodiff-relief.msls',
-    variant: 'msls',
-    domain: 'visual',
+    id: 'preset-mslc-art-harmonograph',
+    name: 'Victorian Harmonograph (Audio)',
+    filename: 'victorian-harmonograph.mslc',
+    variant: 'mslc',
+    domain: 'curve',
     isPreset: true,
     updatedAt: 0,
-    code: `program AutodiffRelief "Differentiable SDF Relief"
+    code: `;; Four-pendulum damped Victorian harmonograph with resonant audio output
+@init
+#VictorianHarmonograph "Victorian Harmonograph"
+cs=RGB fps=60 res=560x560 dur=6
+@ratio_x=3[1..7:0.25]
+@ratio_y=2[1..7:0.25]
+@damping=1.45[0.1..3.5:0.05]
 
-// Showcases: first-class symbolic/AD derivatives (deriv, ddx, ddy, grad,
-// div, curl, lap), optional named arguments on user functions, swizzling,
-// CMYK halftone print toggle, and clean seamless loop verification.
+@process
+sweep=u*18*TAU
+env_d=exp(-u*damping)
+env_r=exp(-u*damping*0.72)
+drift=t*0.42
+px=(sin(sweep*ratio_x+drift)*0.56+sin(sweep*(ratio_x+0.015)-drift*0.65+1.1)*0.44)*env_d
+py=(sin(sweep*ratio_y+PI*0.5+drift*0.8)*0.55+sin(sweep*(ratio_y+1.008)+0.45-drift*0.45)*0.45)*env_r
+ct=cos(sweep*0.055+t*0.15)
+st=sin(sweep*0.055+t*0.15)
+rx=(px*ct-py*st)*0.92
+ry=(px*st+py*ct)*0.92
+=> vec2(rx,ry)
+root=98
+a_env=exp(-mod(t,3)*damping*0.42)*(0.45+0.55*smoothstep(0,0.04,mod(t,3)))
+a_lfo=0.5+0.5*sin(t*0.42)
+voice_x=sin(TAU*root*ratio_x*t+drift)*0.5+sin(TAU*root*(ratio_x+0.015)*t-drift*0.65)*0.4
+voice_y=sin(TAU*root*ratio_y*t+PI*0.5)*0.5+sin(TAU*root*(ratio_y+1.008)*t)*(0.28+0.16*a_lfo)
+sub=sin(TAU*root*t)*0.35
+fade=smoothstep(0,0.05,t)*(1-smoothstep(dur-0.18,dur,t))
+=> tanh((voice_x*0.34+voice_y*0.36+sub)*a_env*1.1)*fade*0.82
 
-init {
-  identity {
-    colorspace: RGB;
-    res: 640x360;
-    fps: 30;
-    duration: 4.0;
-  }
-  define {
-    param relief = 1.0 in [0.2, 2.5] step 0.05 exp(e);
-    param contour_freq = 14 in [4, 36] step 1 log(10);
-    param halftone_amt = 0.0 in [0.0, 1.0] step 0.05;
-  }
+@post
+stage room_echo blend {
+  out=delay_echo(sig,0.21,0.34,0.24)
+}
+stage soft_lim blend {
+  out=limiter(sig,0.9)
 }
 
-process {
-  functions {
-    fn shade(diff, spec, rim, tint_k) = mix(diff * 0.85 + spec * 0.55, diff + rim * 0.72, tint_k);
-  }
-  execute {
-    let phase = t * TAU;
-    let f = sin(r * 6.5 - phase) * 0.45 + 0.35 * sin(x * 4.5 + y * 2.5) + 0.20 * cos(x * 3.0 - y * 4.5 + phase);
-    let dx = deriv(f, x);
-    let dy = ddy(f);
-    let g = grad(f);
-    let dv = div(x * 0.35, y * 0.35);
-    let cl = curl(x * y * 0.5);
-    let lp = lap(f);
-
-    let nx = -g.x * relief;
-    let ny = -g.y * relief;
-    let nz = 1.0;
-    let inv_len = 1.0 / max(0.001, hypot(hypot(nx, ny), nz));
-    let lx = cos(phase) * 0.65;
-    let ly = sin(phase) * 0.55;
-    let lz = 0.62;
-    let diff = clamp((nx * lx + ny * ly + nz * lz) * inv_len, 0.0, 1.0);
-    let spec = pow(clamp((nz + ny * ly * 0.7) * inv_len, 0.0, 1.0), 10.0);
-    let rim = clamp(abs(lp) * 0.04 + abs(dx + dy) * 0.05, 0.0, 1.0);
-    let contour = smoothstep(0.88, 1.0, abs(sin(f * contour_freq)));
-    let lit = shade(diff, spec, rim, tint_k = 0.45);
-
-    let sp = spectrum(460.0 + clamp(f * 0.5 + 0.5 + cl.x * 0.1 + dv * 0.05, 0.0, 1.0) * 190.0);
-    output vec3(
-      clamp(sp.r * lit + contour * 0.65, 0.0, 1.0),
-      clamp(sp.g * lit + contour * 0.52, 0.0, 1.0),
-      clamp(sp.b * lit + contour * 0.35, 0.0, 1.0)
-    );
-  }
-}
-
-post {
-  stage cmyk blend {
-    out = mix(in, halftone_cmyk(in, 6, 0.28), halftone_amt);
-  }
-  stage crisp blend {
-    let vig = 1.0 - smoothstep(0.55, 1.45, hypot(u * 2.0 - 1.0, v * 2.0 - 1.0)) * 0.26;
-    out = in |> pow(0.95);
-    out = out * vig;
-  }
-}
-
-render {
-  mode: visual;
-  format: png;
-  clamp: true;
-}`,
-  },
-  {
-    id: 'preset-msls-liquid-tank',
-    name: 'Liquid Tank Simulation',
-    filename: 'liquid-tank.msls',
-    variant: 'msls',
-    domain: 'av',
-    isPreset: true,
-    updatedAt: 0,
-    code: `program LiquidTank "Liquid Tank Simulation"
-
-// Pure-math falling liquid simulation inside a glass border container.
-//   PP OFF -> crisp, simplistic flat solid-colored silhouette (air / wall / liquid)
-//   PP ON  -> separable thickness field, refraction, Beer-Lambert depth shading,
-//             animated caustics, Fresnel rim, aerated foam crest, & glass glow
-//   Audio  -> Minnaert bubble plinks + rising tank cavity pitch + splash turbulence
-
-init {
-  identity {
-    colorspace: RGB;
-    res: 640x360;
-    fps: 30;
-    duration: 6.0;
-    sr: 44100;
-  }
-  define {
-    param pour_x = 0.0 in [-1.15, 1.15] step 0.02;
-    param flow = 1.0 in [0.25, 2.0] step 0.05 exp(e);
-    param gravity = 2.6 in [1.0, 5.0] step 0.1;
-    param splash = 1.0 in [0.0, 1.8] step 0.05;
-    param caustics_amt = 0.85 in [0.0, 1.6] step 0.05;
-    param drain_mode = 1 in [0, 1] step 1;
-  }
-}
-
-process {
-  functions {
-    fn smin(a, b, k) = (a + b - sqrt((a - b) * (a - b) + k * k)) * 0.5;
-    fn hash1(n) = fract(sin(n * 127.1 + 311.7) * 43758.5453);
-    fn bounce_x(x0, vx, tau, xL, xR) = xL + (mod(mod(x0 - xL + vx * tau, 2.0 * (xR - xL)) + 2.0 * (xR - xL), 2.0 * (xR - xL)) <= (xR - xL) ? mod(mod(x0 - xL + vx * tau, 2.0 * (xR - xL)) + 2.0 * (xR - xL), 2.0 * (xR - xL)) : 2.0 * (xR - xL) - mod(mod(x0 - xL + vx * tau, 2.0 * (xR - xL)) + 2.0 * (xR - xL), 2.0 * (xR - xL)));
-    fn bubble_plink(tau, f0, decay) = tau >= 0.0 && tau < 0.35 ? sin(TAU * f0 * tau * (1.0 + 0.55 * tau)) * exp(-tau * decay) * smoothstep(0.0, 0.005, tau) : 0.0;
-  }
-
-  execute {
-    // Container inner walls (border acts directly as the tank!)
-    let xL = -1.62;
-    let xR = 1.62;
-    let yB = -0.86;
-    let yTop = 1.18;
-
-    // Seamless 6s fill-and-drain cycle (or continuous fill when drain_mode = 0)
-    let tc = drain_mode > 0.5 ? mod(t, 6.0) : clamp(t, 0.0, 6.0);
-    let drain_env = drain_mode > 0.5 ? smoothstep(4.85, 5.75, tc) : 0.0;
-    let pour_active = drain_mode > 0.5 ? (1.0 - smoothstep(4.55, 4.92, tc)) : 1.0;
-    let fill_t = clamp(tc, 0.0, 4.85);
-    let fill_frac = clamp((0.05 + fill_t * 0.175 * clamp(flow, 0.25, 2.0)) * (1.0 - drain_env), 0.03, 0.92);
-    let level_y = yB + fill_frac * 0.98;
-
-    // Slight natural lateral sway on falling stream + nozzle position
-    let spout_x = clamp(pour_x + sin(t * 2.0943951) * 0.08 * flow, xL + 0.18, xR - 0.18);
-
-    // 1. Rising liquid pool + impact crater + radiating capillary waves + wall slosh + meniscus
-    let dx_imp = abs(x - spout_x);
-    let crater = -0.075 * pour_active * flow * exp(-(dx_imp * dx_imp) * 28.0);
-    let crown = 0.068 * pour_active * splash * flow * exp(-((dx_imp - 0.17) * (dx_imp - 0.17)) * 34.0);
-    let ripples = 0.032 * pour_active * splash * sin(dx_imp * 16.0 - t * 11.5) * exp(-dx_imp * 1.15);
-    let slosh1 = 0.038 * (0.4 + 0.6 * fill_frac) * sin((x - xL) * 1.939 + t * 2.0943951) * sin(t * 3.1415926);
-    let slosh2 = 0.018 * cos((x - xL) * 3.878 - t * 4.18879);
-    let menL = 0.058 * exp(-max(0.0, x - xL) * 10.5);
-    let menR = 0.058 * exp(-max(0.0, xR - x) * 10.5);
-    let surf_y = level_y + crater + crown + ripples + slosh1 + slosh2 + menL + menR;
-    let d_pool = y - surf_y;
-
-    // 2. Falling liquid stream (conservation of flux: accelerates & narrows under gravity)
-    let fall_d = max(0.0, yTop - y);
-    let fall_spd = sqrt(1.4 + 2.0 * gravity * fall_d);
-    let stream_r = (0.115 * sqrt(flow) / sqrt(fall_spd / 1.18)) * (0.86 + 0.16 * sin(y * 14.0 + t * 18.0));
-    let stream_sway = spout_x + sin(y * 4.5 + t * 8.0) * 0.022 * fall_d * 0.5;
-    let in_fall = y > surf_y - 0.08 ? 0.0 : 1.0;
-    let d_stream = (abs(x - stream_sway) - max(0.012, stream_r)) + in_fall * 2.0 + (1.0 - pour_active) * 2.0;
-
-    // Smooth metaball liquid distance field
-    let d_liq = smin(d_pool, d_stream, 0.16);
-
-    // 3. 10 ballistic splash droplets + falling beads (gravity, elastic border bounce, velocity stretch)
-    for k = 0 to 9 {
-      let fk = k;
-      let period = 0.52 + hash1(fk + 1.3) * 0.42;
-      let tau = mod(t + hash1(fk + 4.7) * period, period);
-      let is_fall = k < 3 ? 1.0 : 0.0;
-
-      // Falling detached stream beads vs splash droplets ejected from impact crown
-      let vx_s = (hash1(fk + 9.2) - 0.5) * 2.35 * (0.55 + 0.55 * splash);
-      let vy_s = (0.95 + hash1(fk + 13.7) * 1.15) * (0.45 + 0.65 * splash);
-      let y_sp = level_y + 0.02 + vy_s * tau - 0.5 * gravity * tau * tau;
-      let x_sp = bounce_x(spout_x, vx_s, tau, xL + 0.04, xR - 0.04);
-
-      let y_fb = yTop - 0.5 * gravity * (tau * 1.15) * (tau * 1.15);
-      let x_fb = spout_x + (hash1(fk + 2.1) - 0.5) * 0.06;
-
-      let px = is_fall > 0.5 ? x_fb : x_sp;
-      let py = is_fall > 0.5 ? y_fb : y_sp;
-      let d_rad = (0.036 + hash1(fk + 17.4) * 0.032) * (is_fall > 0.5 ? sqrt(flow) * 1.15 : (0.55 + 0.5 * splash));
-      let d_active = (py >= yB + 0.01 && (is_fall > 0.5 ? py > level_y - 0.02 : true) && pour_active > 0.15) ? 0.0 : 2.0;
-
-      // Stretch droplet along vertical velocity for convincing liquid teardrop feel
-      let vy_cur = is_fall > 0.5 ? -gravity * tau : (vy_s - gravity * tau);
-      let stretch = clamp(1.0 + abs(vy_cur) * 0.32, 1.0, 2.2);
-      let dd = hypot(x - px, (y - py) / stretch) - d_rad + d_active;
-      d_liq = smin(d_liq, dd, 0.085);
-    }
-
-    // Clip liquid cleanly inside the container cavity
-    let d_in_wall = max(max(xL - x, x - xR), yB - y);
-    let inside_tank = d_in_wall <= 0.0 ? 1.0 : 0.0;
-    let wall_mask = smoothstep(-0.008, 0.008, d_in_wall);
-
-    // Subtle rising trapped air bubbles inside pool near impact zone
-    let b_mask = 0.0;
-    for b = 0 to 3 {
-      let fb = b;
-      let bper = 0.65 + hash1(fb + 31.1) * 0.5;
-      let btau = mod(t + hash1(fb + 41.9) * bper, bper);
-      let bx = spout_x + (hash1(fb + 52.3) - 0.5) * 0.72 + sin(btau * 11.0 + fb) * 0.035;
-      let by = level_y - 0.24 + btau * 0.42;
-      let br = 0.018 + hash1(fb + 61.7) * 0.016;
-      let bv = (by < surf_y - 0.03 && by > yB + 0.04 && pour_active > 0.2) ? smoothstep(br + 0.006, br - 0.004, hypot(x - bx, y - by)) : 0.0;
-      b_mask = max(b_mask, bv);
-    }
-
-    // Small top faucet nozzle framing the falling stream
-    let noz_w = 0.14 * sqrt(flow) + 0.05;
-    let noz = (y > 0.89 && abs(x - spout_x) < noz_w) ? 1.0 : 0.0;
-    let liq_mask = smoothstep(0.014, -0.012, d_liq) * inside_tank * (1.0 - b_mask * 0.88);
-    let solid_wall = max(wall_mask, noz);
-
-    // Pure simplistic solid colors for PP OFF:
-    //   Air = dark slate-navy (0.043, 0.071, 0.118)
-    //   Wall/Nozzle = matte steel-slate (0.20, 0.26, 0.34)
-    //   Liquid = flat solid cerulean blue (0.12, 0.64, 0.96)
-    let base_r = mix(0.043, 0.20, solid_wall);
-    let base_g = mix(0.071, 0.26, solid_wall);
-    let base_b = mix(0.118, 0.34, solid_wall);
-    R = mix(base_r, 0.12, liq_mask);
-    G = mix(base_g, 0.64, liq_mask);
-    B = mix(base_b, 0.96, liq_mask);
-
-    // ── Water-physics-driven Audio Synthesis ─────────────────────────
-    // 1. Rising air-column cavity resonance (empty tank ~290 Hz -> full ~960 Hz)
-    let cavity_f = 290.0 + fill_frac * 670.0;
-    let drain_whoosh = drain_env * (1.0 - drain_env) * 4.0;
-    let flow_sig = pour_active * clamp(flow, 0.25, 2.0);
-    let rush_mid = band_noise(t, cavity_f + 380.0, 520.0 + 360.0 * splash) * (0.20 * flow_sig + 0.16 * drain_whoosh);
-    let rush_air = band_noise(t, 2850.0 + 1200.0 * fill_frac, 1900.0) * (0.11 * flow_sig * (0.45 + 0.65 * splash));
-    let sub_body = band_noise(t, 165.0 + fill_frac * 95.0, 120.0) * (0.14 * flow_sig);
-
-    // 2. Minnaert bubble plinks synced to droplet impact periods
-    let plinks = 0.0;
-    for m = 0 to 5 {
-      let fm = m;
-      let mper = 0.36 + hash1(fm + 7.4) * 0.34;
-      let mtau = mod(t + hash1(fm + 19.2) * mper, mper);
-      // Higher pitch as tank fills and for smaller droplets
-      let f_minn = (380.0 + hash1(fm + 33.8) * 980.0) * (0.85 + 0.42 * fill_frac);
-      let dec = 16.0 + hash1(fm + 44.1) * 18.0;
-      plinks = plinks + bubble_plink(mtau, f_minn, dec) * (0.12 + 0.08 * hash1(fm + 55.6));
-    }
-    let water_snd = (rush_mid + rush_air + sub_body + plinks * (0.55 + 0.65 * splash) * flow_sig);
-    let clip_fade = smoothstep(0.0, 0.03, t) * (1.0 - smoothstep(5.90, 5.995, t));
-    output clamp(water_snd * clip_fade, -1.0, 1.0);
-  }
-}
-
-post {
-  kernel blur_k = k_gauss(4, 2.4);
-
-  // Stage 1-2: Fast separable 9x9 Gaussian thickness & dome curvature field
-  stage thickness_x blend {
-    out = convolve_x(orig, blur_k, "clamp");
-  }
-  stage thickness_y blend {
-    out = convolve_y(in, blur_k, "clamp");
-  }
-
-  // Stage 3: Full liquid shading, Beer-Lambert depth, caustics, Fresnel, foam & glass wall glow
-  stage water_shade blend {
-    let w_mask = smoothstep(0.30, 0.56, orig.b - orig.r);
-    let wall_m = smoothstep(0.09, 0.16, orig.r) * (1.0 - w_mask);
-    let air_m = clamp(1.0 - w_mask - wall_m, 0.0, 1.0);
-
-    // Smooth dome thickness & surface edge derived strictly from the solid silhouette
-    let thick = clamp((in.b - in.r) * 1.48, 0.0, 1.0);
-    let rim = clamp(1.0 - smoothstep(0.36, 0.96, thick), 0.0, 1.0) * w_mask;
-    let depth_t = clamp((1.0 - v) * 1.18 - 0.12, 0.0, 1.0);
-
-    // Beer-Lambert water absorption (crystal aqua top -> deep sapphire floor)
-    let shallow_c = rgb(0.18, 0.86, 0.98);
-    let deep_c = rgb(0.02, 0.19, 0.46);
-    let body_c = mix(shallow_c, deep_c, depth_t * (0.45 + 0.55 * thick));
-
-    // Animated underwater caustics concentrated inside the liquid body
-    let ca1 = caustics(x * 1.9, y * 1.9 - t * 0.35, t * 1.15, 3.0);
-    let ca2 = caustics(x * 2.8 + 0.4, y * 2.8 + t * 0.25, t * 0.85, 2.2);
-    let ca = clamp(ca1 * 0.65 + ca2 * 0.45, 0.0, 1.0) * caustics_amt;
-    let ca_floor = ca * (0.35 + 0.85 * depth_t) * w_mask;
-
-    // Fresnel grazing rim + subtle thin-film glint on droplets and crests
-    let fr = fresnel(clamp(1.0 - rim * 0.92, 0.0, 1.0), 0.04);
-    let irid = thin_film(310.0 + thick * 220.0, clamp(thick, 0.15, 1.0), 1.333);
-
-    // Aerated bright foam crest along the air-water boundary
-    let foam = w_mask * smoothstep(0.45, 0.86, 1.0 - abs(thick - 0.54) * 4.2);
-
-    // Backlit tank air + caustic bounce glow cast just outside the liquid
-    let air_grad = mix(rgb(0.025, 0.048, 0.088), rgb(0.075, 0.135, 0.225), clamp(1.0 - v, 0.0, 1.0));
-    let glow = rgb(0.09, 0.48, 0.78) * (clamp(in.b - in.r, 0.0, 1.0) * 0.55 * caustics_amt);
-    let air_c = air_grad + glow * (1.0 - wall_m);
-
-    // Shaded glass container border with diagonal reflection + wet inner rim
-    let sheen = smoothstep(0.18, 0.55, sin((u + v) * 4.2) * 0.5 + 0.5) * 0.10;
-    let wet_rim = wall_m * clamp(in.b - in.r, 0.0, 1.0) * 1.15;
-    let wall_c = rgb(0.16, 0.23, 0.33) + rgb(0.28, 0.42, 0.58) * sheen + rgb(0.14, 0.68, 0.92) * (wet_rim * 0.45 * (0.4 + 0.6 * ca));
-
-    let water_c = body_c
-      + rgb(0.32, 0.88, 1.0) * (ca_floor * 0.62)
-      + rgb(0.84, 0.97, 1.0) * (fr * 0.68 + foam * 0.52)
-      + irid * (rim * 0.18);
-
-    out = air_c * air_m + wall_c * wall_m + water_c * w_mask;
-  }
-
-  // Stage 4: Subtle optical refraction & prismatic dispersion around liquid edges
-  stage refract_glass blend {
-    out = mix(in, refract_post(in, orig, 0.012), 0.72);
-  }
-  stage optic_finish blend {
-    let vig = 1.0 - smoothstep(0.62, 1.48, hypot(u * 2.0 - 1.0, v * 2.0 - 1.0)) * 0.22;
-    out = mix(in, dispersion(in, 0.002, 0.0), 0.35) * vig;
-  }
-
-  // ── Glass-tank Audio Post DSP ────────────────────────────────────
-  stage tank_hpf blend {
-    out = highpass(sig, 68.0);
-  }
-  stage tank_lpf blend {
-    out = lowpass(sig, 5800.0);
-  }
-  stage glass_echo blend {
-    out = delay_echo(sig, 0.044, 0.24, 0.14);
-  }
-  stage tank_lim blend {
-    out = limiter(sig, 0.88);
-  }
-}
-
-render {
-  mode: av;
-  format: png;
-  clamp: true;
-}`,
+@render
+out=curve fmt=svg clamp=off`,
   },
 ];

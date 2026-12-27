@@ -284,8 +284,8 @@ export default function App() {
   const [samplesAvailable, setSamplesAvailable] = useState<boolean>(true);
   const [packVersion, setPackVersion] = useState<number>(0);
 
-  const [activeId, setActiveId] = useState<string | null>(PRESET_PROGRAMS[0].id);
-  const [openTabIds, setOpenTabIds] = useState<string[]>([PRESET_PROGRAMS[0].id]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [openTabIds, setOpenTabIds] = useState<string[]>([]);
   const [isAnimating, setIsAnimating] = useState<boolean>(true);
   const [paramsOpen, setParamsOpen] = useState<boolean>(false); // Collapsed by default
   const [paramValues, setParamValues] = useState<Record<string, number>>({});
@@ -2598,7 +2598,7 @@ export default function App() {
                     No file open
                   </h2>
                   <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                    All tabs are closed. Create a new Continuum source file or open one from your computer to begin.
+                    Create a new Continuum source file, open one from your computer, or pick a preset from the sidebar to begin.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
@@ -2898,43 +2898,17 @@ export default function App() {
               />
 
               {/* Output + Properties + Collapsible Parameters & Inspector (Right) */}
-              <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
-                <div className="flex-1 min-h-[220px]">
-                  <MediaViewport
-                    ref={viewportRef}
-                    executor={compiled.executor}
-                    fbmslProgram={fbmslProgram}
-                    domain={viewportDomain}
-                    programName={fbmslProgram?.name ?? activeProgram.name}
-                    renderConfig={sourceRenderConfig}
-                    params={currentParams}
-                    isAnimating={isAnimating}
-                    isLoadingCompiler={activePackStatus === 'loading'}
-                    isCompiling={isCompilingSwitch}
-                    loadingLabel={activeProgram.filename}
-                    suspended={prefs.viewMode !== 'studio'}
-                    inspectAnalysisActive={analysisActive}
-                    themeKey={`${prefs.theme}:${prefs.accent}`}
-                    onToggleAnimate={() => setIsAnimating((a) => !a)}
-                    onFieldMetrics={setFieldMetrics}
-                    onAudioMetrics={setAudioMetrics}
-                    onCurveMetrics={setCurveMetrics}
-                    onBackendChange={setRenderBackend}
-                    onExportOptionsChange={setExportOptions}
-                    onGlslSourceChange={setGlslSource}
-                    onTimeChange={handlePlayheadNormChange}
-                  />
-                </div>
-
-                <div className="shrink-0 max-h-[52%] overflow-y-auto">
-                  <OutputProperties
-                    domain={effectiveMediaKind}
-                    program={fbmslProgram}
-                    renderConfig={sourceRenderConfig}
-                    isStatic={isStaticProgram}
-                    backendLabel={renderBackend}
-                    hasAudio={Boolean(compiled.executor?.hasAudio)}
-                  />
+              {(() => {
+                const outputSidePanels = (
+                  <>
+                    <OutputProperties
+                      domain={effectiveMediaKind}
+                      program={fbmslProgram}
+                      renderConfig={sourceRenderConfig}
+                      isStatic={isStaticProgram}
+                      backendLabel={renderBackend}
+                      hasAudio={Boolean(compiled.executor?.hasAudio)}
+                    />
 
                   {/* Collapsible Parameters Drawer (Collapsed by default) */}
                   {fbmslProgram && paramCount > 0 && (
@@ -3175,8 +3149,51 @@ export default function App() {
                     themeKey={`${prefs.theme}:${prefs.accent}`}
                     onAnalysisActiveChange={setAnalysisActive}
                   />
-                </div>
-              </div>
+                  </>
+                );
+
+                return (
+                  <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+                    <div className="flex-1 min-h-[220px]">
+                      <MediaViewport
+                        ref={viewportRef}
+                        executor={compiled.executor}
+                        fbmslProgram={fbmslProgram}
+                        domain={viewportDomain}
+                        programName={fbmslProgram?.name ?? activeProgram.name}
+                        renderConfig={sourceRenderConfig}
+                        params={currentParams}
+                        isAnimating={isAnimating}
+                        isLoadingCompiler={activePackStatus === 'loading'}
+                        isCompiling={isCompilingSwitch}
+                        loadingLabel={activeProgram.filename}
+                        suspended={prefs.viewMode !== 'studio'}
+                        inspectAnalysisActive={analysisActive}
+                        themeKey={`${prefs.theme}:${prefs.accent}`}
+                        onToggleAnimate={() => setIsAnimating((a) => !a)}
+                        onFieldMetrics={setFieldMetrics}
+                        onAudioMetrics={setAudioMetrics}
+                        onCurveMetrics={setCurveMetrics}
+                        onBackendChange={setRenderBackend}
+                        onExportOptionsChange={setExportOptions}
+                        onGlslSourceChange={setGlslSource}
+                        onTimeChange={handlePlayheadNormChange}
+                        fullscreenSidebarContent={outputSidePanels}
+                        fullscreenSidebarAware={prefs.fullscreenSidebarAware}
+                        fullscreenSidebarWidth={prefs.fullscreenSidebarWidth}
+                        onFullscreenSidebarWidthChange={(w) => updatePrefs({ fullscreenSidebarWidth: w })}
+                        onToggleFullscreenSidebarAware={() =>
+                          updatePrefs({ fullscreenSidebarAware: !prefs.fullscreenSidebarAware })
+                        }
+                      />
+                    </div>
+
+                    <div className="shrink-0 max-h-[52%] overflow-y-auto">
+                      {outputSidePanels}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
         </main>

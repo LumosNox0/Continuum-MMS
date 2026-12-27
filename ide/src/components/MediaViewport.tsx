@@ -12,6 +12,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Columns2,
+  Download,
   Image as ImageIcon,
   Layers,
   Loader2,
@@ -20,8 +21,11 @@ import {
   MicOff,
   Minimize2,
   Music,
+  PanelRightClose,
+  PanelRightOpen,
   Pause,
   Play,
+  Radio,
   Repeat,
   RotateCcw,
   Sliders,
@@ -36,8 +40,12 @@ import {
   FbmslProgram,
   GlslPassSpec,
   MediaDomain,
+  analyzeDeterminismAndCost,
+  applySeamCrossfade,
   compileFbmslToGlsl,
   isFbmslProgramStatic,
+  programUsesStereoPost,
+  splitThreeBands,
 } from '@languages';
 import {
   AudioMetrics,
@@ -49,6 +57,7 @@ import {
   computeAudioBands,
 } from '../engine/mediaAnalysis';
 import { audioEngine } from '../engine/audioEngine';
+import { ContinuumStreamEngine, audioStreamEngine } from '../engine/audioStream';
 import {
   ExportFormatId,
   ExportResolutionOverride,
@@ -244,6 +253,11 @@ interface MediaViewportProps {
   onExportOptionsChange?: (opts: ExportOptionItem[]) => void;
   onGlslSourceChange?: (source: string | null) => void;
   onTimeChange?: (normT: number) => void;
+  fullscreenSidebarContent?: React.ReactNode;
+  fullscreenSidebarAware?: boolean;
+  fullscreenSidebarWidth?: number;
+  onFullscreenSidebarWidthChange?: (width: number) => void;
+  onToggleFullscreenSidebarAware?: () => void;
 }
 
 function readCssVar(name: string, fallback: string): string {
@@ -278,6 +292,11 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       onExportOptionsChange,
       onGlslSourceChange,
       onTimeChange,
+      fullscreenSidebarContent,
+      fullscreenSidebarAware = true,
+      fullscreenSidebarWidth,
+      onFullscreenSidebarWidthChange,
+      onToggleFullscreenSidebarAware,
     },
     ref
   ) => {
@@ -300,12 +319,19 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       asciiAtlases?: Array<{ id: number; rampKey: string; glyphCount: number; width: number; height: number; data: Uint8Array }>;
       kernelTextures?: GlslKernelTextureSpec[];
       passes?: GlslPassSpec[];
+      stateNames?: string[];
     } | null>(null);
     const usesFeedbackRef = useRef<boolean>(false);
     const readbackBufRef = useRef<Uint8ClampedArray | null>(null);
     const audioBufferRef = useRef<Float32Array | null>(null);
     const audioWetBufferRef = useRef<Float32Array | null>(null);
     const audioDryBufferRef = useRef<Float32Array | null>(null);
+    const audioWetLeftRef = useRef<Float32Array | null>(null);
+    const audioWetRightRef = useRef<Float32Array | null>(null);
+    const audioDryLeftRef = useRef<Float32Array | null>(null);
+    const audioDryRightRef = useRef<Float32Array | null>(null);
+    const audioActiveLeftRef = useRef<Float32Array | null>(null);
+    const audioActiveRightRef = useRef<Float32Array | null>(null);
     const audioKeyRef = useRef<string>('');
     const audioExecRef = useRef<CompiledExecutor | null>(null);
     const audioScopeDataRef = useRef<Float32Array>(new Float32Array(AUDIO_SCOPE_WIDTH * 2 * 4));
@@ -362,11 +388,26 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
     const [fxOpen, setFxOpen] = useState<boolean>(false);
     const [postFx, setPostFx] = useState<PostFxSettings>(DEFAULT_POST_FX);
     const [ppEnabled, setPpEnabled] = useState<boolean>(true);
+    const [seamCrossfade, setSeamCrossfade] = useState<boolean>(false);
+    const [streamMode, setStreamMode] = useState<boolean>(false);
+    const [stemsMenuOpen, setStemsMenuOpen] = useState<boolean>(false);
+    const [isStereoOutput, setIsStereoOutput] = useState<boolean>(false);
+    const [userAudioVersion, setUserAudioVersion] = useState<number>(0);
+    const stemsMenuRef = useRef<HTMLDivElement>(null);
+    const streamSupported = useMemo(() => ContinuumStreamEngine.isSupported(), []);
     const [userImageName, setUserImageName] = useState<string | null>(null);
     const [userAudioName, setUserAudioName] = useState<string | null>(null);
     const [micActive, setMicActive] = useState<boolean>(false);
     const [micError, setMicError] = useState<string | null>(null);
     const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+    const [fsSidebarOpen, setFsSidebarOpen] = useState<boolean>(false);
+    const [fsSidebarWidth, setFsSidebarWidth] = useState<number>(fullscreenSidebarWidth ?? 360);
+    const [isResizingFsSidebar, setIsResizingFsSidebar] = useState<boolean>(false);
+    useEffect(() => {
+      if (typeof fullscreenSidebarWidth === 'number' && !isResizingFsSidebar) {
+        setFsSidebarWidth(Math.max(260, Math.min(620, Math.round(fullscreenSidebarWidth))));
+      }
+    }, [fullscreenSidebarWidth, isResizingFsSidebar]);
     const [hidden, setHidden] = useState<boolean>(() => platform.lifecycle.isHidden());
     const [controlsVisible, setControlsVisible] = useState<boolean>(true);
 
@@ -601,6 +642,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       }
       const gpu = gpuRef.current;
       if (!gpu.isAvailable()) {
+        console.warn('[WebGL2] Context or vertex shader unavailable — using CPU 2D fallback.');
         gpuReadyRef.current = false;
         glslInfoRef.current = null;
         usesFeedbackRef.current = false;
@@ -610,6 +652,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       }
       const compiled = compileFbmslToGlsl(fbmslProgram);
       if (!compiled.success || !compiled.fragmentShader) {
+        console.warn('[WebGL2] GLSL compile failed — using CPU 2D fallback:', compiled.error);
         gpuReadyRef.current = false;
         glslInfoRef.current = null;
         usesFeedbackRef.current = false;
@@ -620,10 +663,12 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       onGlslSourceChange?.(compiled.fragmentShader);
       const isMultiPass = Boolean(compiled.usesMultiPass && compiled.passes && compiled.passes.length > 0);
       const fbFlag = Boolean(compiled.usesFeedback || isMultiPass);
+      const stateNames = compiled.stateNames ?? [];
       const linkRes = isMultiPass && compiled.passes
-        ? gpu.setPasses(compiled.passes, compiled.dryPassIndex ?? -1, compiled.asciiAtlases, compiled.kernelTextures)
-        : gpu.setShader(compiled.fragmentShader, compiled.paramNames, fbFlag);
+        ? gpu.setPasses(compiled.passes, compiled.dryPassIndex ?? -1, compiled.asciiAtlases, compiled.kernelTextures, stateNames)
+        : gpu.setShader(compiled.fragmentShader, compiled.paramNames, fbFlag, stateNames);
       if (!linkRes.ok) {
+        console.warn('[WebGL2] Shader link failed — using CPU 2D fallback:', linkRes.error);
         gpuReadyRef.current = false;
         glslInfoRef.current = null;
         usesFeedbackRef.current = false;
@@ -645,6 +690,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
         asciiAtlases: compiled.asciiAtlases,
         kernelTextures: compiled.kernelTextures,
         passes: compiled.passes,
+        stateNames,
       };
       audioScopeKeyRef.current = '';
       gpuReadyRef.current = true;
@@ -695,17 +741,21 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
         }
         userAudioBufRef.current = mono;
         userAudioSrRef.current = decoded.sampleRate;
+        executor?.setUserAudioSample?.(mono, decoded.sampleRate);
         setUserAudioName(file.name);
+        setUserAudioVersion((v) => v + 1);
         void ctx.close().catch(() => {});
       } catch {
         setUserAudioName(null);
       }
-    }, []);
+    }, [executor]);
 
     const handleClearUserAudio = useCallback(() => {
       userAudioBufRef.current = null;
+      executor?.setUserAudioSample?.(null, 44100);
       setUserAudioName(null);
-    }, []);
+      setUserAudioVersion((v) => v + 1);
+    }, [executor]);
 
     const handleToggleMic = useCallback(async () => {
       setMicError(null);
@@ -754,7 +804,34 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
     // Reset zoom/pan cleanly when changing programs or leaving fullscreen
     useEffect(() => {
       resetView();
+      if (!isFullscreen) {
+        setIsResizingFsSidebar(false);
+      }
     }, [fbmslProgram?.name, isFullscreen, resetView]);
+
+    const startFsSidebarResize = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const startX = e.clientX;
+      const startW = fsSidebarWidth;
+      let latestW = startW;
+      setIsResizingFsSidebar(true);
+      const onMove = (ev: PointerEvent) => {
+        const maxW = Math.max(300, Math.min(620, Math.floor(window.innerWidth * 0.6)));
+        latestW = Math.max(260, Math.min(maxW, startW + (startX - ev.clientX)));
+        setFsSidebarWidth(latestW);
+      };
+      const onUp = () => {
+        setIsResizingFsSidebar(false);
+        onFullscreenSidebarWidthChange?.(latestW);
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    }, [fsSidebarWidth, onFullscreenSidebarWidthChange]);
 
     const bumpControlsVisibility = useCallback(() => {
       setControlsVisible(true);
@@ -788,9 +865,75 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
     useEffect(() => {
       if ((!hasAudio || suspended || hidden) && audioPlaying) {
         audioEngine.stop();
+        audioStreamEngine.stop();
         setAudioPlaying(false);
       }
     }, [hasAudio, suspended, hidden, audioPlaying]);
+
+    useEffect(() => {
+      if (!stemsMenuOpen) return;
+      const onDown = (e: MouseEvent) => {
+        if (stemsMenuRef.current && !stemsMenuRef.current.contains(e.target as Node)) {
+          setStemsMenuOpen(false);
+        }
+      };
+      window.addEventListener('mousedown', onDown);
+      return () => window.removeEventListener('mousedown', onDown);
+    }, [stemsMenuOpen]);
+
+    // Sync loaded user WAV/MP3 sample buffer whenever executor swaps
+    useEffect(() => {
+      if (executor && typeof executor.setUserAudioSample === 'function') {
+        executor.setUserAudioSample(userAudioBufRef.current, userAudioSrRef.current);
+      }
+    }, [executor]);
+
+    const audioVerifierInfo = useMemo(() => {
+      if (!fbmslProgram || !hasAudio) return null;
+      try {
+        const rep = analyzeDeterminismAndCost(fbmslProgram);
+        const unwrappedDelay = rep.findings.some((d) => d.code === 'VERIFY_POST_DELAY_UNWRAPPED');
+        return { loopInfo: rep.audioLoopInfo, unwrappedDelay };
+      } catch {
+        return null;
+      }
+    }, [fbmslProgram, hasAudio]);
+
+    const activeBpm = useMemo(() => {
+      const pBpm = typeof params.bpm === 'number' && Number.isFinite(params.bpm)
+        ? params.bpm
+        : typeof params.tempo === 'number' && Number.isFinite(params.tempo)
+        ? params.tempo
+        : audioVerifierInfo?.loopInfo?.bpm ?? null;
+      return pBpm && pBpm >= 30 && pBpm <= 320 ? pBpm : null;
+    }, [params.bpm, params.tempo, audioVerifierInfo]);
+
+    const beatRuler = useMemo(() => {
+      if (!hasAudio || !activeBpm || loopDuration <= 0) return null;
+      const beatSec = 60 / activeBpm;
+      const totalBeats = loopDuration / beatSec;
+      if (totalBeats < 1 || totalBeats > 256) return null;
+      const barSec = beatSec * 4;
+      const totalBars = Math.ceil(loopDuration / barSec);
+      const bars: Array<{ bar: number; pct: number }> = [];
+      for (let b = 0; b < totalBars; b++) {
+        const t = b * barSec;
+        if (t <= loopDuration + 1e-4) {
+          bars.push({ bar: b + 1, pct: (t / loopDuration) * 100 });
+        }
+      }
+      const beats: number[] = [];
+      if (totalBeats <= 64) {
+        const wholeBeats = Math.floor(totalBeats + 1e-4);
+        for (let i = 1; i <= wholeBeats; i++) {
+          if (i % 4 !== 0) {
+            const pct = ((i * beatSec) / loopDuration) * 100;
+            if (pct < 99.5) beats.push(pct);
+          }
+        }
+      }
+      return { bpm: activeBpm, bars, beats, barCountExact: totalBeats / 4 };
+    }, [hasAudio, activeBpm, loopDuration]);
 
     const prevProgramKeyRef = useRef<string>(`${domain}:${programName}`);
     useEffect(() => {
@@ -801,6 +944,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
         setIsBaking(false);
         setBakePct(0);
         setLoopRange({ a: null, b: null });
+        setStemsMenuOpen(false);
         if (compareSnapshotRef.current) {
           compareSnapshotRef.current.width = 0;
           compareSnapshotRef.current.height = 0;
@@ -818,6 +962,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
         audioScopeKeyRef.current = '';
         if (audioPlaying) {
           audioEngine.stop();
+          audioStreamEngine.stop();
           setAudioPlaying(false);
         }
         timeRef.current = 0;
@@ -828,7 +973,14 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
 
     useEffect(() => {
       audioEngine.setVolume(volume);
+      audioStreamEngine.setVolume(volume);
     }, [volume]);
+
+    useEffect(() => {
+      if (streamMode && audioPlaying && audioStreamEngine.isPlaying()) {
+        audioStreamEngine.updateParams(params);
+      }
+    }, [streamMode, audioPlaying, params]);
 
     useEffect(() => {
       audioEngine.setPlaybackRate(playbackRate);
@@ -840,37 +992,66 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
         audioBufferRef.current = null;
         audioWetBufferRef.current = null;
         audioDryBufferRef.current = null;
+        audioWetLeftRef.current = null;
+        audioWetRightRef.current = null;
+        audioDryLeftRef.current = null;
+        audioDryRightRef.current = null;
+        audioActiveLeftRef.current = null;
+        audioActiveRightRef.current = null;
         audioKeyRef.current = '';
         audioExecRef.current = null;
         audioScopeKeyRef.current = '';
         audioStftDataRef.current = null;
+        setIsStereoOutput(false);
         setAudioSynthProgress(null);
         return;
       }
-      const nextKey = `${programName}:${srcDuration}:${srcSampleRate}:${JSON.stringify(params)}`;
+      const nextKey = `${programName}:${srcDuration}:${srcSampleRate}:${userAudioVersion}:${JSON.stringify(params)}`;
       const needsRender =
         audioExecRef.current !== executor ||
         audioKeyRef.current !== nextKey ||
         !audioWetBufferRef.current;
 
       const applyActiveBuffer = () => {
-        const activeBuf = ppEnabled ? audioWetBufferRef.current : audioDryBufferRef.current;
-        audioBufferRef.current = activeBuf;
-        if (activeBuf) {
-          onAudioMetrics(analyzeAudioBuffer(activeBuf, srcSampleRate));
+        const rawMono = ppEnabled ? audioWetBufferRef.current : audioDryBufferRef.current;
+        const rawL = ppEnabled ? audioWetLeftRef.current : audioDryLeftRef.current;
+        const rawR = ppEnabled ? audioWetRightRef.current : audioDryRightRef.current;
+        const useXf = seamCrossfade && srcSampleRate > 0;
+        const activeMono = rawMono ? (useXf ? applySeamCrossfade(rawMono, srcSampleRate, 20) : rawMono) : null;
+        const activeL = rawL && rawR ? (useXf ? applySeamCrossfade(rawL, srcSampleRate, 20) : rawL) : null;
+        const activeR = rawL && rawR ? (useXf ? applySeamCrossfade(rawR, srcSampleRate, 20) : rawR) : null;
+        audioBufferRef.current = activeMono;
+        audioActiveLeftRef.current = activeL;
+        audioActiveRightRef.current = activeR;
+        setIsStereoOutput(Boolean(activeL && activeR));
+        if (activeMono) {
+          onAudioMetrics(analyzeAudioBuffer(activeMono, srcSampleRate));
         }
         renderFrameFnRef.current?.(timeRef.current, true);
-        if (activeBuf && audioPlaying && audioEngine.isPlaying()) {
+        if (activeMono && audioPlaying && audioEngine.isPlaying()) {
           const resumeT = loopDuration > 0 ? audioEngine.getProgress() * loopDuration : timeRef.current;
-          audioEngine.play(
-            activeBuf,
-            srcSampleRate,
-            volume,
-            loopEnabledRef.current,
-            undefined,
-            resumeT,
-            playbackRateRef.current
-          );
+          if (activeL && activeR) {
+            audioEngine.playStereo(
+              activeL,
+              activeR,
+              srcSampleRate,
+              volume,
+              loopEnabledRef.current,
+              undefined,
+              resumeT,
+              playbackRateRef.current
+            );
+          } else {
+            audioEngine.play(
+              activeMono,
+              srcSampleRate,
+              volume,
+              loopEnabledRef.current,
+              undefined,
+              resumeT,
+              playbackRateRef.current
+            );
+          }
         }
       };
 
@@ -886,28 +1067,77 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       audioBufferRef.current = null;
       audioWetBufferRef.current = null;
       audioDryBufferRef.current = null;
+      audioWetLeftRef.current = null;
+      audioWetRightRef.current = null;
+      audioDryLeftRef.current = null;
+      audioDryRightRef.current = null;
+      audioActiveLeftRef.current = null;
+      audioActiveRightRef.current = null;
       audioScopeKeyRef.current = '';
       audioStftDataRef.current = null;
 
       let cancelled = false;
       let timerId: number | null = null;
       const total = Math.max(1, Math.floor(srcDuration * srcSampleRate));
+      const wantsStereo = Boolean(
+        (executor.hasStereo || (fbmslProgram && programUsesStereoPost(fbmslProgram))) &&
+          typeof executor.renderAudioStereoChunk === 'function' &&
+          typeof executor.applyAudioPostStereo === 'function'
+      );
       const dryBuf = new Float32Array(total);
+      const dryL = wantsStereo ? new Float32Array(total) : null;
+      const dryR = wantsStereo ? new Float32Array(total) : null;
       const hasChunked =
         typeof executor.renderAudioChunk === 'function' &&
         typeof executor.applyAudioPost === 'function';
 
-      if (!hasChunked || total <= 16384) {
+      const mixStereoToMono = (l: Float32Array, r: Float32Array): Float32Array => {
+        const m = new Float32Array(Math.min(l.length, r.length));
+        for (let i = 0; i < m.length; i++) m[i] = (l[i] + r[i]) * 0.5;
+        return m;
+      };
+
+      const finishSynthesis = () => {
+        if (cancelled) return;
+        if (wantsStereo && dryL && dryR) {
+          const wetPair = executor.hasAudioPost
+            ? executor.applyAudioPostStereo!(dryL, dryR, srcSampleRate, params)
+            : { left: dryL, right: dryR };
+          if (cancelled) return;
+          audioDryLeftRef.current = dryL;
+          audioDryRightRef.current = dryR;
+          audioWetLeftRef.current = wetPair.left;
+          audioWetRightRef.current = wetPair.right;
+          audioDryBufferRef.current = mixStereoToMono(dryL, dryR);
+          audioWetBufferRef.current = mixStereoToMono(wetPair.left, wetPair.right);
+        } else {
+          const wetBuf = executor.hasAudioPost
+            ? executor.applyAudioPost!(dryBuf, srcSampleRate, params)
+            : dryBuf;
+          if (cancelled) return;
+          audioDryLeftRef.current = null;
+          audioDryRightRef.current = null;
+          audioWetLeftRef.current = null;
+          audioWetRightRef.current = null;
+          audioDryBufferRef.current = dryBuf;
+          audioWetBufferRef.current = wetBuf;
+        }
+        audioScopeKeyRef.current = '';
+        audioStftDataRef.current = null;
+        setAudioSynthProgress(null);
+        applyActiveBuffer();
+      };
+
+      if ((!hasChunked && !wantsStereo) || total <= 16384) {
         // Fast path for tiny clips or legacy executors
         timerId = window.setTimeout(() => {
           if (cancelled) return;
-          if (hasChunked) {
+          if (wantsStereo && dryL && dryR) {
+            executor.renderAudioStereoChunk!(0, total, total, srcSampleRate, params, dryL, dryR);
+            finishSynthesis();
+          } else if (hasChunked) {
             executor.renderAudioChunk!(0, total, total, srcSampleRate, params, dryBuf);
-            const wetBuf = executor.hasAudioPost
-              ? executor.applyAudioPost!(dryBuf, srcSampleRate, params)
-              : dryBuf;
-            audioDryBufferRef.current = dryBuf;
-            audioWetBufferRef.current = wetBuf;
+            finishSynthesis();
           } else {
             const wetBuf = executor.renderAudioBuffer(total, srcSampleRate, params);
             const fallbackDry = executor.hasAudioPost
@@ -915,10 +1145,13 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
               : wetBuf;
             audioWetBufferRef.current = wetBuf;
             audioDryBufferRef.current = fallbackDry;
+            audioWetLeftRef.current = null;
+            audioWetRightRef.current = null;
+            audioDryLeftRef.current = null;
+            audioDryRightRef.current = null;
+            setAudioSynthProgress(null);
+            applyActiveBuffer();
           }
-          if (cancelled) return;
-          setAudioSynthProgress(null);
-          applyActiveBuffer();
         }, 0);
         return () => {
           cancelled = true;
@@ -938,7 +1171,11 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
         while (offset < total) {
           const remaining = total - offset;
           const n = Math.min(chunkSize, remaining);
-          executor.renderAudioChunk!(offset, n, total, srcSampleRate, params, dryBuf);
+          if (wantsStereo && dryL && dryR) {
+            executor.renderAudioStereoChunk!(offset, n, total, srcSampleRate, params, dryL, dryR);
+          } else {
+            executor.renderAudioChunk!(offset, n, total, srcSampleRate, params, dryBuf);
+          }
           offset += n;
           const elapsed = performance.now() - t0;
           if (elapsed >= 12) {
@@ -960,16 +1197,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
           timerId = window.setTimeout(step, 0);
           return;
         }
-        const wetBuf = executor.hasAudioPost
-          ? executor.applyAudioPost!(dryBuf, srcSampleRate, params)
-          : dryBuf;
-        if (cancelled) return;
-        audioDryBufferRef.current = dryBuf;
-        audioWetBufferRef.current = wetBuf;
-        audioScopeKeyRef.current = '';
-        audioStftDataRef.current = null;
-        setAudioSynthProgress(null);
-        applyActiveBuffer();
+        finishSynthesis();
       };
 
       timerId = window.setTimeout(step, 0);
@@ -978,7 +1206,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
         if (timerId !== null) window.clearTimeout(timerId);
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [executor, hasAudio, programName, params, srcDuration, srcSampleRate, ppEnabled]);
+    }, [executor, hasAudio, programName, params, srcDuration, srcSampleRate, ppEnabled, seamCrossfade, userAudioVersion, fbmslProgram]);
 
     // Render frames strictly at source-declared dimensions & aspect ratio
     useEffect(() => {
@@ -1192,6 +1420,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             !isStatic &&
             !isZoomedCamera &&
             !usesFeedbackRef.current &&
+            !executor.hasState &&
             !glslInfoRef.current?.usesPointer &&
             !glslInfoRef.current?.usesAudioScope &&
             !micActive &&
@@ -1232,6 +1461,10 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
 
           if (!skipDraw) {
             syncAudioScopeToGpu(gpuRef.current, currentTime);
+            const stateVals =
+              executor.hasState && executor.stepState
+                ? executor.stepState(currentTime, params, frameIdx, inter)
+                : executor.getStateValues?.();
             gpuRef.current.draw({
               width: srcWidth,
               height: srcHeight,
@@ -1262,6 +1495,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
               wheel: inter.wheel,
               keyNum: inter.keyNum,
               skipPost: !ppEnabledRef.current,
+              states: stateVals,
               params,
             });
             if (isStatic) {
@@ -1721,12 +1955,19 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
         const rangeEnd = lr.a !== null && lr.b !== null ? Math.max(lr.a, lr.b) : loopDuration;
         const hasRange = rangeEnd - rangeStart > 0.04;
 
-        if (hasAudio && audioPlaying && audioEngine.isPlaying() && loopDuration > 0) {
+        if (hasAudio && audioPlaying && audioStreamEngine.isPlaying() && loopDuration > 0) {
+          const syncedTime = audioStreamEngine.getProgress() * loopDuration;
+          timeRef.current = syncedTime;
+          renderFrame(syncedTime);
+          syncScrubberUi(syncedTime);
+        } else if (hasAudio && audioPlaying && audioEngine.isPlaying() && loopDuration > 0) {
           let syncedTime = audioEngine.getProgress() * loopDuration;
           if (hasRange && syncedTime >= rangeEnd) {
             if (loopEnabledRef.current) {
               syncedTime = rangeStart;
-              if (audioBufferRef.current) {
+              if (audioActiveLeftRef.current && audioActiveRightRef.current) {
+                audioEngine.playStereo(audioActiveLeftRef.current, audioActiveRightRef.current, srcSampleRate, volume, true, undefined, rangeStart, playbackRateRef.current);
+              } else if (audioBufferRef.current) {
                 audioEngine.play(audioBufferRef.current, srcSampleRate, volume, true, undefined, rangeStart, playbackRateRef.current);
               }
             } else {
@@ -1805,43 +2046,116 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       }
     }, [inspectAnalysisActive, executor, isStatic]);
 
+    const playActiveAudio = (offsetSec: number, loopFlag: boolean, onEnd?: () => void) => {
+      if (audioActiveLeftRef.current && audioActiveRightRef.current) {
+        audioEngine.playStereo(
+          audioActiveLeftRef.current,
+          audioActiveRightRef.current,
+          srcSampleRate,
+          volume,
+          loopFlag,
+          onEnd,
+          offsetSec,
+          playbackRateRef.current
+        );
+      } else if (audioBufferRef.current) {
+        audioEngine.play(
+          audioBufferRef.current,
+          srcSampleRate,
+          volume,
+          loopFlag,
+          onEnd,
+          offsetSec,
+          playbackRateRef.current
+        );
+      }
+    };
+
     const handleToggleAudio = () => {
       if (audioPlaying) {
         // Freeze exact synced timestamp before stopping audio so Pause holds both video & audio
-        if (loopDuration > 0 && audioEngine.isPlaying()) {
+        if (loopDuration > 0 && audioStreamEngine.isPlaying()) {
+          const pausedAt = audioStreamEngine.getProgress() * loopDuration;
+          timeRef.current = pausedAt;
+          setTime(pausedAt);
+        } else if (loopDuration > 0 && audioEngine.isPlaying()) {
           const pausedAt = audioEngine.getProgress() * loopDuration;
           timeRef.current = pausedAt;
           setTime(pausedAt);
         }
+        audioStreamEngine.stop();
         audioEngine.stop();
         setAudioPlaying(false);
         return;
       }
-      if (!audioBufferRef.current) return;
       let startAt = loopDuration > 0 ? timeRef.current % loopDuration : 0;
       if (!loopEnabledRef.current && loopDuration > 0 && timeRef.current >= loopDuration - 0.02) {
         startAt = 0;
         timeRef.current = 0;
         setTime(0);
       }
-      audioEngine.play(
-        audioBufferRef.current,
-        srcSampleRate,
-        volume,
-        loopEnabledRef.current,
-        () => setAudioPlaying(false),
-        startAt,
-        playbackRateRef.current
-      );
+      if (streamMode && streamSupported && executor) {
+        setAudioPlaying(true);
+        void audioStreamEngine
+          .start({
+            executor,
+            params,
+            durationSec: loopDuration,
+            volume,
+            loop: loopEnabledRef.current,
+            offsetSec: startAt,
+          })
+          .then((ok) => {
+            if (!ok) {
+              setAudioPlaying(false);
+            }
+          });
+        return;
+      }
+      if (!audioBufferRef.current) return;
+      playActiveAudio(startAt, loopEnabledRef.current, () => setAudioPlaying(false));
       setAudioPlaying(true);
+    };
+
+    const handleExportStem = async (stem: 'master' | 'low' | 'mid' | 'high' | 'all') => {
+      setStemsMenuOpen(false);
+      const rawMono = ppEnabled ? audioWetBufferRef.current : audioDryBufferRef.current;
+      const rawL = ppEnabled ? audioWetLeftRef.current : audioDryLeftRef.current;
+      const rawR = ppEnabled ? audioWetRightRef.current : audioDryRightRef.current;
+      const useXf = seamCrossfade && srcSampleRate > 0;
+      const applyXf = (b: Float32Array) => (useXf ? applySeamCrossfade(b, srcSampleRate, 20) : b);
+      const base = sanitizeBaseName(programName);
+      const hasStereoPair = Boolean(rawL && rawR && rawL.length === rawR.length);
+      const srcL = hasStereoPair ? applyXf(rawL!) : rawMono ? applyXf(rawMono) : null;
+      const srcR = hasStereoPair ? applyXf(rawR!) : undefined;
+      if (!srcL || srcL.length === 0) return;
+      const saveWav = async (suffix: string, l: Float32Array, r?: Float32Array) => {
+        const res = encodeWav(l, srcSampleRate, r);
+        await platform.files.saveFile({
+          filename: `${base}_${suffix}.${res.ext}`,
+          content: res.blob,
+          mime: res.mime,
+        });
+      };
+      if (stem === 'master') {
+        await saveWav('master', srcL, srcR);
+        return;
+      }
+      const bandsL = splitThreeBands(srcL, srcSampleRate, 220, 2600);
+      const bandsR = srcR ? splitThreeBands(srcR, srcSampleRate, 220, 2600) : null;
+      if (stem === 'low' || stem === 'all') await saveWav('bass', bandsL.low, bandsR?.low);
+      if (stem === 'mid' || stem === 'all') await saveWav('mid', bandsL.mid, bandsR?.mid);
+      if (stem === 'high' || stem === 'all') await saveWav('high', bandsL.high, bandsR?.high);
     };
 
     const handleResetTime = () => {
       if (hasAudio && audioPlaying) {
+        audioStreamEngine.stop();
         audioEngine.stop();
         setAudioPlaying(false);
       }
       gpuRef.current?.resetFeedback();
+      executor?.resetState?.();
       timeRef.current = 0;
       rafAccRef.current = 0;
       rafLastRef.current = performance.now();
@@ -1860,8 +2174,8 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       setTime(nextT);
       syncScrubberUi(nextT);
       renderFrameFnRef.current?.(nextT, true);
-      if (hasAudio && audioPlaying && audioBufferRef.current) {
-        audioEngine.play(audioBufferRef.current, srcSampleRate, volume, loopEnabledRef.current, () => setAudioPlaying(false), nextT, playbackRateRef.current);
+      if (hasAudio && audioPlaying && audioBufferRef.current && !audioStreamEngine.isPlaying()) {
+        playActiveAudio(nextT, loopEnabledRef.current, () => setAudioPlaying(false));
       }
     };
 
@@ -1979,8 +2293,8 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       renderFrameFnRef.current?.(clamped, !isScrubbingRef.current);
       if (!isScrubbingRef.current) {
         setTime(clamped);
-        if (hasAudio && audioPlaying && audioBufferRef.current) {
-          audioEngine.play(audioBufferRef.current, srcSampleRate, volume, loopEnabledRef.current, () => setAudioPlaying(false), clamped, playbackRateRef.current);
+        if (hasAudio && audioPlaying && audioBufferRef.current && !audioStreamEngine.isPlaying()) {
+          playActiveAudio(clamped, loopEnabledRef.current, () => setAudioPlaying(false));
         }
       }
     };
@@ -1996,8 +2310,8 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       renderFrameFnRef.current?.(t, true);
       const shouldResume = wasPlayingBeforeScrubRef.current;
       wasPlayingBeforeScrubRef.current = false;
-      if (hasAudio && shouldResume && audioBufferRef.current) {
-        audioEngine.play(audioBufferRef.current, srcSampleRate, volume, loopEnabledRef.current, () => setAudioPlaying(false), t, playbackRateRef.current);
+      if (hasAudio && shouldResume && audioBufferRef.current && !audioStreamEngine.isPlaying()) {
+        playActiveAudio(t, loopEnabledRef.current, () => setAudioPlaying(false));
       }
     };
 
@@ -2260,21 +2574,33 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
           (settings.rangeEnd !== null && settings.rangeEnd !== undefined);
         const clampedRange = clampRenderRange(settings.rangeStart, settings.rangeEnd, srcDuration);
 
-        const prepareAudioBuffer = (sliceToRange: boolean): { buf: Float32Array; sr: number } | null => {
-          const raw = applyAudioPost
+        const prepareAudioBuffer = (sliceToRange: boolean): { buf: Float32Array; right?: Float32Array; sr: number } | null => {
+          const rawL = applyAudioPost ? audioWetLeftRef.current : audioDryLeftRef.current;
+          const rawR = applyAudioPost ? audioWetRightRef.current : audioDryRightRef.current;
+          const hasPair = Boolean(rawL && rawR && rawL.length === rawR.length);
+          const raw = hasPair
+            ? rawL!
+            : applyAudioPost
             ? (audioWetBufferRef.current ?? audioBufferRef.current)
             : (audioDryBufferRef.current ?? audioBufferRef.current);
           if (!raw || raw.length === 0) return null;
-          let working = raw;
+          let workingL = seamCrossfade && srcSampleRate > 0 ? applySeamCrossfade(raw, srcSampleRate, 20) : raw;
+          let workingR = hasPair
+            ? seamCrossfade && srcSampleRate > 0
+              ? applySeamCrossfade(rawR!, srcSampleRate, 20)
+              : rawR!
+            : undefined;
           if (sliceToRange && hasExplicitRange && srcSampleRate > 0) {
-            const startIdx = Math.max(0, Math.min(raw.length - 1, Math.floor(clampedRange.start * srcSampleRate)));
-            const endIdx = Math.max(startIdx + 1, Math.min(raw.length, Math.ceil(clampedRange.end * srcSampleRate)));
-            working = raw.subarray(startIdx, endIdx);
+            const startIdx = Math.max(0, Math.min(workingL.length - 1, Math.floor(clampedRange.start * srcSampleRate)));
+            const endIdx = Math.max(startIdx + 1, Math.min(workingL.length, Math.ceil(clampedRange.end * srcSampleRate)));
+            workingL = workingL.subarray(startIdx, endIdx);
+            if (workingR) workingR = workingR.subarray(startIdx, endIdx);
           }
           if (effSampleRate !== srcSampleRate && effSampleRate > 0 && srcSampleRate > 0) {
-            working = resampleLinear(working, srcSampleRate, effSampleRate);
+            workingL = resampleLinear(workingL, srcSampleRate, effSampleRate);
+            if (workingR) workingR = resampleLinear(workingR, srcSampleRate, effSampleRate);
           }
-          return { buf: working, sr: effSampleRate };
+          return { buf: workingL, right: workingR, sr: effSampleRate };
         };
 
         // Pause live preview redraws and let the progress tray paint before GPU setup
@@ -2705,12 +3031,13 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
           } else if (format === 'wav') {
             const audio = prepareAudioBuffer(true);
             if (!audio) throw new Error('Audio buffer unavailable.');
+            const chLabel = audio.right ? 'Stereo' : 'Mono';
             job.update({
               status: 'encoding',
               progress: 60,
-              detail: hasAudioPostWork ? `Post · ${audio.sr} Hz` : `${audio.sr} Hz`,
+              detail: hasAudioPostWork ? `Post · ${chLabel} · ${audio.sr} Hz` : `${chLabel} · ${audio.sr} Hz`,
             });
-            const res = encodeWav(audio.buf, audio.sr);
+            const res = encodeWav(audio.buf, audio.sr, audio.right);
             const saved = await platform.files.saveFile({
               filename: `${base}.${res.ext}`,
               content: res.blob,
@@ -2720,14 +3047,16 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
           } else if (format === 'mp3') {
             const audio = prepareAudioBuffer(true);
             if (!audio) throw new Error('Audio buffer unavailable.');
-            const mp3Detail = hasAudioPostWork ? `Post · ${effMp3Bitrate} kbps` : `${effMp3Bitrate} kbps`;
+            const chLabel = audio.right ? 'Stereo' : 'Mono';
+            const mp3Detail = hasAudioPostWork ? `Post · ${chLabel} · ${effMp3Bitrate} kbps` : `${chLabel} · ${effMp3Bitrate} kbps`;
             job.update({ status: 'encoding', progress: 5, detail: mp3Detail });
             const res = await encodeMp3(
               audio.buf,
               audio.sr,
               effMp3Bitrate,
               (pct) => job.update({ status: 'encoding', progress: pct, detail: mp3Detail }),
-              job.signal
+              job.signal,
+              audio.right
             );
             const saved = await platform.files.saveFile({
               filename: `${base}.${res.ext}`,
@@ -3210,6 +3539,24 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
               </button>
             )}
 
+            {isFullscreen && fullscreenSidebarContent && (
+              <button
+                type="button"
+                onClick={() => setFsSidebarOpen((v) => !v)}
+                aria-expanded={fsSidebarOpen}
+                aria-label={fsSidebarOpen ? 'Hide fullscreen sidebar' : 'Show fullscreen sidebar'}
+                title={fsSidebarOpen ? 'Hide properties, parameters & inspector' : 'Show properties, parameters & inspector'}
+                className="flex items-center justify-center w-6 h-6 rounded border transition-colors shrink-0 cursor-pointer"
+                style={{
+                  backgroundColor: fsSidebarOpen ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                  borderColor: fsSidebarOpen ? 'var(--accent-primary)' : 'var(--border-strong)',
+                  color: fsSidebarOpen ? 'var(--accent-primary)' : '#f1f5f9',
+                }}
+              >
+                {fsSidebarOpen ? <PanelRightClose className="w-3 h-3" /> : <PanelRightOpen className="w-3 h-3" />}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setIsFullscreen((f) => !f)}
@@ -3227,7 +3574,8 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
           </div>
         </div>
 
-        {/* Aspect-Ratio-Preserving Output Stage */}
+        {/* Aspect-Ratio-Preserving Output Stage (+ Fullscreen Slideable Sidebar) */}
+        <div className={isFullscreen ? 'relative flex-1 min-h-0 flex overflow-hidden' : 'contents'}>
         <div
           ref={stageRef}
           onWheel={handleWheel}
@@ -3236,8 +3584,30 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
           onDoubleClick={() => isFullscreen && resetView()}
-          className={`relative flex-1 min-h-0 flex items-center justify-center p-4 overflow-hidden ${
-            isFullscreen ? (isDragging ? 'cursor-grabbing select-none' : 'cursor-grab select-none') : ''
+          style={
+            isFullscreen
+              ? {
+                  marginRight:
+                    fsSidebarOpen && fullscreenSidebarContent && fullscreenSidebarAware
+                      ? `${fsSidebarWidth}px`
+                      : '0px',
+                  padding:
+                    fsSidebarOpen && fullscreenSidebarContent && fullscreenSidebarAware
+                      ? '28px'
+                      : '20px',
+                  containerType: 'size',
+                  transitionProperty: isResizingFsSidebar ? 'none' : 'margin-right, padding',
+                  transitionDuration: isResizingFsSidebar ? '0ms' : '300ms',
+                  transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
+                }
+              : undefined
+          }
+          className={`relative flex-1 min-h-0 flex items-center justify-center overflow-hidden ${
+            isFullscreen
+              ? isDragging
+                ? 'cursor-grabbing select-none'
+                : 'cursor-grab select-none'
+              : 'p-4'
           }`}
         >
           {!executor ? (
@@ -3254,7 +3624,21 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
               </span>
             </div>
           ) : (
-            <div className="relative max-w-full max-h-full flex items-center justify-center">
+            <div
+              className="relative max-w-full max-h-full flex items-center justify-center"
+              style={
+                isFullscreen
+                  ? {
+                      aspectRatio: effectiveAudioView ? '16 / 9' : `${srcWidth} / ${srcHeight}`,
+                      width: `min(100cqw, calc(100cqh * ${
+                        effectiveAudioView ? 16 / 9 : srcWidth / Math.max(1, srcHeight)
+                      }))`,
+                      maxWidth: '100%',
+                      maxHeight: '100%',
+                    }
+                  : undefined
+              }
+            >
               <canvas
                 ref={glCanvasRef}
                 style={{
@@ -3265,7 +3649,11 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                   filter: ppEnabled ? buildCssFilterForPostFx(postFx) : undefined,
                   ...cssTransformStyle,
                 }}
-                className="max-w-full max-h-full w-auto h-auto rounded border object-contain"
+                className={
+                  isFullscreen
+                    ? 'w-full h-full rounded border object-contain'
+                    : 'max-w-full max-h-full w-auto h-auto rounded border object-contain'
+                }
               />
               <canvas
                 ref={canvasRef}
@@ -3277,7 +3665,11 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                   filter: ppEnabled ? buildCssFilterForPostFx(postFx) : undefined,
                   ...cssTransformStyle,
                 }}
-                className="max-w-full max-h-full w-auto h-auto rounded border object-contain"
+                className={
+                  isFullscreen
+                    ? 'w-full h-full rounded border object-contain'
+                    : 'max-w-full max-h-full w-auto h-auto rounded border object-contain'
+                }
               />
 
               {/* Non-destructive live vignette overlay */}
@@ -3378,7 +3770,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                 setControlsVisible(true);
                 if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
               }}
-              className={`absolute bottom-5 left-1/2 -translate-x-1/2 flex flex-wrap items-center gap-3 px-3.5 py-2 rounded-lg border backdrop-blur-md transition-opacity duration-200 max-w-[calc(100vw-2rem)] ${
+              className={`absolute bottom-5 left-1/2 -translate-x-1/2 flex flex-wrap md:flex-nowrap items-center gap-2 px-3 py-1.5 rounded-lg border backdrop-blur-md transition-opacity duration-200 max-w-[calc(100%-2rem)] ${
                 controlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
               }`}
               style={{
@@ -3412,31 +3804,56 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
               {/* Timeline Scrubber with RAM cache fill */}
               {!isStatic && (
                 <div className="flex items-center gap-2 min-w-[210px] sm:min-w-[270px]">
-                  <div className="relative flex-1 flex items-center h-4">
-                    {domain !== 'audio' && (
-                      <div className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 h-[4px] rounded overflow-hidden bg-white/15">
-                        <div
-                          ref={fullscreenCacheBarRef}
-                          className="h-full transition-[width] duration-150"
-                          style={{ width: '0%', backgroundColor: 'rgba(125, 211, 252, 0.45)' }}
-                        />
+                  <div className="relative flex-1 flex flex-col justify-center">
+                    {beatRuler && (
+                      <div className="pointer-events-none relative w-full h-3 mb-0.5 select-none">
+                        {beatRuler.beats.map((pct, i) => (
+                          <span
+                            key={`fs-bt-${i}`}
+                            className="absolute bottom-0 w-px h-1 bg-white/25"
+                            style={{ left: `${pct}%` }}
+                          />
+                        ))}
+                        {beatRuler.bars.map((b) => (
+                          <span
+                            key={`fs-bar-${b.bar}`}
+                            className="absolute bottom-0 flex flex-col items-start leading-none"
+                            style={{ left: `${b.pct}%` }}
+                          >
+                            <span className="font-mono-code text-[8px] text-sky-300/85 translate-x-0.5 -mb-0.5">
+                              {b.bar}
+                            </span>
+                            <span className="w-px h-1.5 bg-sky-300/60" />
+                          </span>
+                        ))}
                       </div>
                     )}
-                    <input
-                      ref={fullscreenScrubberInputRef}
-                      type="range"
-                      aria-label="Timeline scrubber"
-                      min={0}
-                      max={loopDuration}
-                      step={0.001}
-                      defaultValue={0}
-                      onPointerDown={handleScrubStart}
-                      onPointerUp={handleScrubEnd}
-                      onPointerCancel={handleScrubEnd}
-                      onBlur={handleScrubEnd}
-                      onChange={(e) => handleScrub(Number(e.target.value))}
-                      className={`continuum-slider relative z-10 w-full ${domain !== 'audio' ? 'continuum-slider-cached' : ''}`}
-                    />
+                    <div className="relative flex items-center h-4">
+                      {domain !== 'audio' && (
+                        <div className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 h-[4px] rounded overflow-hidden bg-white/15">
+                          <div
+                            ref={fullscreenCacheBarRef}
+                            className="h-full transition-[width] duration-150"
+                            style={{ width: '0%', backgroundColor: 'rgba(125, 211, 252, 0.45)' }}
+                          />
+                        </div>
+                      )}
+                      <input
+                        ref={fullscreenScrubberInputRef}
+                        type="range"
+                        aria-label="Timeline scrubber"
+                        min={0}
+                        max={loopDuration}
+                        step={0.001}
+                        defaultValue={0}
+                        onPointerDown={handleScrubStart}
+                        onPointerUp={handleScrubEnd}
+                        onPointerCancel={handleScrubEnd}
+                        onBlur={handleScrubEnd}
+                        onChange={(e) => handleScrub(Number(e.target.value))}
+                        className={`continuum-slider relative z-10 w-full ${domain !== 'audio' ? 'continuum-slider-cached' : ''}`}
+                      />
+                    </div>
                   </div>
                   <span
                     ref={fullscreenCacheReadoutRef}
@@ -3479,7 +3896,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                 >
                   Fit
                 </button>
-                <span className="hidden md:inline text-[10px] font-mono-code text-slate-400 pl-1">
+                <span className="hidden md:inline text-[10px] font-mono-code text-slate-400 pl-1 whitespace-nowrap shrink-0">
                   {useGpuZoom ? 'GPU Crisp' : 'Video Pan'}
                 </span>
               </div>
@@ -3502,8 +3919,112 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
               >
                 <span>PP</span>
               </button>
+
+              {/* Fullscreen Sidebar Toggle */}
+              {fullscreenSidebarContent && (
+                <button
+                  type="button"
+                  aria-expanded={fsSidebarOpen}
+                  aria-label={fsSidebarOpen ? 'Close fullscreen sidebar' : 'Open fullscreen sidebar'}
+                  onClick={() => setFsSidebarOpen((v) => !v)}
+                  title={fsSidebarOpen ? 'Close sidebar' : 'Open output properties, parameters & inspector'}
+                  className="flex items-center gap-1 px-2 h-7 rounded border font-mono-code text-[11px] font-medium cursor-pointer whitespace-nowrap transition-colors shrink-0"
+                  style={{
+                    backgroundColor: fsSidebarOpen ? 'var(--accent-soft)' : 'rgba(255, 255, 255, 0.08)',
+                    borderColor: fsSidebarOpen ? 'var(--accent-primary)' : 'rgba(255, 255, 255, 0.16)',
+                    color: fsSidebarOpen ? 'var(--accent-primary)' : '#e2e8f0',
+                  }}
+                >
+                  {fsSidebarOpen ? <PanelRightClose className="w-3.5 h-3.5" /> : <PanelRightOpen className="w-3.5 h-3.5" />}
+                  <span>Sidebar</span>
+                </button>
+              )}
             </div>
           )}
+        </div>
+
+        {/* Fullscreen Slideable & Resizable Right Sidebar */}
+        {isFullscreen && fullscreenSidebarContent && (
+          <aside
+            aria-label="Fullscreen output properties, parameters, and inspector"
+            aria-hidden={!fsSidebarOpen}
+            className={`absolute top-0 right-0 bottom-0 z-30 flex flex-col border-l shadow-2xl ${
+              fsSidebarOpen ? 'pointer-events-auto' : 'pointer-events-none'
+            }`}
+            style={{
+              width: `${fsSidebarWidth}px`,
+              maxWidth: '92vw',
+              backgroundColor: 'var(--bg-panel)',
+              borderColor: 'var(--border-strong)',
+              transform: fsSidebarOpen ? 'translateX(0)' : 'translateX(100%)',
+              transitionProperty: isResizingFsSidebar ? 'none' : 'transform',
+              transitionDuration: isResizingFsSidebar ? '0ms' : '300ms',
+              transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            }}
+          >
+            {/* Left Drag Handle */}
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize fullscreen sidebar"
+              title="Drag to resize · Double-click to reset width"
+              onPointerDown={startFsSidebarResize}
+              onDoubleClick={() => setFsSidebarWidth(360)}
+              className="absolute top-0 bottom-0 -left-1 w-2 cursor-col-resize z-40 hover:bg-[var(--accent-primary)]/40 transition-colors"
+            />
+            <div
+              className="shrink-0 flex items-center justify-between gap-2 px-3 h-9 border-b"
+              style={{
+                backgroundColor: 'var(--bg-header)',
+                borderColor: 'var(--border-subtle)',
+              }}
+            >
+              <span className="text-[11px] font-medium truncate" style={{ color: 'var(--text-primary)' }}>
+                Properties &amp; Inspector
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {onToggleFullscreenSidebarAware && (
+                  <button
+                    type="button"
+                    aria-pressed={fullscreenSidebarAware}
+                    aria-label="Toggle fullscreen sidebar awareness"
+                    title={
+                      fullscreenSidebarAware
+                        ? 'Sidebar awareness On (slides & scales view with margin) — click for overlay mode'
+                        : 'Sidebar awareness Off (overlay mode) — click to slide & scale view'
+                    }
+                    onClick={onToggleFullscreenSidebarAware}
+                    className="h-6 px-2 rounded border text-[10px] font-mono-code font-medium cursor-pointer transition-colors whitespace-nowrap"
+                    style={{
+                      backgroundColor: fullscreenSidebarAware ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                      borderColor: fullscreenSidebarAware ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                      color: fullscreenSidebarAware ? 'var(--accent-primary)' : 'var(--text-muted)',
+                    }}
+                  >
+                    {fullscreenSidebarAware ? 'Shift' : 'Overlay'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setFsSidebarOpen(false)}
+                  aria-label="Close fullscreen sidebar"
+                  title="Close sidebar"
+                  className="flex items-center justify-center w-6 h-6 rounded border cursor-pointer transition-colors"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto">
+              {fullscreenSidebarContent}
+            </div>
+          </aside>
+        )}
         </div>
 
         {/* Inline Transport & Timeline Scrubber for Standard Viewport */}
@@ -3639,49 +4160,83 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
               )}
             </div>
 
-            <div className="relative flex-1 min-w-[90px] flex items-center h-4">
-              {domain !== 'audio' && (
+            <div className="relative flex-1 min-w-[90px] flex flex-col justify-center">
+              {beatRuler && (
                 <div
-                  className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 h-[4px] rounded overflow-hidden"
-                  style={{ backgroundColor: 'var(--slider-track)' }}
+                  className="pointer-events-none relative w-full h-3 mb-0.5 select-none"
+                  title={`${Math.round(beatRuler.bpm)} BPM · ${beatRuler.barCountExact.toFixed(beatRuler.barCountExact % 1 === 0 ? 0 : 2)} bars`}
                 >
-                  <div
-                    ref={cacheBarRef}
-                    className="h-full transition-[width] duration-150"
-                    style={{
-                      width: '0%',
-                      backgroundColor: 'var(--accent-primary)',
-                      opacity: 0.42,
-                    }}
-                  />
-                  {loopRange.a !== null && loopRange.b !== null && loopDuration > 0 && (
-                    <div
-                      className="absolute inset-y-0"
-                      style={{
-                        left: `${(Math.min(loopRange.a, loopRange.b) / loopDuration) * 100}%`,
-                        width: `${(Math.abs(loopRange.b - loopRange.a) / loopDuration) * 100}%`,
-                        backgroundColor: '#10b981',
-                        opacity: 0.55,
-                      }}
+                  {beatRuler.beats.map((pct, i) => (
+                    <span
+                      key={`bt-${i}`}
+                      className="absolute bottom-0 w-px h-1"
+                      style={{ left: `${pct}%`, backgroundColor: 'var(--border-strong)' }}
                     />
-                  )}
+                  ))}
+                  {beatRuler.bars.map((b) => (
+                    <span
+                      key={`bar-${b.bar}`}
+                      className="absolute bottom-0 flex flex-col items-start leading-none"
+                      style={{ left: `${b.pct}%` }}
+                    >
+                      <span
+                        className="font-mono-code text-[8px] font-semibold translate-x-0.5 -mb-0.5"
+                        style={{ color: 'var(--accent-primary)', opacity: 0.85 }}
+                      >
+                        B{b.bar}
+                      </span>
+                      <span
+                        className="w-px h-1.5"
+                        style={{ backgroundColor: 'var(--accent-primary)', opacity: 0.65 }}
+                      />
+                    </span>
+                  ))}
                 </div>
               )}
-              <input
-                ref={scrubberInputRef}
-                type="range"
-                aria-label="Timeline scrubber"
-                min={0}
-                max={loopDuration}
-                step={0.001}
-                defaultValue={0}
-                onPointerDown={handleScrubStart}
-                onPointerUp={handleScrubEnd}
-                onPointerCancel={handleScrubEnd}
-                onBlur={handleScrubEnd}
-                onChange={(e) => handleScrub(Number(e.target.value))}
-                className={`continuum-slider relative z-10 w-full min-w-0 ${domain !== 'audio' ? 'continuum-slider-cached' : ''}`}
-              />
+              <div className="relative flex items-center h-4">
+                {domain !== 'audio' && (
+                  <div
+                    className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 h-[4px] rounded overflow-hidden"
+                    style={{ backgroundColor: 'var(--slider-track)' }}
+                  >
+                    <div
+                      ref={cacheBarRef}
+                      className="h-full transition-[width] duration-150"
+                      style={{
+                        width: '0%',
+                        backgroundColor: 'var(--accent-primary)',
+                        opacity: 0.42,
+                      }}
+                    />
+                    {loopRange.a !== null && loopRange.b !== null && loopDuration > 0 && (
+                      <div
+                        className="absolute inset-y-0"
+                        style={{
+                          left: `${(Math.min(loopRange.a, loopRange.b) / loopDuration) * 100}%`,
+                          width: `${(Math.abs(loopRange.b - loopRange.a) / loopDuration) * 100}%`,
+                          backgroundColor: '#10b981',
+                          opacity: 0.55,
+                        }}
+                      />
+                    )}
+                  </div>
+                )}
+                <input
+                  ref={scrubberInputRef}
+                  type="range"
+                  aria-label="Timeline scrubber"
+                  min={0}
+                  max={loopDuration}
+                  step={0.001}
+                  defaultValue={0}
+                  onPointerDown={handleScrubStart}
+                  onPointerUp={handleScrubEnd}
+                  onPointerCancel={handleScrubEnd}
+                  onBlur={handleScrubEnd}
+                  onChange={(e) => handleScrub(Number(e.target.value))}
+                  className={`continuum-slider relative z-10 w-full min-w-0 ${domain !== 'audio' ? 'continuum-slider-cached' : ''}`}
+                />
+              </div>
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
@@ -3715,6 +4270,106 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
               >
                 <span>PP</span>
               </button>
+
+              {hasAudio && (
+                <>
+                  <button
+                    type="button"
+                    aria-pressed={seamCrossfade}
+                    onClick={() => setSeamCrossfade((v) => !v)}
+                    title={
+                      audioVerifierInfo?.loopInfo && !audioVerifierInfo.loopInfo.isBarAligned
+                        ? `Apply 20ms equal-power loop seam crossfade · Note: ${audioVerifierInfo.loopInfo.bars.toFixed(2)} bars at ${audioVerifierInfo.loopInfo.bpm} BPM (try ${audioVerifierInfo.loopInfo.exactDuration.toFixed(2)}s)`
+                        : audioVerifierInfo?.unwrappedDelay
+                        ? 'Apply 20ms loop seam crossfade · Tip: delay_echo is unwrapped (use delay_wrap for seamless tails)'
+                        : 'Apply 20ms equal-power loop seam crossfade for click-free looping'
+                    }
+                    className="relative flex items-center gap-1 px-1.5 h-6 rounded border font-mono-code text-[10px] font-medium cursor-pointer whitespace-nowrap transition-colors shrink-0"
+                    style={{
+                      backgroundColor: seamCrossfade ? 'rgba(16, 185, 129, 0.16)' : 'var(--bg-surface)',
+                      borderColor: seamCrossfade ? 'rgba(16, 185, 129, 0.5)' : 'var(--border-strong)',
+                      color: seamCrossfade ? '#10b981' : 'var(--text-secondary)',
+                    }}
+                  >
+                    <span>XF</span>
+                    {Boolean((audioVerifierInfo?.loopInfo && !audioVerifierInfo.loopInfo.isBarAligned) || audioVerifierInfo?.unwrappedDelay) && (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full"
+                        style={{ backgroundColor: '#f59e0b' }}
+                      />
+                    )}
+                  </button>
+
+                  {streamSupported && (
+                    <button
+                      type="button"
+                      aria-pressed={streamMode}
+                      onClick={() => {
+                        if (audioPlaying) {
+                          audioEngine.stop();
+                          audioStreamEngine.stop();
+                          setAudioPlaying(false);
+                        }
+                        setStreamMode((v) => !v);
+                      }}
+                      title={streamMode ? 'Real-time AudioWorklet streaming enabled (live slider tweaks, instant start)' : 'Switch to real-time AudioWorklet streaming playback'}
+                      className="flex items-center gap-1 px-1.5 h-6 rounded border font-mono-code text-[10px] font-medium cursor-pointer whitespace-nowrap transition-colors shrink-0"
+                      style={{
+                        backgroundColor: streamMode ? 'rgba(14, 165, 233, 0.16)' : 'var(--bg-surface)',
+                        borderColor: streamMode ? 'rgba(14, 165, 233, 0.5)' : 'var(--border-strong)',
+                        color: streamMode ? '#0ea5e9' : 'var(--text-secondary)',
+                      }}
+                    >
+                      <Radio className="w-3 h-3" />
+                      <span className="hidden sm:inline">Live</span>
+                    </button>
+                  )}
+
+                  <div ref={stemsMenuRef} className="relative shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setStemsMenuOpen((v) => !v)}
+                      title={isStereoOutput ? 'Export Stereo Master or 3-band stems (Bass / Mid / High)' : 'Export Master or 3-band stems (Bass / Mid / High)'}
+                      className="flex items-center gap-1 px-1.5 h-6 rounded border font-mono-code text-[10px] font-medium cursor-pointer whitespace-nowrap transition-colors"
+                      style={{
+                        backgroundColor: stemsMenuOpen ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                        borderColor: stemsMenuOpen ? 'var(--accent-primary)' : 'var(--border-strong)',
+                        color: stemsMenuOpen ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                      }}
+                    >
+                      <Download className="w-3 h-3" />
+                      <span className="hidden sm:inline">Stems</span>
+                    </button>
+                    {stemsMenuOpen && (
+                      <div
+                        className="absolute right-0 bottom-8 z-50 min-w-[146px] rounded border shadow-lg py-1 font-mono-code text-[10px]"
+                        style={{
+                          backgroundColor: 'var(--bg-elevated, var(--bg-surface))',
+                          borderColor: 'var(--border-strong)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        {[
+                          { id: 'master' as const, label: isStereoOutput ? 'Master (Stereo WAV)' : 'Master (WAV)' },
+                          { id: 'low' as const, label: 'Bass (<220 Hz)' },
+                          { id: 'mid' as const, label: 'Mid (220–2.6k)' },
+                          { id: 'high' as const, label: 'High (>2.6 kHz)' },
+                          { id: 'all' as const, label: 'Export All 3 Bands' },
+                        ].map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => void handleExportStem(item.id)}
+                            className="w-full text-left px-2.5 py-1.5 hover:bg-white/10 cursor-pointer whitespace-nowrap"
+                          >
+                            {item.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
 
               {domain !== 'audio' && !usesFeedbackRef.current && (
                 <button

@@ -613,6 +613,98 @@ export const SCALAR_FUNCTIONS: Record<string, { minArgs: number; maxArgs: number
       return clamp(x * (1 - p) + y * p, -1, 1);
     },
   },
+  // Richer synthesis & musical arrangement primitives
+  acid_saw: {
+    minArgs: 1,
+    maxArgs: 3,
+    fn: (phase, cutoff = 0.45, res = 0.65) => {
+      const p = fract(phase / (Math.PI * 2));
+      const base = 2 * p - 1;
+      const c = clamp(cutoff, 0.05, 1.0);
+      const q = clamp(res, 0, 1.0);
+      // Resonant ringing harmonic peak shaped by filter cutoff & Q
+      const harm = 1 + c * 11;
+      const ring = Math.sin(Math.PI * 2 * p * harm) * Math.exp(-p * (3.2 - q * 1.9)) * q * 0.95;
+      return Math.tanh((base * (0.45 + c * 0.65) + ring) * (1.2 + q * 0.8));
+    },
+  },
+  karplus: {
+    minArgs: 2,
+    maxArgs: 4,
+    fn: (tau, freq, damping = 0.55, brightness = 0.7) => {
+      if (tau < 0 || tau > 4.0) return 0;
+      const f = Math.max(30, Math.min(4000, freq));
+      const d = clamp(damping, 0.05, 1.0);
+      const b = clamp(brightness, 0.05, 1.0);
+      // Deterministic physical plucked string harmonic stack (faster high-harmonic damping)
+      const atk = 1 - Math.exp(-tau * 900);
+      let acc = 0;
+      for (let h = 1; h <= 6; h++) {
+        const stretch = 1 + 0.00045 * h * h;
+        const decay = Math.exp(-tau * (1.2 + d * 3.8 + h * (1.1 + (1 - b) * 2.6)));
+        const amp = Math.pow(h, -(1.15 - b * 0.42));
+        acc += Math.sin(Math.PI * 2 * f * h * stretch * tau + h * 0.37) * decay * amp;
+      }
+      // Subtle pick transient burst at attack
+      const pick = Math.exp(-tau * 220) * whiteNoiseInt(Math.floor(tau * 18000)) * 0.28 * b;
+      return (acc * 0.42 + pick) * atk;
+    },
+  },
+  section_at: {
+    minArgs: 2,
+    maxArgs: 3,
+    fn: (t, bpm, barsPerSection = 4) => {
+      const safeBpm = Math.max(30, Math.min(300, bpm));
+      const barSec = (60 / safeBpm) * 4;
+      const len = Math.max(1, barsPerSection) * barSec;
+      return Math.floor(Math.max(0, t) / len);
+    },
+  },
+  scale_note: {
+    minArgs: 2,
+    maxArgs: 3,
+    fn: (scaleIdx, degree, rootMidi = 60) => {
+      // Scale intervals selected by numeric index (compile-time string names resolved in namedArgs/executor)
+      const scales = [
+        [0, 2, 4, 5, 7, 9, 11], // 0: major
+        [0, 2, 3, 5, 7, 8, 10], // 1: minor
+        [0, 1, 3, 5, 7, 8, 10], // 2: phrygian
+        [0, 2, 3, 5, 7, 9, 10], // 3: dorian
+        [0, 3, 5, 7, 10],       // 4: minor pentatonic
+        [0, 2, 3, 5, 7, 8, 11], // 5: harmonic minor
+        [0, 2, 3, 7, 8],        // 6: hirajoshi
+      ];
+      const sc = scales[Math.abs(Math.round(scaleIdx)) % scales.length];
+      const d = Math.round(degree);
+      const oct = Math.floor(d / sc.length);
+      const step = ((d % sc.length) + sc.length) % sc.length;
+      return rootMidi + oct * 12 + sc[step];
+    },
+  },
+  chord_hz: {
+    minArgs: 2,
+    maxArgs: 3,
+    fn: (chordIdx, voiceIdx, rootMidi = 60) => {
+      const chords = [
+        [0, 4, 7],        // 0: maj
+        [0, 3, 7],        // 1: min
+        [0, 4, 7, 11],    // 2: maj7
+        [0, 3, 7, 10],    // 3: min7
+        [0, 3, 7, 10, 14],// 4: min9
+        [0, 4, 7, 10],    // 5: dom7
+        [0, 3, 6],        // 6: dim
+        [0, 5, 7],        // 7: sus4
+        [0, 7, 12],       // 8: power
+      ];
+      const ch = chords[Math.abs(Math.round(chordIdx)) % chords.length];
+      const v = Math.floor(voiceIdx);
+      const oct = Math.floor(v / ch.length);
+      const step = ((v % ch.length) + ch.length) % ch.length;
+      const midi = rootMidi + oct * 12 + ch[step];
+      return 440 * Math.pow(2, (clamp(midi, -24, 148) - 69) / 12);
+    },
+  },
+  sample_audio: { minArgs: 1, maxArgs: 3, fn: () => 0 },
 };
 
 export const OUTPUT_CONSTRUCTORS: Record<string, { arity: number[]; domain: 'field' | 'curve' | 'vector' }> = {
@@ -631,6 +723,8 @@ export const OUTPUT_CONSTRUCTORS: Record<string, { arity: number[]; domain: 'fie
   thin_film: { arity: [2, 3], domain: 'field' },
   polar: { arity: [2], domain: 'curve' },
   stroke: { arity: [3, 6, 7], domain: 'curve' },
+  stereo: { arity: [2], domain: 'vector' },
+  pan: { arity: [2], domain: 'vector' },
 };
 
 export const DOMAIN_BUILTINS: Record<'field' | 'audio' | 'curve' | 'av', string[]> = {
@@ -775,8 +869,28 @@ export const STDLIB_DOCS: StdlibFnDoc[] = [
   { name: 'highpass', signature: 'highpass(sig, cutoffHz)', category: 'Post', description: 'One-pole high-pass audio post filter.' },
   { name: 'bandpass', signature: 'bandpass(sig, centerHz, q?)', category: 'Post', description: 'Resonant band-pass audio post filter.' },
   { name: 'delay_echo', signature: 'delay_echo(sig, delaySec, feedback, mix?)', category: 'Post', description: 'Feedback delay/echo audio post effect.' },
+  { name: 'delay_wrap', signature: 'delay_wrap(sig, delaySec, feedback?, mix?)', category: 'Post', description: 'Loop-wrapped circular feedback delay for seamless loops.' },
+  { name: 'delay_sync', signature: 'delay_sync(sig, division, bpm?, feedback?, mix?, wrap?)', category: 'Post', description: 'Tempo-synced delay ("1/4", "1/8d", "1/8t", "1/16") with optional wrap.' },
+  { name: 'ping_pong', signature: 'ping_pong(sig, delaySec, feedback?, mix?, wrap?)', category: 'Post', description: 'True stereo L/R bouncing feedback delay.' },
+  { name: 'reverb', signature: 'reverb(sig, roomSize?, damping?, mix?, wrap?)', category: 'Post', description: 'Algorithmic stereo reverb (4 damped combs + 2 allpasses).' },
+  { name: 'chorus', signature: 'chorus(sig, rateHz?, depthMs?, mix?)', category: 'Post', description: 'Lush modulated stereo chorus effect.' },
+  { name: 'flanger', signature: 'flanger(sig, rateHz?, depthMs?, feedback?, mix?)', category: 'Post', description: 'Short modulated comb flanger.' },
+  { name: 'phaser', signature: 'phaser(sig, rateHz?, feedback?, mix?)', category: 'Post', description: '4-stage LFO-swept allpass phaser.' },
+  { name: 'sidechain', signature: 'sidechain(sig, bpm?, depth?, releaseMs?)', category: 'Post', description: 'Tempo-synced rhythmic sidechain ducking compressor.' },
+  { name: 'stereo_width', signature: 'stereo_width(sig, width?)', category: 'Post', description: 'Mid/Side stereo widener (0=mono, 1=normal, >1=wide).' },
+  { name: 'ladder_lp', signature: 'ladder_lp(sig, cutoffHz?, resonance?, modHz?, modDepth?)', category: 'Post', description: '4-pole resonant 303/ladder lowpass filter with LFO modulation.' },
+  { name: 'svf_lp', signature: 'svf_lp(sig, cutoffHz?, q?, modHz?, modDepth?)', category: 'Post', description: 'Resonant state-variable lowpass filter with optional cutoff sweep.' },
+  { name: 'seam_crossfade', signature: 'seam_crossfade(sig, fadeMs?)', category: 'Post', description: 'Equal-power loop-seam crossfade for click-free loops.' },
   { name: 'saturate', signature: 'saturate(sig, drive?)', category: 'Post', description: 'Normalized tanh harmonic saturation waveshaper.' },
   { name: 'limiter', signature: 'limiter(sig, ceiling?)', category: 'Post', description: 'Soft-knee peak limiter.' },
+  { name: 'stereo', signature: 'stereo(left, right)', category: 'Output', description: 'Emit true stereo L/R audio sample pair.' },
+  { name: 'pan', signature: 'pan(sig, pos)', category: 'Synthesis', description: 'Equal-power stereo panner (-1 = left, 0 = center, +1 = right).' },
+  { name: 'acid_saw', signature: 'acid_saw(phase, cutoff?, res?)', category: 'Synthesis', description: 'Resonant 303/ladder-flavored sawtooth oscillator.' },
+  { name: 'karplus', signature: 'karplus(tau, freq, damping?, brightness?)', category: 'Synthesis', description: 'Deterministic Karplus-Strong plucked string synthesizer.' },
+  { name: 'scale_note', signature: 'scale_note(scale, degree, rootMidi?)', category: 'Synthesis', description: 'MIDI note from scale index (0=maj,1=min,2=phrygian,3=dorian,4=pent,5=harmMin,6=hirajoshi).' },
+  { name: 'chord_hz', signature: 'chord_hz(chord, voiceIdx, rootMidi?)', category: 'Synthesis', description: 'Frequency (Hz) for chord voicing (0=maj,1=min,2=maj7,3=min7,4=min9,5=dom7,6=dim,7=sus4,8=power).' },
+  { name: 'section_at', signature: 'section_at(t, bpm, barsPerSection?)', category: 'Synthesis', description: 'Current integer arrangement section index for multi-bar songs.' },
+  { name: 'sample_audio', signature: 'sample_audio(t, pitch?, loop?)', category: 'Synthesis', description: 'Sample loaded WAV/MP3 audio track with pitch shift & optional loop.' },
   // Optics & physical transport
   { name: 'spectrum', signature: 'spectrum(nm)', category: 'Palette', description: 'Visible wavelength [380..780 nm] to RGB spectral color.' },
   { name: 'thin_film', signature: 'thin_film(thicknessNm, cosTheta, ior?)', category: 'Palette', description: 'Optical thin-film interference RGB color (soap bubbles, oil slicks).' },

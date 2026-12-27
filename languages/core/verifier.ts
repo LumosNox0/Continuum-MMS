@@ -15,6 +15,13 @@ export interface VerifierFinding {
   suggestion?: string;
 }
 
+export interface AudioLoopInfo {
+  bpm: number;
+  bars: number;
+  exactDuration: number;
+  isBarAligned: boolean;
+}
+
 export interface VerifierReport {
   loopStatus: 'static' | 'seamless' | 'non-seamless';
   estimatedAluOps: number;
@@ -22,6 +29,7 @@ export interface VerifierReport {
   estimatedLoopMaxIters: number;
   costTier: 'Light' | 'Moderate' | 'Heavy' | 'Very Heavy';
   findings: VerifierFinding[];
+  audioLoopInfo?: AudioLoopInfo;
 }
 
 export function analyzeDeterminismAndCost(program: FbmslProgram): VerifierReport {
@@ -274,12 +282,54 @@ export function analyzeDeterminismAndCost(program: FbmslProgram): VerifierReport
       ? 'Heavy'
       : 'Very Heavy';
 
+  // Audio seamless-loop static checks (bar alignment, raw-t phase drift, unwrapped post delay)
+  let audioLoopInfo: AudioLoopInfo | undefined;
+  const isAudioProgram = program.render.mode === 'audio' || program.render.mode === 'av';
+  const bpmParam = program.init.params.find((p) => p.name.toLowerCase() === 'bpm' || p.name.toLowerCase() === 'tempo');
+  const dur = program.init.identity.duration;
+  if (bpmParam && bpmParam.defaultValue > 0 && dur > 0) {
+    const bpm = bpmParam.defaultValue;
+    const bars = (dur * bpm) / (60 * 4);
+    const nearestBars = Math.max(1, Math.round(bars));
+    const exactDuration = (nearestBars * 60 * 4) / bpm;
+    const isBarAligned = Math.abs(bars - nearestBars) < 0.015;
+    audioLoopInfo = {
+      bpm,
+      bars: Number(bars.toFixed(2)),
+      exactDuration: Number(exactDuration.toFixed(3)),
+      isBarAligned,
+    };
+    if (isAudioProgram && !isBarAligned) {
+      addFinding({
+        severity: 'warning',
+        code: 'VERIFY_LOOP_BAR_MISMATCH',
+        message: `Duration (${dur}s) is ${bars.toFixed(2)} bars at ${bpm} BPM (not a whole number of bars).`,
+        suggestion: `Set duration to ${exactDuration.toFixed(3)}s for an exact ${nearestBars}-bar seamless loop.`,
+      });
+    }
+  }
+  if (isAudioProgram && program.post?.present) {
+    const hasUnwrappedDelay = program.post.items.some((item) => {
+      const ops = item.kind === 'stage' ? item.operations ?? [] : item.op ? [item.op] : [];
+      return ops.some((op) => op.expr.type === 'call' && op.expr.name === 'delay_echo');
+    });
+    if (hasUnwrappedDelay) {
+      addFinding({
+        severity: 'info',
+        code: 'VERIFY_POST_DELAY_UNWRAPPED',
+        message: 'delay_echo() does not wrap wet tails across the loop boundary.',
+        suggestion: 'Use delay_wrap() or delay_sync(..., wrap=1) for seamless looping echoes.',
+      });
+    }
+  }
+
   return {
     loopStatus,
     estimatedAluOps: Math.round(aluOps),
     estimatedTextureTaps: Math.round(texTaps),
     estimatedLoopMaxIters: loopMaxIters,
     costTier,
-    findings: findings.slice(0, 12),
+    findings: findings.slice(0, 14),
+    audioLoopInfo,
   };
 }

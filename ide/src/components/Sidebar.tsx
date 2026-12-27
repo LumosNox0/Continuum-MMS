@@ -287,7 +287,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const userFiles = useMemo(() => programs.filter((p) => !p.isPreset), [programs]);
   const scratchFiles = useMemo(() => userFiles.filter((p) => !p.diskPath), [userFiles]);
-  const presetFiles = useMemo(() => programs.filter((p) => Boolean(p.isPreset)), [programs]);
+  const presetFiles = useMemo(
+    () =>
+      programs
+        .filter((p) => Boolean(p.isPreset))
+        .sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' })),
+    [programs]
+  );
   const activeDiskPath = useMemo(
     () => userFiles.find((p) => p.id === activeId)?.diskPath ?? null,
     [userFiles, activeId]

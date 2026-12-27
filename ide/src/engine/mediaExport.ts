@@ -39,12 +39,17 @@ export function resampleLinear(
   return out;
 }
 
-export function encodeWav16Bit(samples: Float32Array, sampleRate: number): Blob {
-  const numChannels = 1;
+export function encodeWav16Bit(
+  samples: Float32Array,
+  sampleRate: number,
+  rightChannel?: Float32Array
+): Blob {
+  const isStereo = Boolean(rightChannel && rightChannel.length >= samples.length);
+  const numChannels = isStereo ? 2 : 1;
   const bitsPerSample = 16;
   const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
   const blockAlign = (numChannels * bitsPerSample) / 8;
-  const dataSize = samples.length * 2;
+  const dataSize = samples.length * numChannels * 2;
   const buffer = new ArrayBuffer(44 + dataSize);
   const view = new DataView(buffer);
 
@@ -69,10 +74,20 @@ export function encodeWav16Bit(samples: Float32Array, sampleRate: number): Blob 
   view.setUint32(40, dataSize, true);
 
   let offset = 44;
-  for (let i = 0; i < samples.length; i++) {
-    const s = Math.max(-1, Math.min(1, samples[i]));
-    view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
-    offset += 2;
+  if (isStereo && rightChannel) {
+    for (let i = 0; i < samples.length; i++) {
+      const l = Math.max(-1, Math.min(1, samples[i]));
+      const r = Math.max(-1, Math.min(1, rightChannel[i]));
+      view.setInt16(offset, l < 0 ? l * 0x8000 : l * 0x7fff, true);
+      view.setInt16(offset + 2, r < 0 ? r * 0x8000 : r * 0x7fff, true);
+      offset += 4;
+    }
+  } else {
+    for (let i = 0; i < samples.length; i++) {
+      const s = Math.max(-1, Math.min(1, samples[i]));
+      view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+      offset += 2;
+    }
   }
 
   return new Blob([buffer], { type: 'audio/wav' });
@@ -147,7 +162,8 @@ export async function encodeMp3(
   sampleRate: number,
   kbps = 320,
   onProgress?: (pct: number) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  rightChannel?: Float32Array
 ): Promise<ExportResult> {
   const validRates = [8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000];
   let encSr = sampleRate;
@@ -157,28 +173,38 @@ export async function encodeMp3(
     );
   }
 
-  const pcmSrc = resampleLinear(samples, sampleRate, encSr);
+  const isStereo = Boolean(rightChannel && rightChannel.length >= samples.length);
+  const pcmL = resampleLinear(samples, sampleRate, encSr);
+  const pcmR = isStereo && rightChannel ? resampleLinear(rightChannel, sampleRate, encSr) : null;
 
-  const int16 = new Int16Array(pcmSrc.length);
-  for (let i = 0; i < pcmSrc.length; i++) {
-    const s = Math.max(-1, Math.min(1, pcmSrc[i]));
-    int16[i] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff);
-  }
+  const toInt16 = (arr: Float32Array) => {
+    const out = new Int16Array(arr.length);
+    for (let i = 0; i < arr.length; i++) {
+      const s = Math.max(-1, Math.min(1, arr[i]));
+      out[i] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff);
+    }
+    return out;
+  };
+  const int16L = toInt16(pcmL);
+  const int16R = pcmR ? toInt16(pcmR) : null;
 
-  const encoder = new Mp3Encoder(1, encSr, kbps);
+  const encoder = new Mp3Encoder(int16R ? 2 : 1, encSr, kbps);
   const chunks: Uint8Array[] = [];
   const blockSize = 1152;
   let lastYield = typeof performance !== 'undefined' ? performance.now() : 0;
-  for (let i = 0; i < int16.length; i += blockSize) {
+  for (let i = 0; i < int16L.length; i += blockSize) {
     if (signal?.aborted) {
       throw new DOMException('Export cancelled.', 'AbortError');
     }
-    const chunk = int16.subarray(i, Math.min(int16.length, i + blockSize));
-    const buf = encoder.encodeBuffer(chunk);
+    const end = Math.min(int16L.length, i + blockSize);
+    const chunkL = int16L.subarray(i, end);
+    const buf = int16R
+      ? encoder.encodeBuffer(chunkL, int16R.subarray(i, end))
+      : encoder.encodeBuffer(chunkL);
     if (buf.length > 0) chunks.push(new Uint8Array(buf));
     const now = typeof performance !== 'undefined' ? performance.now() : 0;
     if (now - lastYield >= 24 || i % (blockSize * 24) === 0) {
-      onProgress?.(Math.round((i / int16.length) * 100));
+      onProgress?.(Math.round((i / int16L.length) * 100));
       await yieldMacrotask();
       lastYield = typeof performance !== 'undefined' ? performance.now() : 0;
     }
@@ -194,9 +220,13 @@ export async function encodeMp3(
   };
 }
 
-export function encodeWav(samples: Float32Array, sampleRate: number): ExportResult {
+export function encodeWav(
+  samples: Float32Array,
+  sampleRate: number,
+  rightChannel?: Float32Array
+): ExportResult {
   return {
-    blob: encodeWav16Bit(samples, sampleRate),
+    blob: encodeWav16Bit(samples, sampleRate, rightChannel),
     ext: 'wav',
     mime: 'audio/wav',
   };

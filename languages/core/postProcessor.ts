@@ -1,8 +1,13 @@
 import {
   applyArrayBinaryOp,
+  applySeamCrossfade,
+  chorusStereo,
   convolveAudioBuffer,
   delayEchoBuffer,
+  delaySyncBuffer,
+  delayWrapBuffer,
   evalConstArrayOrScalar,
+  flangerBuffer,
   highpassBuffer,
   isArrayValue,
   kBox,
@@ -14,6 +19,7 @@ import {
   kSharpen,
   kSobelX,
   kSobelY,
+  ladderLpBuffer,
   limiterSample,
   lowpassBuffer,
   bandpassBuffer,
@@ -22,8 +28,14 @@ import {
   minArray,
   normalizeArray,
   outerArray,
+  phaserBuffer,
+  pingPongStereo,
+  reverbStereo,
   saturateSample,
+  sidechainBuffer,
+  stereoWidthPair,
   sumArray,
+  svfLpBuffer,
   transposeArray,
   flattenArray,
   arrayCols,
@@ -34,6 +46,7 @@ import {
   POST_AUDIO_FUNCS,
   POST_VISUAL_FUNCS,
   type FbmslArrayValue,
+  type StereoAudioBuffer,
 } from './arrayMath';
 import { resolveAsciiCellSizePx, sampleAsciiCoverage, setAudioWaveGlyphRamp } from './asciiMask';
 import { ColorSpaceRegistry, defaultColorSpaceRegistry } from './colorSpaces';
@@ -1661,6 +1674,12 @@ export function runAudioPostPipeline(input: AudioPostParams): Float32Array {
           const ev = evalConstArrayOrScalar(a, constEnv);
           return typeof ev === 'number' ? ev : fb;
         };
+        const evalStr = (idx: number, fb: string): string => {
+          const a = op.expr.type === 'call' ? op.expr.args[idx] : undefined;
+          if (!a) return fb;
+          if (a.type === 'string') return a.value;
+          return fb;
+        };
         if (cn === 'convolve_audio') {
           const kExpr = op.expr.args[1];
           const kVal = kExpr ? evalConstArrayOrScalar(kExpr, constEnv) : null;
@@ -1682,6 +1701,72 @@ export function runAudioPostPipeline(input: AudioPostParams): Float32Array {
         }
         if (cn === 'delay_echo') {
           wet = delayEchoBuffer(wet, sampleRate, evalNum(1, 0.22), evalNum(2, 0.42), evalNum(3, 0.35));
+          continue;
+        }
+        if (cn === 'delay_wrap') {
+          wet = delayWrapBuffer(wet, sampleRate, evalNum(1, 0.25), evalNum(2, 0.42), evalNum(3, 0.35));
+          continue;
+        }
+        if (cn === 'delay_sync') {
+          const bpmDefault = typeof constEnv.get('bpm') === 'number' ? (constEnv.get('bpm') as number) : 120;
+          wet = delaySyncBuffer(
+            wet,
+            sampleRate,
+            evalStr(1, '1/8d'),
+            evalNum(2, bpmDefault),
+            evalNum(3, 0.42),
+            evalNum(4, 0.35),
+            evalNum(5, 1) > 0.5
+          );
+          continue;
+        }
+        if (cn === 'ping_pong') {
+          const pp = pingPongStereo(wet, wet, sampleRate, evalNum(1, 0.25), evalNum(2, 0.48), evalNum(3, 0.36), evalNum(4, 1) > 0.5);
+          const next = new Float32Array(pp.left.length);
+          for (let i = 0; i < next.length; i++) next[i] = 0.5 * (pp.left[i] + pp.right[i]);
+          wet = next;
+          continue;
+        }
+        if (cn === 'reverb') {
+          const rv = reverbStereo(wet, wet, sampleRate, evalNum(1, 0.72), evalNum(2, 0.35), evalNum(3, 0.28), evalNum(4, 1) > 0.5);
+          const next = new Float32Array(rv.left.length);
+          for (let i = 0; i < next.length; i++) next[i] = 0.5 * (rv.left[i] + rv.right[i]);
+          wet = next;
+          continue;
+        }
+        if (cn === 'chorus') {
+          const ch = chorusStereo(wet, wet, sampleRate, evalNum(1, 0.85), evalNum(2, 4.5), evalNum(3, 0.42));
+          const next = new Float32Array(ch.left.length);
+          for (let i = 0; i < next.length; i++) next[i] = 0.5 * (ch.left[i] + ch.right[i]);
+          wet = next;
+          continue;
+        }
+        if (cn === 'flanger') {
+          wet = flangerBuffer(wet, sampleRate, evalNum(1, 0.35), evalNum(2, 2.8), evalNum(3, 0.45), evalNum(4, 0.45));
+          continue;
+        }
+        if (cn === 'phaser') {
+          wet = phaserBuffer(wet, sampleRate, evalNum(1, 0.45), evalNum(2, 0.5), evalNum(3, 0.48));
+          continue;
+        }
+        if (cn === 'sidechain') {
+          const bpmDefault = typeof constEnv.get('bpm') === 'number' ? (constEnv.get('bpm') as number) : 128;
+          wet = sidechainBuffer(wet, sampleRate, evalNum(1, bpmDefault), evalNum(2, 0.65), evalNum(3, 220));
+          continue;
+        }
+        if (cn === 'stereo_width') {
+          continue;
+        }
+        if (cn === 'ladder_lp') {
+          wet = ladderLpBuffer(wet, sampleRate, evalNum(1, 900), evalNum(2, 0.55), evalNum(3, 0), evalNum(4, 0));
+          continue;
+        }
+        if (cn === 'svf_lp') {
+          wet = svfLpBuffer(wet, sampleRate, evalNum(1, 1600), evalNum(2, 2.0), evalNum(3, 0), evalNum(4, 0));
+          continue;
+        }
+        if (cn === 'seam_crossfade') {
+          wet = applySeamCrossfade(wet, sampleRate, evalNum(1, 18));
           continue;
         }
         if (cn === 'saturate') {
@@ -1762,3 +1847,159 @@ export function runAudioPostPipeline(input: AudioPostParams): Float32Array {
   }
   return cur;
 }
+
+const STEREO_AUDIO_POST_OPS = new Set(['ping_pong', 'reverb', 'chorus', 'stereo_width']);
+
+export function programUsesStereoPost(program: FbmslProgram): boolean {
+  if (!program.post?.present) return false;
+  for (const item of program.post.items) {
+    const ops = item.kind === 'stage' ? item.operations ?? [] : item.op ? [item.op] : [];
+    if (opsUseSet(ops, STEREO_AUDIO_POST_OPS)) return true;
+  }
+  return false;
+}
+
+/**
+ * Stereo audio post-processing pipeline returning decorrelated L/R Float32Arrays.
+ * Preserves true stereo width on ping_pong, reverb, chorus, and stereo_width stages.
+ */
+export function runAudioPostStereoPipeline(opts: {
+  program: FbmslProgram;
+  left: Float32Array;
+  right: Float32Array;
+  sampleRate: number;
+  params: Record<string, number>;
+}): StereoAudioBuffer {
+  const { program, left, right, sampleRate, params } = opts;
+  const items = program.post?.present ? program.post.items : [];
+  if (items.length === 0) return { left: left.slice(), right: right.slice() };
+
+  const id = program.init.identity;
+  const constEnv = new Map<string, number | FbmslArrayValue>();
+  for (const [k, v] of Object.entries(MATH_CONSTANTS)) constEnv.set(k, v);
+  for (const p of program.init.params) {
+    const v = params[p.name];
+    constEnv.set(p.name, typeof v === 'number' && Number.isFinite(v) ? v : p.defaultValue);
+  }
+  for (const v of program.init.variables) {
+    const ev = evalConstArrayOrScalar(v.expr, constEnv);
+    if (ev !== null) constEnv.set(v.name, ev);
+  }
+
+  let curL: Float32Array = left.slice();
+  let curR: Float32Array = right.slice();
+
+  const evalStereoExpr = (expr: FbmslExpr, envVars: Map<string, { left: Float32Array; right: Float32Array }>): { left: Float32Array; right: Float32Array } => {
+    if (expr.type === 'ident') {
+      const saved = envVars.get(expr.name);
+      if (saved) return { left: saved.left.slice(), right: saved.right.slice() };
+      return { left: curL.slice(), right: curR.slice() };
+    }
+    if (expr.type !== 'call') return { left: curL.slice(), right: curR.slice() };
+    const cn = expr.name;
+    const evalNum = (idx: number, fb: number): number => {
+      const a = expr.args[idx];
+      if (!a) return fb;
+      const ev = evalConstArrayOrScalar(a, constEnv);
+      return typeof ev === 'number' ? ev : fb;
+    };
+    const evalStr = (idx: number, fb: string): string => {
+      const a = expr.args[idx];
+      return a && a.type === 'string' ? a.value : fb;
+    };
+    const bpmDefault = typeof constEnv.get('bpm') === 'number' ? (constEnv.get('bpm') as number) : 120;
+    const src = expr.args[0] ? evalStereoExpr(expr.args[0], envVars) : { left: curL.slice(), right: curR.slice() };
+    let l = src.left;
+    let r = src.right;
+
+    if (cn === 'ping_pong') {
+      return pingPongStereo(l, r, sampleRate, evalNum(1, 0.25), evalNum(2, 0.48), evalNum(3, 0.36), evalNum(4, 1) > 0.5);
+    } else if (cn === 'reverb') {
+      return reverbStereo(l, r, sampleRate, evalNum(1, 0.72), evalNum(2, 0.35), evalNum(3, 0.28), evalNum(4, 1) > 0.5);
+    } else if (cn === 'chorus') {
+      return chorusStereo(l, r, sampleRate, evalNum(1, 0.85), evalNum(2, 4.5), evalNum(3, 0.42));
+    } else if (cn === 'stereo_width') {
+      return stereoWidthPair(l, r, evalNum(1, 1.35));
+    } else if (cn === 'lowpass') {
+      const fc = evalNum(1, 2200);
+      return { left: lowpassBuffer(l, sampleRate, fc), right: lowpassBuffer(r, sampleRate, fc) };
+    } else if (cn === 'highpass') {
+      const fc = evalNum(1, 120);
+      return { left: highpassBuffer(l, sampleRate, fc), right: highpassBuffer(r, sampleRate, fc) };
+    } else if (cn === 'bandpass') {
+      const fc = evalNum(1, 900);
+      const q = evalNum(2, 1.4);
+      return { left: bandpassBuffer(l, sampleRate, fc, q), right: bandpassBuffer(r, sampleRate, fc, q) };
+    } else if (cn === 'delay_echo') {
+      const d = evalNum(1, 0.22), fb = evalNum(2, 0.42), mix = evalNum(3, 0.35);
+      return { left: delayEchoBuffer(l, sampleRate, d, fb, mix), right: delayEchoBuffer(r, sampleRate, d, fb, mix) };
+    } else if (cn === 'delay_wrap') {
+      const d = evalNum(1, 0.25), fb = evalNum(2, 0.42), mix = evalNum(3, 0.35);
+      return { left: delayWrapBuffer(l, sampleRate, d, fb, mix), right: delayWrapBuffer(r, sampleRate, d, fb, mix) };
+    } else if (cn === 'delay_sync') {
+      const div = evalStr(1, '1/8d'), bpm = evalNum(2, bpmDefault), fb = evalNum(3, 0.42), mix = evalNum(4, 0.35), w = evalNum(5, 1) > 0.5;
+      return { left: delaySyncBuffer(l, sampleRate, div, bpm, fb, mix, w), right: delaySyncBuffer(r, sampleRate, div, bpm, fb, mix, w) };
+    } else if (cn === 'flanger') {
+      const rt = evalNum(1, 0.35), dep = evalNum(2, 2.8), fb = evalNum(3, 0.45), mix = evalNum(4, 0.45);
+      return { left: flangerBuffer(l, sampleRate, rt, dep, fb, mix), right: flangerBuffer(r, sampleRate, rt, dep, fb, mix) };
+    } else if (cn === 'phaser') {
+      const rt = evalNum(1, 0.45), fb = evalNum(2, 0.5), mix = evalNum(3, 0.48);
+      return { left: phaserBuffer(l, sampleRate, rt, fb, mix), right: phaserBuffer(r, sampleRate, rt, fb, mix) };
+    } else if (cn === 'sidechain') {
+      const bpm = evalNum(1, bpmDefault), dep = evalNum(2, 0.65), rel = evalNum(3, 220);
+      return { left: sidechainBuffer(l, sampleRate, bpm, dep, rel), right: sidechainBuffer(r, sampleRate, bpm, dep, rel) };
+    } else if (cn === 'ladder_lp') {
+      const fc = evalNum(1, 900), res = evalNum(2, 0.55), mh = evalNum(3, 0), md = evalNum(4, 0);
+      return { left: ladderLpBuffer(l, sampleRate, fc, res, mh, md), right: ladderLpBuffer(r, sampleRate, fc, res, mh, md) };
+    } else if (cn === 'svf_lp') {
+      const fc = evalNum(1, 1600), q = evalNum(2, 2.0), mh = evalNum(3, 0), md = evalNum(4, 0);
+      return { left: svfLpBuffer(l, sampleRate, fc, q, mh, md), right: svfLpBuffer(r, sampleRate, fc, q, mh, md) };
+    } else if (cn === 'seam_crossfade') {
+      const ms = evalNum(1, 18);
+      return { left: applySeamCrossfade(l, sampleRate, ms), right: applySeamCrossfade(r, sampleRate, ms) };
+    } else if (cn === 'convolve_audio') {
+      const kExpr = expr.args[1];
+      const kVal = kExpr ? evalConstArrayOrScalar(kExpr, constEnv) : null;
+      const kArr = isArrayValue(kVal) ? kVal.data : kGauss(2).data;
+      return { left: convolveAudioBuffer(l, kArr), right: convolveAudioBuffer(r, kArr) };
+    } else if (cn === 'saturate') {
+      const drive = evalNum(1, 1.6);
+      l = l.slice();
+      r = r.slice();
+      for (let i = 0; i < l.length; i++) { l[i] = saturateSample(l[i], drive); r[i] = saturateSample(r[i], drive); }
+      return { left: l, right: r };
+    } else if (cn === 'limiter') {
+      const ceiling = evalNum(1, 0.92);
+      l = l.slice();
+      r = r.slice();
+      for (let i = 0; i < l.length; i++) { l[i] = limiterSample(l[i], ceiling); r[i] = limiterSample(r[i], ceiling); }
+      return { left: l, right: r };
+    }
+    return { left: l, right: r };
+  };
+
+  for (const item of items) {
+    if (!isAudioStage(item, program.render.mode)) continue;
+    const ops = item.kind === 'stage' ? item.operations ?? [] : item.op ? [item.op] : [];
+    if (ops.length === 0) continue;
+    const stageVars = new Map<string, { left: Float32Array; right: Float32Array }>();
+
+    for (const op of ops) {
+      const res = evalStereoExpr(op.expr, stageVars);
+      curL = res.left;
+      curR = res.right;
+      if ((op.kind === 'variable' || op.kind === 'channel') && op.target) {
+        stageVars.set(op.target, { left: curL, right: curR });
+      }
+    }
+  }
+  void id;
+  if (program.render.clampOutput) {
+    for (let i = 0; i < curL.length; i++) {
+      curL[i] = Number.isFinite(curL[i]) ? clamp(curL[i], -1, 1) : 0;
+      curR[i] = Number.isFinite(curR[i]) ? clamp(curR[i], -1, 1) : 0;
+    }
+  }
+  return { left: curL, right: curR };
+}
+

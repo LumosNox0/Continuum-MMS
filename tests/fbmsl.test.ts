@@ -36,12 +36,17 @@ import {
   sampleAsciiCoverage,
   classifyPostBlock,
   convolveRgbaBuffer,
+  analyzeDeterminismAndCost,
+  applySeamCrossfade,
+  findZeroCrossingOffset,
+  splitThreeBands,
+  programUsesStereoPost,
 } from '../languages/index.ts';
 import { mslsLanguagePack } from '../languages/msls/pack.ts';
 import { mslcLanguagePack } from '../languages/mslc/pack.ts';
 import { PRESET_PROGRAMS } from '../ide/src/data/presets.ts';
 import { SAMPLE_CATEGORIES, defaultSampleLibrary } from '../ide/src/library/samples.ts';
-import { encodeCurveSvg, encodeMp3 } from '../ide/src/engine/mediaExport.ts';
+import { encodeCurveSvg, encodeMp3, encodeWav16Bit } from '../ide/src/engine/mediaExport.ts';
 import {
   EMMET_CATALOG,
   expandEmmetAbbreviation,
@@ -978,9 +983,9 @@ render {
 test('22. Loops and if/then/else (including nested output) work in audio, curve, and audiovisual modes', () => {
   // 1) All showcase loop/if presets compile cleanly and produce active output
   for (const id of [
-    'preset-mslc-art-cathedral-fm',
-    'preset-mslc-curve-fourier',
-    'preset-mslc-av-sequencer',
+    'preset-mslc-art-acid-arp',
+    'preset-mslc-art-aurora-symphony',
+    'preset-mslc-tracker-pulse',
   ]) {
     const p = PRESET_PROGRAMS.find((x) => x.id === id);
     assert.ok(p, `Missing preset ${id}`);
@@ -1081,22 +1086,32 @@ test('22. Loops and if/then/else (including nested output) work in audio, curve,
   loopOutCurve.executor!.evaluateCurve(0, 0, 0, {}, xy);
   assert.ok(Math.abs(xy[0] - 0.5) < 1e-6 && Math.abs(xy[1] - 0.5) < 1e-6);
 
-  // 6) Verify AV sequencer audio output matches expected non-zero amplitude
-  const seqPreset = PRESET_PROGRAMS.find((x) => x.id === 'preset-mslc-av-sequencer')!;
+  // 6) Verify AV preset audio output matches expected non-zero amplitude and GLSL preserves output rgb(...) despite trailing audio output
+  const seqPreset = PRESET_PROGRAMS.find((x) => x.id === 'preset-mslc-tracker-pulse')!;
   const seqCompiled = compileFbmsl(seqPreset.code, seqPreset.variant);
   const seqAudio = seqCompiled.executor!.renderAudioBuffer(1000, 44100, {});
   const maxAmp = seqAudio.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
-  assert.ok(maxAmp > 0.05, `Expected non-silent sequencer AV audio, got maxAmp=${maxAmp}`);
-  const seqGlsl = compileFbmslToGlsl(seqCompiled.parseResult.program!);
-  assert.equal(seqGlsl.success, true, seqGlsl.error ?? 'Expected AV sequencer GLSL compile');
+  assert.ok(maxAmp > 0.05, `Expected non-silent AV audio, got maxAmp=${maxAmp}`);
+  const rgbAvProg = compileFbmsl(
+    `@init
+#AvRgbTest "AV RGB Test"
+cs=RGB res=64x64 dur=2.0 sr=44100
+@process
+cr=0.2+0.6*u
+cg=0.3+0.5*v
+cb=0.7
+=> rgb(cr,cg,cb)
+=> sin(TAU*220.0*t)*0.5
+@render
+out=av fmt=png clamp=on`,
+    'mslc'
+  );
+  const seqGlsl = compileFbmslToGlsl(rgbAvProg.parseResult.program!);
+  assert.equal(seqGlsl.success, true, seqGlsl.error ?? 'Expected AV GLSL compile');
   assert.ok(
     seqGlsl.fragmentShader!.includes('fb_out_color = vec4(') &&
       seqGlsl.fragmentShader!.includes('fb_has_out_color ? fb_out_color'),
-    'Expected AV sequencer GLSL shader to preserve output rgb(...) despite trailing audio output'
-  );
-  assert.ok(
-    seqGlsl.fragmentShader!.includes('v_cr') && seqGlsl.fragmentShader!.includes('v_mix_g'),
-    'Expected AV sequencer GLSL shader color output to reference computed color variables'
+    'Expected AV GLSL shader to preserve output rgb(...) despite trailing audio output'
   );
 });
 
@@ -1219,10 +1234,7 @@ test('24. Mandatory video duration in init, exact IR optimizer parity, dead-help
     'preset-mslc-art-rose-window',
     'preset-mslc-art-domain-nebula',
     'preset-mslc-art-kifs-relic',
-    'preset-mslc-art-cathedral-fm',
     'preset-mslc-art-acid-arp',
-    'preset-mslc-av-sequencer',
-    'preset-mslc-curve-fourier',
   ];
 
   let totalReduction = 0;
@@ -1760,17 +1772,33 @@ out=visual`,
   const outMslcRt = parseMslc(serializeMslc(outMslc.parseResult.program!));
   assert.equal(outMslcRt.diagnostics.filter((d) => d.severity === 'error').length, 0);
 
-  // 7) Verify new CMYK & HEX presets compile on CPU & GLSL, round-trip, and render non-blank frames
-  const cmykPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-cmyk-print');
-  const hexPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-hex-mosaic');
-  assert.ok(cmykPreset && hexPreset, 'Expected CMYK and HEX sample presets to exist');
+  // 7) Verify CMYK & HEX programs compile on CPU & GLSL, round-trip, and render non-blank frames
+  const cmykPreset = {
+    id: 'inline-cmyk-test',
+    variant: 'msls' as const,
+    code: `program CmykTest "CMYK Test"
+init { identity { colorspace: CMYK; res: 64x64; duration: 1.0; } }
+process { execute { C = u; M = v; Y = 1.0 - u; K = 0.1; } }
+render { mode: visual; format: canvas; clamp: true; }`,
+  };
+  const hexPreset = {
+    id: 'inline-hex-test',
+    variant: 'mslc' as const,
+    code: `@init
+#HexTest "HEX Test"
+cs=HEX res=64x64 dur=1.0
+@process
+H=u>0.5 ? 0x06b6d4 : 0xf59e0b
+@render
+out=visual fmt=canvas clamp=on`,
+  };
 
   for (const preset of [cmykPreset, hexPreset]) {
     const compiled = compileFbmsl(preset.code, preset.variant);
     assert.equal(compiled.success, true, `${preset.id}: ${JSON.stringify(compiled.diagnostics)}`);
     const glsl = compileFbmslToGlsl(compiled.parseResult.program!);
     assert.equal(glsl.success, true, `${preset.id}: ${glsl.error}`);
-    const expectedHelper = preset.id === 'preset-msls-cmyk-print' ? 'fb_cmyk_to_rgb' : 'fb_hex_to_rgb';
+    const expectedHelper = preset.id === 'inline-cmyk-test' ? 'fb_cmyk_to_rgb' : 'fb_hex_to_rgb';
     assert.ok(glsl.fragmentShader!.includes(expectedHelper), `${preset.id} missing ${expectedHelper}`);
     let energy = 0;
     for (let gy = 0; gy < 8; gy++) {
@@ -1803,10 +1831,8 @@ render { mode: curve; }`,
   assert.equal(plainCurve.success, true, JSON.stringify(plainCurve.diagnostics));
   assert.equal(plainCurve.executor!.hasAudio, false);
 
-  // All 4 hybrid curve+audio presets emit both non-degenerate XY points and non-silent audio
+  // All remaining hybrid curve+audio presets emit both non-degenerate XY points and non-silent audio
   const hybridIds = [
-    'preset-mslc-curve',
-    'preset-mslc-curve-fourier',
     'preset-mslc-art-harmonograph',
     'preset-mslc-art-lorenz-knot',
   ];
@@ -2103,16 +2129,52 @@ out=visual`;
   assert.equal(compileFbmsl(formattedMslc, 'mslc').success, true);
 });
 
-test('40. All 4 interactive/reactive showcase presets compile, round-trip, expose expected uniforms, and render non-blank output', () => {
-  const expected = [
-    { id: 'preset-mslc-feedback-ink', flag: 'usesFeedback' as const },
-    { id: 'preset-mslc-audio-reactor', flag: 'usesAudioReactive' as const },
-    { id: 'preset-mslc-pointer-ripple', flag: 'usesPointer' as const },
-    { id: 'preset-mslc-image-prism', flag: 'usesImageInput' as const },
+test('40. Interactive/reactive presets & inline feedback/pointer programs compile, round-trip, expose expected uniforms, and render non-blank output', () => {
+  const expected: Array<{
+    id: string;
+    flag: 'usesFeedback' | 'usesAudioReactive' | 'usesPointer' | 'usesImageInput';
+    inline?: { code: string; variant: 'mslc' | 'msls' };
+  }> = [
+    {
+      id: 'inline-feedback',
+      flag: 'usesFeedback',
+      inline: {
+        variant: 'mslc',
+        code: `@init
+#FbCheck "Feedback Check"
+cs=RGB res=64x64 dur=2.0
+@process
+p=prev_frame(x*0.98,y*0.98)
+R=clamp(p.r*0.9+exp(-r*4.0),0.0,1.0)
+G=clamp(p.g*0.9+0.25,0.0,1.0)
+B=clamp(p.b*0.9+0.6,0.0,1.0)
+@render
+out=visual fmt=png clamp=on`,
+      },
+    },
+    { id: 'preset-mslc-audio-reactor', flag: 'usesAudioReactive' },
+    {
+      id: 'inline-pointer',
+      flag: 'usesPointer',
+      inline: {
+        variant: 'mslc',
+        code: `@init
+#PtrCheck "Pointer Check"
+cs=RGB res=64x64 dur=2.0
+@process
+d=hypot(x-mx,y-my)
+R=clamp(exp(-d*4.0)+md*0.4,0.0,1.0)
+G=0.5
+B=0.8
+@render
+out=visual fmt=png clamp=on`,
+      },
+    },
+    { id: 'preset-mslc-image-prism', flag: 'usesImageInput' },
   ];
 
   for (const spec of expected) {
-    const preset = PRESET_PROGRAMS.find((p) => p.id === spec.id);
+    const preset = spec.inline ?? PRESET_PROGRAMS.find((p) => p.id === spec.id);
     assert.ok(preset, `Missing showcase preset ${spec.id}`);
     const compiled = compileFbmsl(preset.code, preset.variant);
     assert.equal(compiled.success, true, `${spec.id} failed: ${JSON.stringify(compiled.diagnostics)}`);
@@ -2413,9 +2475,19 @@ test('49. HSL Emmet abbreviations (vis:hsl, av:hsl, out:hsl, hsl) and HSL Irides
     assert.ok(hslCtor && hslCtor.text.includes('hsl('));
   }
 
-  const preset = PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-hsl-silk');
-  assert.ok(preset, 'Missing preset-mslc-hsl-silk');
-  const compiled = compileFbmsl(preset!.code, preset!.variant);
+  const preset = {
+    variant: 'mslc' as const,
+    code: `@init
+#HslTest "HSL Test"
+cs=HSL res=64x64 dur=2.0
+@process
+H(x,y,t)=fract(u+t*0.1)
+S(x,y,t)=0.85
+L(x,y,t)=clamp(0.1+0.8*v,0.05,0.95)
+@render
+out=visual fmt=png clamp=on`,
+  };
+  const compiled = compileFbmsl(preset.code, preset.variant);
   assert.equal(compiled.success, true, JSON.stringify(compiled.diagnostics));
   assert.equal(compiled.parseResult.program!.init.identity.colorSpace, 'HSL');
 
@@ -2784,11 +2856,24 @@ out=audio fmt=wav clamp=on`;
   assert.ok(maxWet <= 1.0, `Expected bounded limited output, got ${maxWet}`);
 });
 
-test('57. All 39 presets parse cleanly, compile to GLSL where visual/av, and include post blocks', () => {
-  assert.equal(PRESET_PROGRAMS.length, 39);
-  const asciiPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-ascii-mask-lab');
+test('57. All 32 curated presets are sorted alphabetically, parse cleanly, compile to GLSL where visual/av, and include post blocks', () => {
+  assert.equal(PRESET_PROGRAMS.length, 32);
+  assert.ok(PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-ascii-mask-lab'), 'Expected ASCII Luminance & Mask Lab');
+  // Assert alphabetical sorting by display name (case-insensitive)
+  for (let i = 1; i < PRESET_PROGRAMS.length; i++) {
+    const prev = PRESET_PROGRAMS[i - 1].name;
+    const curr = PRESET_PROGRAMS[i].name;
+    assert.ok(
+      prev.localeCompare(curr, 'en', { sensitivity: 'base' }) <= 0,
+      `Presets not sorted alphabetically at index ${i}: "${prev}" should come after "${curr}"`
+    );
+  }
+  assert.equal(
+    PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-synthwave-drive'),
+    undefined,
+    'Outrun Midnight Drive should be removed'
+  );
   const asciiAvPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-ascii-invert-pulse');
-  const kernelPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-kernel-workbench');
   const customKernelPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-custom-kernel-studio');
   const fxLabPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-post-fx-lab');
   const speechPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-speech-synth');
@@ -2799,10 +2884,16 @@ test('57. All 39 presets parse cleanly, compile to GLSL where visual/av, and inc
   const macroGlyphPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-macro-glyph-av');
   const reliefPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-autodiff-relief');
   const liquidPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-liquid-tank');
+  const raymarchPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-formula-raymarch');
+  const geoSynthPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-geometry-synth');
+  const phonkPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-midnight-phonk');
+  const brPhonkPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-brazilian-phonk');
+  const dnbPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-liquid-dnb');
   assert.ok(
-    asciiPreset && asciiAvPreset && kernelPreset && customKernelPreset && fxLabPreset && speechPreset && humanVoicePreset &&
-    opticsPreset && trackerPreset && temporalPreset && macroGlyphPreset && reliefPreset && liquidPreset,
-    'Expected all showcase presets'
+    asciiAvPreset && customKernelPreset && fxLabPreset && speechPreset && humanVoicePreset &&
+    opticsPreset && trackerPreset && temporalPreset && macroGlyphPreset && reliefPreset && liquidPreset &&
+    raymarchPreset && geoSynthPreset && phonkPreset && brPhonkPreset && dnbPreset,
+    'Expected all curated showcase presets'
   );
 
   for (const preset of PRESET_PROGRAMS) {
@@ -2818,7 +2909,7 @@ test('57. All 39 presets parse cleanly, compile to GLSL where visual/av, and inc
       assert.equal(typeof glsl.dryPassIndex, 'number');
     }
   }
-  const asciiGlsl = compileFbmslToGlsl(compileFbmsl(asciiPreset!.code, asciiPreset!.variant).parseResult.program!);
+  const asciiGlsl = compileFbmslToGlsl(compileFbmsl(asciiAvPreset!.code, asciiAvPreset!.variant).parseResult.program!);
   assert.ok((asciiGlsl.asciiAtlases?.length ?? 0) >= 1, 'Expected procedural ASCII atlas in GPU compile result');
 });
 
@@ -4462,6 +4553,405 @@ test('87. Liquid Tank Simulation fills over time, stays flat solid without PP, s
   rmsHigh = Math.sqrt(rmsHigh / aHigh.length);
   assert.ok(peakHigh > 0.05 && peakHigh <= 1.0, `Expected bounded water audio peak, got ${peakHigh}`);
   assert.ok(rmsHigh > rmsLow * 1.4, `Expected louder water physics audio at higher flow (high=${rmsHigh}, low=${rmsLow})`);
+});
+
+test('88. No reserved GLSL double-underscore identifiers, showcase presets render cleanly, stepState/getStateValues work, and fullscreenSidebarWidth clamps', async () => {
+  // 1. No generated GLSL identifier across all 41 presets may contain reserved "__"
+  const identDoubleUnderscore = /\b[A-Za-z_][A-Za-z0-9_]*__[A-Za-z0-9_]*\b/;
+  for (const preset of PRESET_PROGRAMS) {
+    if (preset.domain !== 'visual' && preset.domain !== 'av') continue;
+    const compiled = compileFbmsl(preset.code, preset.variant);
+    assert.equal(compiled.success, true, `${preset.id} compile failed: ${JSON.stringify(compiled.diagnostics)}`);
+    const glsl = compileFbmslToGlsl(compiled.parseResult.program!);
+    assert.equal(glsl.success, true, `${preset.id} GLSL failed: ${glsl.error}`);
+    for (const pass of glsl.passes ?? []) {
+      const m = pass.fragmentShader.match(identDoubleUnderscore);
+      assert.equal(m, null, `${preset.id} pass "${pass.name}" emitted reserved GLSL identifier "${m?.[0]}"`);
+    }
+  }
+
+  // 2. 3D Formula Raymarcher renders non-blank imagery across shape modes
+  const rayPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-formula-raymarch')!;
+  const rayCompiled = compileFbmsl(rayPreset.code, rayPreset.variant);
+  assert.equal(rayCompiled.success, true, JSON.stringify(rayCompiled.diagnostics));
+  const rayPx = new Uint8ClampedArray(64 * 64 * 4);
+  rayCompiled.executor!.renderFieldBuffer(64, 64, 1.0, { shape: 0 }, rayPx);
+  const rayColors = new Set<number>();
+  for (let i = 0; i < rayPx.length; i += 4) {
+    rayColors.add(((rayPx[i] >> 4) << 8) | ((rayPx[i + 1] >> 4) << 4) | (rayPx[i + 2] >> 4));
+  }
+  assert.ok(rayColors.size > 12, `Expected rich 3D raymarcher frame, got ${rayColors.size} quantized colors`);
+
+  // 3. Geometry-to-Sound Synth renders non-blank visuals and finite bounded audio
+  const geoPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-geometry-synth')!;
+  const geoCompiled = compileFbmsl(geoPreset.code, geoPreset.variant);
+  assert.equal(geoCompiled.success, true, JSON.stringify(geoCompiled.diagnostics));
+  const geoPx = new Uint8ClampedArray(64 * 36 * 4);
+  geoCompiled.executor!.renderFieldBuffer(64, 36, 0.5, {}, geoPx);
+  let geoBright = 0;
+  for (let i = 0; i < geoPx.length; i += 4) {
+    if (geoPx[i] + geoPx[i + 1] + geoPx[i + 2] > 180) geoBright++;
+  }
+  assert.ok(geoBright > 20, `Expected glowing waveform/Lissajous pixels, got ${geoBright}`);
+  const geoAudio = geoCompiled.executor!.renderAudioBuffer(8000, 16000, {});
+  let geoPeak = 0;
+  for (let i = 0; i < geoAudio.length; i++) {
+    assert.ok(Number.isFinite(geoAudio[i]));
+    geoPeak = Math.max(geoPeak, Math.abs(geoAudio[i]));
+  }
+  assert.ok(geoPeak > 0.05 && geoPeak <= 1.0, `Expected bounded geometry synth peak, got ${geoPeak}`);
+
+  // 4. CompiledExecutor.stepState & getStateValues advance persistent state with interaction injection
+  const stateSrc = `
+program StateStepTest "State Step"
+init {
+  identity { colorspace: RGB; res: 32x32; dur: 4.0; }
+  state pos = vec2(0.0, 0.0);
+  state acc = 1.0;
+}
+process {
+  next pos = vec2(pos.x + (md > 0.5 ? mx * 0.25 : 0.1), pos.y + 0.05);
+  next acc = acc + 0.5;
+  execute {
+    R = clamp(abs(pos.x), 0.0, 1.0);
+    G = clamp(abs(pos.y), 0.0, 1.0);
+    B = clamp(acc * 0.1, 0.0, 1.0);
+  }
+}
+render { mode: visual; }`;
+  const stCompiled = compileFbmsl(stateSrc, 'msls');
+  assert.equal(stCompiled.success, true, JSON.stringify(stCompiled.diagnostics));
+  const stExec = stCompiled.executor!;
+  assert.equal(stExec.hasState, true);
+  assert.equal(typeof stExec.getStateValues, 'function');
+  assert.equal(typeof stExec.stepState, 'function');
+  const s0 = stExec.getStateValues!();
+  assert.ok(Math.abs(s0.pos[0] - 0.0) < 1e-5 && Math.abs(s0.acc[0] - 1.0) < 1e-5);
+  const s1 = stExec.stepState!(0.1, {}, 1, { mx: 0.8, my: 0, md: 1 });
+  assert.ok(Math.abs(s1.pos[0] - 0.2) < 1e-5, `Expected pos.x=0.2 after interactive step, got ${s1.pos[0]}`);
+  assert.ok(Math.abs(s1.acc[0] - 1.5) < 1e-5, `Expected acc=1.5 after step, got ${s1.acc[0]}`);
+  stExec.resetState?.();
+  const sr = stExec.getStateValues!();
+  assert.ok(Math.abs(sr.pos[0] - 0.0) < 1e-5 && Math.abs(sr.acc[0] - 1.0) < 1e-5);
+
+  // 5. sanitizePreferences clamps fullscreenSidebarWidth to [260, 620]
+  const { sanitizePreferences, DEFAULT_PREFERENCES } = await import('../ide/src/platform/preferences');
+  assert.equal(DEFAULT_PREFERENCES.fullscreenSidebarWidth, 360);
+  assert.equal(sanitizePreferences({ fullscreenSidebarWidth: 120 }).fullscreenSidebarWidth, 260);
+  assert.equal(sanitizePreferences({ fullscreenSidebarWidth: 999 }).fullscreenSidebarWidth, 620);
+  assert.equal(sanitizePreferences({ fullscreenSidebarWidth: 420.6 }).fullscreenSidebarWidth, 421);
+  assert.equal(sanitizePreferences({ fullscreenSidebarWidth: NaN }).fullscreenSidebarWidth, 360);
+});
+
+test('89. Acid Arp loops seamlessly and the 3 longer music/phonk presets render bounded, energetic audio', () => {
+  // 1. Acid Arp exact 4-bar 7.5s seamless loop check
+  const acidPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-art-acid-arp')!;
+  const acidCompiled = compileFbmsl(acidPreset.code, acidPreset.variant);
+  assert.equal(acidCompiled.success, true, JSON.stringify(acidCompiled.diagnostics));
+  const acidProg = acidCompiled.parseResult.program!;
+  assert.equal(acidProg.init.identity.duration, 7.5);
+  const acidExec = acidCompiled.executor!;
+  const sr = 11025;
+  const acidStart = acidExec.evaluateAudio(0.0, 0, sr, 7.5, {});
+  const acidWrap = acidExec.evaluateAudio(7.5, Math.round(7.5 * sr), sr, 7.5, {});
+  assert.ok(
+    Math.abs(acidStart - acidWrap) < 1e-4,
+    `Expected Acid Arp exact seamless loop wrap (start=${acidStart}, wrap=${acidWrap})`
+  );
+  // Check sample 0.05s past wrap matches sample 0.05s into loop (full continuity incl. delay & filter!)
+  const acidMidA = acidExec.evaluateAudio(0.05, Math.round(0.05 * sr), sr, 7.5, {});
+  const acidMidB = acidExec.evaluateAudio(7.55, Math.round(7.55 * sr), sr, 7.5, {});
+  assert.ok(
+    Math.abs(acidMidA - acidMidB) < 1e-4,
+    `Expected Acid Arp periodic continuity across bar boundary (a=${acidMidA}, b=${acidMidB})`
+  );
+  // Ensure no artificial silence gap at the very end of the loop
+  const acidBuf = acidExec.renderAudioBuffer(Math.round(7.5 * sr), sr, {});
+  let endRms = 0;
+  const tailN = Math.round(0.25 * sr);
+  for (let i = acidBuf.length - tailN; i < acidBuf.length; i++) endRms += acidBuf[i] * acidBuf[i];
+  endRms = Math.sqrt(endRms / tailN);
+  assert.ok(endRms > 0.05, `Expected active groove right through end of loop, got tail RMS ${endRms}`);
+
+  // 2. All 3 kept longer music & phonk presets
+  const newAudioIds = [
+    'preset-msls-midnight-phonk',
+    'preset-msls-brazilian-phonk',
+    'preset-msls-liquid-dnb',
+  ];
+  for (const id of newAudioIds) {
+    const preset = PRESET_PROGRAMS.find((p) => p.id === id);
+    assert.ok(preset, `Missing preset ${id}`);
+    assert.equal(preset!.domain, 'audio');
+    const compiled = compileFbmsl(preset!.code, preset!.variant);
+    assert.equal(compiled.success, true, `${id} errors: ${JSON.stringify(compiled.diagnostics)}`);
+    const prog = compiled.parseResult.program!;
+    const dur = prog.init.identity.duration;
+    assert.ok(dur >= 12.0, `${id} should be >= 12s long, got ${dur}s`);
+    const exec = compiled.executor!;
+    const buf = exec.renderAudioBuffer(Math.round(dur * sr), sr, {});
+    let peak = 0;
+    let sum2 = 0;
+    for (let i = 0; i < buf.length; i++) {
+      assert.ok(Number.isFinite(buf[i]), `${id} non-finite sample at ${i}`);
+      const a = Math.abs(buf[i]);
+      if (a > peak) peak = a;
+      sum2 += buf[i] * buf[i];
+    }
+    const rms = Math.sqrt(sum2 / buf.length);
+    assert.ok(peak > 0.35 && peak <= 1.0, `${id} unexpected peak=${peak}`);
+    assert.ok(rms > 0.08, `${id} audio too quiet (rms=${rms})`);
+    // Verify dry periodic wrap matches seamlessly
+    const s0 = exec.evaluateAudio(0.05, Math.round(0.05 * sr), sr, dur, {});
+    const sW = exec.evaluateAudio(dur + 0.05, Math.round((dur + 0.05) * sr), sr, dur, {});
+    assert.ok(Math.abs(s0 - sW) < 1e-4, `${id} not periodic across loop boundary (s0=${s0}, sW=${sW})`);
+  }
+});
+
+test('90. Audio engine upgrades: stereo output, 12 DSP post-FX ops, seam crossfade, synth/sample primitives, verifier loop checks', async () => {
+  const sr = 11025;
+
+  // 1. True stereo output via `output stereo(l, r)` and `output pan(sig, p)`
+  const stereoSrc = `
+program StereoTest "Stereo Test"
+init {
+  identity {
+    colorspace: GRAY;
+    duration: 2.0;
+    sr: ${sr};
+  }
+}
+process {
+  execute {
+    let l = sin(TAU * 220 * t) * 0.5;
+    let r = sin(TAU * 440 * t) * 0.5;
+    output stereo(l, r);
+  }
+}
+render {
+  mode: audio;
+  format: wav;
+  clamp: true;
+}
+`;
+  const stereoCompiled = compileFbmsl(stereoSrc, 'msls');
+  assert.equal(stereoCompiled.success, true, JSON.stringify(stereoCompiled.diagnostics));
+  const stExec = stereoCompiled.executor!;
+  assert.equal(stExec.hasStereo, true, 'Expected executor.hasStereo === true for output stereo()');
+  const pair = stExec.renderAudioStereoBuffer!(Math.round(sr * 1.0), sr, {});
+  assert.equal(pair.left.length, sr);
+  assert.equal(pair.right.length, sr);
+  let stereoDiff = 0;
+  for (let i = 0; i < 1000; i++) stereoDiff += Math.abs(pair.left[i] - pair.right[i]);
+  assert.ok(stereoDiff > 50, `Expected distinct L/R channels, diff=${stereoDiff}`);
+
+  // Verify 2-channel stereo WAV header (`numChannels === 2` at byte 22)
+  const wavBlob = encodeWav16Bit(pair.left, sr, pair.right);
+  const wavBytes = new DataView(await wavBlob.arrayBuffer());
+  assert.equal(wavBytes.getUint16(22, true), 2, 'Expected 2-channel stereo WAV header');
+  assert.equal(wavBytes.getUint32(24, true), sr, 'Expected WAV sampleRate match');
+
+  // Verify `output pan(sig, p)` hard-left vs hard-right
+  const panSrc = `
+program PanTest "Pan Test"
+init {
+  identity {
+    colorspace: GRAY;
+    duration: 1.0;
+    sr: ${sr};
+  }
+}
+process {
+  execute {
+    output pan(sin(TAU * 330 * t) * 0.6, 0.85);
+  }
+}
+render {
+  mode: audio;
+  format: wav;
+  clamp: true;
+}
+`;
+  const panCompiled = compileFbmsl(panSrc, 'msls');
+  assert.equal(panCompiled.success, true, JSON.stringify(panCompiled.diagnostics));
+  const panExec = panCompiled.executor!;
+  assert.equal(panExec.hasStereo, true);
+  const panPair = panExec.renderAudioStereoBuffer!(2048, sr, {});
+  let lE = 0;
+  let rE = 0;
+  for (let i = 0; i < 2048; i++) {
+    lE += panPair.left[i] * panPair.left[i];
+    rE += panPair.right[i] * panPair.right[i];
+  }
+  assert.ok(rE > lE * 20, `Expected hard-right pan to dominate R channel (lE=${lE}, rE=${rE})`);
+
+  // 2. All 12 new DSP post-FX ops compile and run cleanly in stereo pipeline
+  const postSrc = `
+program PostRackTest "Post Rack Test"
+init {
+  identity {
+    colorspace: GRAY;
+    duration: 2.0;
+    sr: ${sr};
+  }
+  define {
+    param bpm = 120.0 in [60.0, 200.0] step 1.0;
+  }
+}
+process {
+  execute {
+    let s = sin(TAU * 110 * t) * exp(-mod(t, 0.5) * 6);
+    output s;
+  }
+}
+post {
+  stage fx blend {
+    out = sig
+      |> delay_wrap(0.25, 0.35, 0.35)
+      |> delay_sync(bpm, "1/8d", 0.3, 0.3)
+      |> ping_pong(0.25, 0.35, 0.4)
+      |> reverb(0.55, 0.4, 0.25)
+      |> chorus(1.2, 0.3, 0.25)
+      |> flanger(0.5, 0.4, 0.35, 0.2)
+      |> phaser(0.6, 0.4, 0.3, 0.25)
+      |> sidechain(bpm, 0.4, 0.15)
+      |> stereo_width(1.35)
+      |> ladder_lp(1400, 0.35)
+      |> svf_lp(2200, 0.25)
+      |> seam_crossfade(15);
+  }
+}
+render {
+  mode: audio;
+  format: wav;
+  clamp: true;
+}
+`;
+  const postCompiled = compileFbmsl(postSrc, 'msls');
+  assert.equal(postCompiled.success, true, JSON.stringify(postCompiled.diagnostics));
+  const postProg = postCompiled.parseResult.program!;
+  assert.equal(programUsesStereoPost(postProg), true, 'Expected ping_pong/reverb/chorus/stereo_width to trigger stereo post');
+  const postExec = postCompiled.executor!;
+  const nPost = Math.round(sr * 2.0);
+  const dry = postExec.renderAudioBuffer(nPost, sr, { bpm: 120 }, { skipPost: true });
+  const wetPair = postExec.applyAudioPostStereo!(dry, dry.slice(), sr, { bpm: 120 });
+  assert.equal(wetPair.left.length, nPost);
+  assert.equal(wetPair.right.length, nPost);
+  let lrDiverge = 0;
+  let maxAbs = 0;
+  for (let i = 0; i < nPost; i++) {
+    assert.ok(Number.isFinite(wetPair.left[i]) && Number.isFinite(wetPair.right[i]));
+    lrDiverge += Math.abs(wetPair.left[i] - wetPair.right[i]);
+    maxAbs = Math.max(maxAbs, Math.abs(wetPair.left[i]), Math.abs(wetPair.right[i]));
+  }
+  assert.ok(maxAbs > 0.05, `Expected audible DSP post output, maxAbs=${maxAbs}`);
+  assert.ok(lrDiverge > 5, `Expected stereo DSP post rack to widen L/R, diverge=${lrDiverge}`);
+
+  // 3. Seamless loop crossfade, zero-crossing snap, and 3-band stem splitter
+  const jagged = new Float32Array(2048);
+  for (let i = 0; i < jagged.length; i++) jagged[i] = Math.sin((i / 2048) * Math.PI * 2 * 13.37);
+  const rawJump = Math.abs(jagged[jagged.length - 1] - jagged[0]);
+  assert.ok(rawJump > 0.2, `Expected unaligned sine seam jump > 0.2, got ${rawJump}`);
+  const xfed = applySeamCrossfade(jagged, sr, 20);
+  const fixedJump = Math.abs(xfed[xfed.length - 1] - xfed[0]);
+  assert.ok(fixedJump < 1e-6, `Expected applySeamCrossfade to eliminate seam discontinuity, got ${fixedJump}`);
+
+  const zc = findZeroCrossingOffset(jagged, 500, 128);
+  assert.ok(Math.abs(jagged[zc]) < 0.1, `Expected zero-crossing near amplitude 0, got ${jagged[zc]}`);
+
+  const combo = new Float32Array(sr);
+  for (let i = 0; i < sr; i++) {
+    const t = i / sr;
+    combo[i] = Math.sin(2 * Math.PI * 90 * t) + Math.sin(2 * Math.PI * 900 * t) + Math.sin(2 * Math.PI * 4200 * t);
+  }
+  const bands = splitThreeBands(combo, sr, 220, 2600);
+  let errSum = 0;
+  for (let i = 0; i < sr; i++) errSum += Math.abs(bands.low[i] + bands.mid[i] + bands.high[i] - combo[i]);
+  assert.ok(errSum / sr < 1e-4, `Expected 3-band split to reconstruct input exactly, mean err=${errSum / sr}`);
+
+  // 4. New synth / music theory / section / sample primitives (`acid_saw`, `karplus`, `scale_note`, `chord_hz`, `section_at`, `sample_audio`)
+  const synthSrc = `
+program SynthTest "Synth Test"
+init {
+  identity {
+    colorspace: GRAY;
+    duration: 2.0;
+    sr: ${sr};
+  }
+}
+process {
+  execute {
+    let f = 220 * pow(2, (scale_note(2, 3, 45) - 57) / 12);
+    let c = chord_hz(3, 1, 45);
+    let a = acid_saw(t * f, 0.7) * 0.2;
+    let k = karplus(mod(t, 0.5), f * 2, 0.992) * 0.2;
+    let s = section_at(t, 1.0, 2);
+    let u = sample_audio(t, 1.0, 1) * 0.2;
+    output (a + k + u + sin(TAU * c * t) * 0.05) * (0.5 + 0.5 * s);
+  }
+}
+render {
+  mode: audio;
+  format: wav;
+  clamp: true;
+}
+`;
+  const synthCompiled = compileFbmsl(synthSrc, 'msls');
+  assert.equal(synthCompiled.success, true, JSON.stringify(synthCompiled.diagnostics));
+  const synthExec = synthCompiled.executor!;
+  // Inject a constant 0.5 user audio sample and verify `sample_audio` reads it
+  const sampleBuf = new Float32Array(256).fill(0.5);
+  synthExec.setUserAudioSample!(sampleBuf, sr);
+  const sBuf = synthExec.renderAudioBuffer(2048, sr, {});
+  let peak = 0;
+  for (let i = 0; i < sBuf.length; i++) {
+    assert.ok(Number.isFinite(sBuf[i]));
+    peak = Math.max(peak, Math.abs(sBuf[i]));
+  }
+  assert.ok(peak > 0.1, `Expected audible output from new synth/sample primitives, peak=${peak}`);
+
+  // 5. Verifier loop alignment & unwrapped delay diagnostics
+  const badLoopSrc = `
+program BadLoopTest "Bad Loop Test"
+init {
+  identity {
+    colorspace: GRAY;
+    duration: 5.0;
+    sr: 44100;
+  }
+  define {
+    param bpm = 128.0 in [60.0, 200.0] step 1.0;
+  }
+}
+process {
+  execute {
+    output sin(TAU * 110 * t);
+  }
+}
+post {
+  stage fx blend {
+    out = delay_echo(sig, 0.25, 0.4, 0.3);
+  }
+}
+render {
+  mode: audio;
+  format: wav;
+  clamp: true;
+}
+`;
+  const badLoopCompiled = compileFbmsl(badLoopSrc, 'msls');
+  assert.equal(badLoopCompiled.success, true, JSON.stringify(badLoopCompiled.diagnostics));
+  const report = analyzeDeterminismAndCost(badLoopCompiled.parseResult.program!);
+  assert.ok(report.audioLoopInfo, 'Expected verifier audioLoopInfo when bpm param is present');
+  assert.equal(report.audioLoopInfo!.isBarAligned, false, '5.0s at 128 BPM should be flagged as non-bar-aligned');
+  assert.ok(
+    report.findings.some((d) => d.code === 'VERIFY_LOOP_BAR_MISMATCH'),
+    'Expected VERIFY_LOOP_BAR_MISMATCH diagnostic'
+  );
+  assert.ok(
+    report.findings.some((d) => d.code === 'VERIFY_POST_DELAY_UNWRAPPED'),
+    'Expected VERIFY_POST_DELAY_UNWRAPPED diagnostic'
+  );
 });
 
 

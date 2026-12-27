@@ -96,6 +96,8 @@ export interface WorkspacePreferences {
   editorLineNumbers: boolean;
   editorLigatures: boolean;
   sidebarOpen: boolean;
+  fullscreenSidebarAware: boolean;
+  fullscreenSidebarWidth: number;
   viewMode: AppViewMode;
 }
 
@@ -132,6 +134,8 @@ export const DEFAULT_PREFERENCES: WorkspacePreferences = {
   editorLineNumbers: true,
   editorLigatures: true,
   sidebarOpen: true,
+  fullscreenSidebarAware: true,
+  fullscreenSidebarWidth: 360,
   viewMode: 'studio',
 };
 
@@ -785,6 +789,14 @@ export function sanitizePreferences(raw: Partial<WorkspacePreferences> | null | 
     editorLigatures:
       typeof raw.editorLigatures === 'boolean' ? raw.editorLigatures : DEFAULT_PREFERENCES.editorLigatures,
     sidebarOpen: typeof raw.sidebarOpen === 'boolean' ? raw.sidebarOpen : DEFAULT_PREFERENCES.sidebarOpen,
+    fullscreenSidebarAware:
+      typeof raw.fullscreenSidebarAware === 'boolean'
+        ? raw.fullscreenSidebarAware
+        : DEFAULT_PREFERENCES.fullscreenSidebarAware,
+    fullscreenSidebarWidth:
+      typeof raw.fullscreenSidebarWidth === 'number' && Number.isFinite(raw.fullscreenSidebarWidth)
+        ? Math.max(260, Math.min(620, Math.round(raw.fullscreenSidebarWidth)))
+        : DEFAULT_PREFERENCES.fullscreenSidebarWidth,
     viewMode:
       raw.viewMode === 'reference'
         ? 'reference'

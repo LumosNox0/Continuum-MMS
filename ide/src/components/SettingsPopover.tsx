@@ -822,6 +822,38 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                 </span>
               </div>
             </section>
+
+            {/* Fullscreen Output Preferences */}
+            <section className="space-y-2 pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+              <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                Fullscreen
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                    Sidebar awareness
+                  </div>
+                  <div className="text-[10px] leading-snug" style={{ color: 'var(--text-muted)' }}>
+                    Slide and scale view left with margin when the sidebar opens
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={prefs.fullscreenSidebarAware}
+                  aria-label="Fullscreen sidebar awareness"
+                  onClick={() => onUpdate({ fullscreenSidebarAware: !prefs.fullscreenSidebarAware })}
+                  className="shrink-0 px-2.5 py-1 rounded border text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap"
+                  style={{
+                    backgroundColor: prefs.fullscreenSidebarAware ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                    borderColor: prefs.fullscreenSidebarAware ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                    color: prefs.fullscreenSidebarAware ? 'var(--text-primary)' : 'var(--text-secondary)',
+                  }}
+                >
+                  {prefs.fullscreenSidebarAware ? 'On' : 'Off'}
+                </button>
+              </div>
+            </section>
           </div>
         </div>
       )}

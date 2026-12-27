@@ -73,7 +73,11 @@ function glslFloat(n: number): string {
 }
 
 function safeIdent(name: string): string {
-  return `v_${name.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+  const cleaned = name
+    .replace(/[^a-zA-Z0-9_]/g, '_')
+    .replace(/^_+/, '')
+    .replace(/__+/g, '_');
+  return `v_${cleaned || 'tmp'}`;
 }
 
 interface HelperDef {

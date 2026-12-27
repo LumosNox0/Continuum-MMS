@@ -230,16 +230,18 @@ export const PresetGallery: React.FC<PresetGalleryProps> = ({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return presets.filter((p) => {
-      if (domainFilter !== 'all' && p.domain !== domainFilter) return false;
-      if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        p.filename.toLowerCase().includes(q) ||
-        p.domain.toLowerCase().includes(q) ||
-        p.variant.toLowerCase().includes(q)
-      );
-    });
+    return presets
+      .filter((p) => {
+        if (domainFilter !== 'all' && p.domain !== domainFilter) return false;
+        if (!q) return true;
+        return (
+          p.name.toLowerCase().includes(q) ||
+          p.filename.toLowerCase().includes(q) ||
+          p.domain.toLowerCase().includes(q) ||
+          p.variant.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
   }, [presets, domainFilter, query]);
 
   return (

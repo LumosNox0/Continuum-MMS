@@ -31,6 +31,7 @@ export interface GpuDrawUniforms {
   wheel?: number;
   keyNum?: number;
   skipPost?: boolean;
+  states?: Record<string, [number, number, number, number]>;
   params: Record<string, number>;
 }
 
@@ -76,6 +77,7 @@ interface UniformLocations {
   postAscii: (WebGLUniformLocation | null)[];
   postKernels: (WebGLUniformLocation | null)[];
   buffers: (WebGLUniformLocation | null)[];
+  states: Record<string, WebGLUniformLocation | null>;
   params: (WebGLUniformLocation | null)[];
 }
 
@@ -119,6 +121,7 @@ export class WebGl2FieldRenderer {
   private useCounter = 0;
   private vao: WebGLVertexArrayObject | null = null;
   private paramNames: string[] = [];
+  private stateNames: string[] = [];
   private fbTex: [WebGLTexture | null, WebGLTexture | null] = [null, null];
   private fb: [WebGLFramebuffer | null, WebGLFramebuffer | null] = [null, null];
   private fbWidth = 0;
@@ -129,8 +132,8 @@ export class WebGl2FieldRenderer {
   private bufTargets = new Map<string, BufferPair>();
   private bufWidth = 0;
   private bufHeight = 0;
-  private postColorTex: [WebGLTexture | null, WebGLTexture | null] = [null, null];
-  private postColorFbo: [WebGLFramebuffer | null, WebGLFramebuffer | null] = [null, null];
+  private postColorTex: [WebGLTexture | null, WebGLTexture | null, WebGLTexture | null] = [null, null, null];
+  private postColorFbo: [WebGLFramebuffer | null, WebGLFramebuffer | null, WebGLFramebuffer | null] = [null, null, null];
   private postMaskTargets = new Map<string, { tex: WebGLTexture; fbo: WebGLFramebuffer }>();
   private postWidth = 0;
   private postHeight = 0;
@@ -188,8 +191,8 @@ export class WebGl2FieldRenderer {
     this.bufTargets.clear();
     this.bufWidth = 0;
     this.bufHeight = 0;
-    this.postColorFbo = [null, null];
-    this.postColorTex = [null, null];
+    this.postColorFbo = [null, null, null];
+    this.postColorTex = [null, null, null];
     this.postMaskTargets.clear();
     this.postWidth = 0;
     this.postHeight = 0;
@@ -355,7 +358,7 @@ export class WebGl2FieldRenderer {
   private disposePostBuffers(): void {
     const gl = this.gl;
     if (!gl) return;
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < 3; i++) {
       if (this.postColorFbo[i]) {
         gl.deleteFramebuffer(this.postColorFbo[i]);
         this.postColorFbo[i] = null;
@@ -379,7 +382,7 @@ export class WebGl2FieldRenderer {
     if (!gl) return false;
     const sizeChanged = this.postWidth !== width || this.postHeight !== height;
     const missingMask = maskNames.some((n) => !this.postMaskTargets.has(n));
-    const missingColor = !this.postColorTex[0] || !this.postColorTex[1];
+    const missingColor = !this.postColorTex[0] || !this.postColorTex[1] || !this.postColorTex[2];
     if (!sizeChanged && !missingMask && !missingColor) return true;
     this.disposePostBuffers();
 
@@ -419,13 +422,15 @@ export class WebGl2FieldRenderer {
       c0 = makeTarget(false);
     }
     const c1 = makeTarget(useHalfFloat);
-    if (!c0 || !c1) {
+    const c2 = makeTarget(useHalfFloat);
+    if (!c0 || !c1 || !c2) {
       if (c0) { gl.deleteFramebuffer(c0.fbo); gl.deleteTexture(c0.tex); }
       if (c1) { gl.deleteFramebuffer(c1.fbo); gl.deleteTexture(c1.tex); }
+      if (c2) { gl.deleteFramebuffer(c2.fbo); gl.deleteTexture(c2.tex); }
       return false;
     }
-    this.postColorTex = [c0.tex, c1.tex];
-    this.postColorFbo = [c0.fbo, c1.fbo];
+    this.postColorTex = [c0.tex, c1.tex, c2.tex];
+    this.postColorFbo = [c0.fbo, c1.fbo, c2.fbo];
 
     for (const mn of maskNames) {
       const target = makeTarget(false);
@@ -604,12 +609,13 @@ export class WebGl2FieldRenderer {
     fragmentSource: string,
     paramNames: string[],
     usesFeedback: boolean,
-    inputBufferCount = 0
+    inputBufferCount = 0,
+    stateNames: string[] = []
   ): { entry: CachedProgram | null; error?: string; cached?: boolean } {
     const gl = this.gl;
     if (!gl || !this.vertexShader) return { entry: null, error: 'WebGL2 context unavailable.' };
 
-    const key = `${hashShaderSource(fragmentSource)}:${paramNames.length}:${usesFeedback ? 1 : 0}:${inputBufferCount}`;
+    const key = `${hashShaderSource(fragmentSource)}:${paramNames.length}:${usesFeedback ? 1 : 0}:${inputBufferCount}:${stateNames.join(',')}`;
     const existing = this.programCache.get(key);
     if (existing) {
       existing.lastUsed = ++this.useCounter;
@@ -697,6 +703,12 @@ export class WebGl2FieldRenderer {
         postAscii,
         postKernels,
         buffers,
+        states: Object.fromEntries(
+          stateNames.map((sn) => [
+            sn,
+            gl.getUniformLocation(prog, `u_state_${sn.replace(/[^a-zA-Z0-9_]/g, '_')}`),
+          ])
+        ),
         params: paramNames.map((_, idx) => gl.getUniformLocation(prog, `u_p${idx}`)),
       },
       lastUsed: ++this.useCounter,
@@ -728,14 +740,16 @@ export class WebGl2FieldRenderer {
   setShader(
     fragmentSource: string,
     paramNames: string[],
-    usesFeedback = false
+    usesFeedback = false,
+    stateNames: string[] = []
   ): { ok: boolean; error?: string; cached?: boolean } {
-    const res = this.compileOrGetProgram(fragmentSource, paramNames, usesFeedback, 0);
+    const res = this.compileOrGetProgram(fragmentSource, paramNames, usesFeedback, 0, stateNames);
     if (!res.entry) return { ok: false, error: res.error };
     const switched = this.activeProgram !== res.entry || this.activePasses !== null;
     this.activePasses = null;
     this.activeProgram = res.entry;
     this.paramNames = [...paramNames];
+    this.stateNames = [...stateNames];
     if (switched && usesFeedback) this.resetFeedback();
     return { ok: true, cached: res.cached };
   }
@@ -744,7 +758,8 @@ export class WebGl2FieldRenderer {
     passes: GlslPassSpec[],
     dryPassIndex = -1,
     asciiAtlases?: GlslAsciiAtlasSpec[],
-    kernelTextures?: GlslKernelTextureSpec[]
+    kernelTextures?: GlslKernelTextureSpec[],
+    stateNames: string[] = []
   ): { ok: boolean; error?: string } {
     const compiled: ActivePass[] = [];
     for (const spec of passes) {
@@ -752,7 +767,8 @@ export class WebGl2FieldRenderer {
         spec.fragmentShader,
         spec.paramNames,
         spec.usesFeedback,
-        spec.inputBuffers.length
+        spec.inputBuffers.length,
+        stateNames
       );
       if (!res.entry) {
         return { ok: false, error: `[pass ${spec.name}] ${res.error ?? 'compile error'}` };
@@ -763,6 +779,7 @@ export class WebGl2FieldRenderer {
     this.dryPassIndex = dryPassIndex;
     this.activeProgram = compiled[compiled.length - 1]?.cached ?? null;
     this.paramNames = [...(passes[passes.length - 1]?.paramNames ?? [])];
+    this.stateNames = [...stateNames];
     this.setAsciiAtlases(asciiAtlases);
     this.setKernelTextures(kernelTextures);
     this.resetFeedback();
@@ -837,6 +854,13 @@ export class WebGl2FieldRenderer {
     for (let i = 0; i < this.paramNames.length; i++) {
       const loc = locs.params[i];
       if (loc) gl.uniform1f(loc, u.params[this.paramNames[i]] ?? 0);
+    }
+    if (this.stateNames.length > 0 && u.states) {
+      for (const sn of this.stateNames) {
+        const loc = locs.states[sn];
+        const v = u.states[sn];
+        if (loc && v) gl.uniform4f(loc, v[0], v[1], v[2], v[3]);
+      }
     }
   }
 
@@ -975,6 +999,7 @@ export class WebGl2FieldRenderer {
       const locs = cached.uniforms;
       gl.useProgram(cached.program);
 
+      let writeSlot = 1;
       if (meta.passKind === 'mask' && meta.maskName) {
         const target = this.postMaskTargets.get(meta.maskName);
         if (!target) continue;
@@ -982,7 +1007,7 @@ export class WebGl2FieldRenderer {
       } else if (i === lastColorPassIdx) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       } else {
-        const writeSlot = 1 - readSlot;
+        writeSlot = readSlot === 1 ? 2 : 1;
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.postColorFbo[writeSlot]);
       }
 
@@ -1030,7 +1055,7 @@ export class WebGl2FieldRenderer {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
       if (meta.passKind === 'color' && i !== lastColorPassIdx) {
-        readSlot = 1 - readSlot;
+        readSlot = writeSlot;
       }
     }
     if (lastColorPassIdx === -1 && this.postColorFbo[0]) {

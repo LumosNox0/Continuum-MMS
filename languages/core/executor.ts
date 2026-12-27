@@ -3,7 +3,7 @@ import { registerMacroGlyph } from './asciiMask';
 import { ColorSpaceRegistry, defaultColorSpaceRegistry } from './colorSpaces';
 import { spectrumRgb, thinFilmRgb } from './optics';
 import { optimizeFbmslProgram } from './optimizer';
-import { classifyPostBlock, runAudioPostPipeline, runVisualPostPipeline } from './postProcessor';
+import { classifyPostBlock, programUsesStereoPost, runAudioPostPipeline, runAudioPostStereoPipeline, runVisualPostPipeline } from './postProcessor';
 import { analyzeDeterminismAndCost } from './verifier';
 import { CompiledExecutor, CurveStroke, FbmslExpr, FbmslFunctionDecl, FbmslOperation, FbmslProgram } from './types';
 
@@ -29,6 +29,9 @@ type ExecCapture = {
   strokeG: number;
   strokeB: number;
   strokeWidth: number;
+  hasStereo: boolean;
+  outL: number;
+  outR: number;
   /** 0 = normal, 1 = break, 2 = continue */
   loopControl: 0 | 1 | 2;
 };
@@ -62,6 +65,9 @@ function makeCapture(): ExecCapture {
     strokeG: 0,
     strokeB: 0,
     strokeWidth: 0,
+    hasStereo: false,
+    outL: 0,
+    outR: 0,
     loopControl: 0,
   };
 }
@@ -78,6 +84,9 @@ function resetCapture(c: ExecCapture): void {
   c.strokeG = 0;
   c.strokeB = 0;
   c.strokeWidth = 0;
+  c.hasStereo = false;
+  c.outL = 0;
+  c.outR = 0;
   c.loopControl = 0;
 }
 
@@ -88,7 +97,7 @@ export interface FbmslEvalOptions {
 }
 
 const COLOR_OUT_NAMES = new Set(['rgb', 'rgba', 'gray', 'hsl', 'hsv', 'yuv', 'cmyk', 'hex', 'spectrum', 'thin_film', 'vec3', 'vec4']);
-const CURVE_OUT_NAMES = new Set(['vec2', 'polar', 'stroke']);
+const CURVE_OUT_NAMES = new Set(['vec2', 'polar', 'stroke', 'stereo', 'pan']);
 const SWIZZLE_RE = /^[xyzwrgba]{1,4}$/;
 const swizzleIdx = (ch: string): number =>
   ch === 'x' || ch === 'r' ? 0 : ch === 'y' || ch === 'g' ? 1 : ch === 'z' || ch === 'b' ? 2 : 3;
@@ -277,6 +286,25 @@ export function createFbmslExecutor(
   const MAX_HISTORY_FRAMES = 16;
   const historyFrames: Array<{ width: number; height: number; data: Float32Array }> = [];
   let lastFrameSnap: { width: number; height: number; data: Float32Array } | null = null;
+  let userAudioSample: { data: Float32Array; sampleRate: number } | null = null;
+  const sampleUserAudio = (timeSec: number, pitch = 1, loop = 1): number => {
+    const src = userAudioSample;
+    if (!src || src.data.length === 0) return 0;
+    const len = src.data.length;
+    const safePitch = Number.isFinite(pitch) && Math.abs(pitch) > 1e-4 ? pitch : 1;
+    const pos = timeSec * src.sampleRate * safePitch;
+    let fIdx: number;
+    if (loop > 0.5) {
+      fIdx = ((pos % len) + len) % len;
+    } else {
+      if (pos < 0 || pos >= len - 1) return 0;
+      fIdx = pos;
+    }
+    const i0 = Math.floor(fIdx) % len;
+    const i1 = (i0 + 1) % len;
+    const frac = fIdx - Math.floor(fIdx);
+    return src.data[i0] + (src.data[i1] - src.data[i0]) * frac;
+  };
 
   const sampleHistRgba = (kRaw: number, u: number, v: number): [number, number, number, number] => {
     const len = historyFrames.length;
@@ -761,6 +789,12 @@ export function createFbmslExecutor(
             return (sampleScanlineLuma(row, colFn(env)) * 2 - 1);
           };
         }
+        if (expr.name === 'sample_audio') {
+          const tFn = expr.args[0] ? compileExpr(expr.args[0], depth + 1) : (env: RegEnv) => env[sT];
+          const pFn = expr.args[1] ? compileExpr(expr.args[1], depth + 1) : () => 1;
+          const lFn = expr.args[2] ? compileExpr(expr.args[2], depth + 1) : () => 1;
+          return (env) => sampleUserAudio(tFn(env), pFn(env), lFn(env));
+        }
         if (expr.name === 'wavetable') {
           const phFn = expr.args[1] ? compileExpr(expr.args[1], depth + 1) : () => 0;
           const rowFn = expr.args[2] ? compileExpr(expr.args[2], depth + 1) : () => 0.5;
@@ -1227,7 +1261,35 @@ export function createFbmslExecutor(
               if (w > 0) capture.strokeWidth = Math.min(24, w);
             };
           }
+          if (name === 'stereo' || name === 'pan') {
+            return (env, capture) => {
+              capture.hasOutput = true;
+              capture.hasStereo = true;
+              if (name === 'stereo') {
+                capture.outL = a0(env);
+                capture.outR = a1(env);
+              } else {
+                const sig = a0(env);
+                const p = fastClamp(a1(env), -1, 1);
+                const ang = (p * 0.5 + 0.5) * Math.PI * 0.5;
+                capture.outL = sig * Math.cos(ang);
+                capture.outR = sig * Math.sin(ang);
+              }
+              capture.lastVal = 0.5 * (capture.outL + capture.outR);
+              capture.lastOutVal = capture.lastVal;
+            };
+          }
           if (name === 'vec2') {
+            if (program.render.mode === 'audio') {
+              return (env, capture) => {
+                capture.hasOutput = true;
+                capture.hasStereo = true;
+                capture.outL = a0(env);
+                capture.outR = a1(env);
+                capture.lastVal = 0.5 * (capture.outL + capture.outR);
+                capture.lastOutVal = capture.lastVal;
+              };
+            }
             return (env, capture) => {
               capture.hasOutput = true;
               capture.hasCurveXY = true;
@@ -1614,6 +1676,22 @@ export function createFbmslExecutor(
   };
   const isCurveAudioMode = program.render.mode === 'curve' && hasScalarOutputOp(allOps);
 
+  const hasStereoOutputOp = (list: FbmslOperation[]): boolean => {
+    for (const op of list) {
+      if (op.kind === 'output' && op.expr.type === 'call') {
+        if (op.expr.name === 'stereo' || op.expr.name === 'pan') return true;
+        if (program.render.mode === 'audio' && op.expr.name === 'vec2') return true;
+      } else if (op.kind === 'if') {
+        if (op.branches?.some((b) => hasStereoOutputOp(b.body))) return true;
+        if (op.elseBody && hasStereoOutputOp(op.elseBody)) return true;
+      } else if (op.kind === 'for' && op.body && hasStereoOutputOp(op.body)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const usesStereo = hasStereoOutputOp(allOps) || programUsesStereoPost(rawProgram);
+
   const evalAudioSample = (
     effT: number,
     effFrame: number,
@@ -1643,6 +1721,50 @@ export function createFbmslExecutor(
       return Number.isFinite(finalVal) ? fastClamp(finalVal, -1, 1) : 0;
     }
     return Number.isFinite(finalVal) ? finalVal : 0;
+  };
+
+  const evalAudioStereoSample = (
+    effT: number,
+    effFrame: number,
+    sampleIdx: number,
+    sr: number,
+    dur: number,
+    workEnv: RegEnv,
+    outLR: Float64Array
+  ): void => {
+    workEnv[sT] = effT;
+    workEnv[sTime] = effT;
+    workEnv[sI] = sampleIdx;
+    workEnv[sSr] = sr;
+    workEnv[sDur] = dur;
+    workEnv[sFrame] = effFrame;
+
+    resetCapture(scratchCapture);
+    if (frameUniformOps.length > 0) runFrameUniformOps(workEnv, scratchCapture);
+    runHotOps(workEnv, scratchCapture);
+
+    let l: number;
+    let r: number;
+    if (scratchCapture.hasStereo) {
+      l = scratchCapture.outL;
+      r = scratchCapture.outR;
+    } else {
+      const m =
+        isAvMode || isCurveAudioMode
+          ? scratchCapture.lastOutVal !== null
+            ? scratchCapture.lastOutVal
+            : workEnv[sAudio] || workEnv[sSound] || 0
+          : scratchCapture.lastVal;
+      l = m;
+      r = m;
+    }
+    if (renderClamp) {
+      outLR[0] = Number.isFinite(l) ? fastClamp(l, -1, 1) : 0;
+      outLR[1] = Number.isFinite(r) ? fastClamp(r, -1, 1) : 0;
+    } else {
+      outLR[0] = Number.isFinite(l) ? l : 0;
+      outLR[1] = Number.isFinite(r) ? r : 0;
+    }
   };
 
   const evalCurvePoint = (
@@ -1715,11 +1837,60 @@ export function createFbmslExecutor(
     hasState: stateSlots.length > 0,
     usesHistory,
     resetState,
+    getStateValues() {
+      const out: Record<string, [number, number, number, number]> = {};
+      for (let i = 0; i < stateSlots.length; i++) {
+        const vals = stateValues[i] ?? [0];
+        out[stateSlots[i].name] = [vals[0] ?? 0, vals[1] ?? 0, vals[2] ?? 0, vals[3] ?? 0];
+      }
+      return out;
+    },
+    stepState(t, params, frameIdx, interaction) {
+      if (stateSlots.length === 0) return {};
+      fillBaseRegs(params, workRegs);
+      const effT = t + id.timeOffset;
+      workRegs[sT] = effT;
+      if (sTime !== undefined) workRegs[sTime] = effT;
+      if (sFrame !== undefined) {
+        workRegs[sFrame] = (frameIdx ?? Math.floor(effT * id.fps)) + id.frameOffset;
+      }
+      if (interaction) {
+        const applySlot = (name: string, val: number | undefined) => {
+          if (val === undefined) return;
+          const sl = slotMap.get(name);
+          if (sl !== undefined) workRegs[sl] = val;
+        };
+        applySlot('mx', interaction.mx);
+        applySlot('my', interaction.my);
+        applySlot('md', interaction.md);
+        applySlot('mvx', interaction.mvx);
+        applySlot('mvy', interaction.mvy);
+        applySlot('click_x', interaction.clickX);
+        applySlot('click_y', interaction.clickY);
+        applySlot('click_t', interaction.clickT);
+        applySlot('hold_t', interaction.holdT);
+        applySlot('wheel', interaction.wheel);
+        applySlot('key_num', interaction.keyNum);
+      }
+      if (nextStepThunks.length > 0) {
+        stepPersistentState(workRegs);
+      }
+      const out: Record<string, [number, number, number, number]> = {};
+      for (let i = 0; i < stateSlots.length; i++) {
+        const vals = stateValues[i] ?? [0];
+        out[stateSlots[i].name] = [vals[0] ?? 0, vals[1] ?? 0, vals[2] ?? 0, vals[3] ?? 0];
+      }
+      return out;
+    },
     hasAudio: program.render.mode === 'audio' || isAvMode || isCurveAudioMode,
+    hasStereo: usesStereo,
     hasPost: postInfo.hasPost,
     hasVisualPost: postInfo.hasVisualPost,
     hasAudioPost: postInfo.hasAudioPost,
     hasColoredStrokes,
+    setUserAudioSample(samples, sr = 44100) {
+      userAudioSample = samples && samples.length > 0 ? { data: samples, sampleRate: sr > 0 ? sr : 44100 } : null;
+    },
     program: compatProgram,
     prepareParams: () => {},
     evaluateField(x, y, u, v, t, params, outRgb) {
@@ -1965,6 +2136,63 @@ export function createFbmslExecutor(
       return runAudioPostPipeline({
         program: rawProgram,
         samples: drySamples.slice(),
+        sampleRate,
+        params,
+      });
+    },
+    renderAudioStereoBuffer(sampleCount, sampleRate, params, renderOpts) {
+      fillBaseRegs(params, baseRegs);
+      const left = new Float32Array(sampleCount);
+      const right = new Float32Array(sampleCount);
+      const dur = id.duration || sampleCount / sampleRate;
+      const invSr = 1 / sampleRate;
+      const outLR = new Float64Array(2);
+      baseRegs[sSr] = sampleRate;
+      baseRegs[sDur] = dur;
+      for (let i = 0; i < sampleCount; i++) {
+        const effT = i * invSr + id.timeOffset;
+        const effFrame = Math.floor(effT * id.fps) + id.frameOffset;
+        workRegs.set(baseRegs);
+        evalAudioStereoSample(effT, effFrame, i, sampleRate, dur, workRegs, outLR);
+        left[i] = outLR[0];
+        right[i] = outLR[1];
+      }
+      if (postInfo.hasAudioPost && !renderOpts?.skipPost) {
+        return runAudioPostStereoPipeline({
+          program: rawProgram,
+          left,
+          right,
+          sampleRate,
+          params,
+        });
+      }
+      return { left, right };
+    },
+    renderAudioStereoChunk(offset, count, totalSamples, sampleRate, params, outLeft, outRight) {
+      const start = Math.max(0, offset | 0);
+      const end = Math.min(outLeft.length, outRight.length, start + Math.max(0, count | 0));
+      if (end <= start) return;
+      fillBaseRegs(params, baseRegs);
+      const dur = id.duration || totalSamples / sampleRate;
+      const invSr = 1 / sampleRate;
+      const outLR = new Float64Array(2);
+      baseRegs[sSr] = sampleRate;
+      baseRegs[sDur] = dur;
+      for (let i = start; i < end; i++) {
+        const effT = i * invSr + id.timeOffset;
+        const effFrame = Math.floor(effT * id.fps) + id.frameOffset;
+        workRegs.set(baseRegs);
+        evalAudioStereoSample(effT, effFrame, i, sampleRate, dur, workRegs, outLR);
+        outLeft[i] = outLR[0];
+        outRight[i] = outLR[1];
+      }
+    },
+    applyAudioPostStereo(left, right, sampleRate, params) {
+      if (!postInfo.hasAudioPost) return { left, right };
+      return runAudioPostStereoPipeline({
+        program: rawProgram,
+        left,
+        right,
         sampleRate,
         params,
       });

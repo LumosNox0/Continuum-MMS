@@ -376,6 +376,27 @@ export interface CompiledExecutor {
   usesHistory?: boolean;
   /** Reset persistent simulation state & frame history ring buffer. */
   resetState?: () => void;
+  /** Read current persistent `state` values packed as vec4 tuples (for GPU uniform upload). */
+  getStateValues?: () => Record<string, [number, number, number, number]>;
+  /** Advance persistent `state` / `next` transitions by one frame and return updated vec4 values. */
+  stepState?: (
+    t: number,
+    params: Record<string, number>,
+    frameIdx?: number,
+    interaction?: {
+      mx?: number;
+      my?: number;
+      md?: number;
+      mvx?: number;
+      mvy?: number;
+      clickX?: number;
+      clickY?: number;
+      clickT?: number;
+      holdT?: number;
+      wheel?: number;
+      keyNum?: number;
+    }
+  ) => Record<string, [number, number, number, number]>;
   /** Static determinism & GPU cost analysis report. */
   verifier?: import('./verifier').VerifierReport;
   program: {
@@ -429,12 +450,20 @@ export interface CompiledExecutor {
     pixels: Uint8ClampedArray,
     options?: { skipPost?: boolean; asciiCellSize?: number }
   ) => void;
+  hasStereo?: boolean;
+  setUserAudioSample?: (samples: Float32Array | null, sampleRate?: number) => void;
   renderAudioBuffer: (
     sampleCount: number,
     sampleRate: number,
     params: Record<string, number>,
     options?: { skipPost?: boolean }
   ) => Float32Array;
+  renderAudioStereoBuffer?: (
+    sampleCount: number,
+    sampleRate: number,
+    params: Record<string, number>,
+    options?: { skipPost?: boolean }
+  ) => { left: Float32Array; right: Float32Array };
   renderAudioChunk?: (
     offset: number,
     count: number,
@@ -443,11 +472,26 @@ export interface CompiledExecutor {
     params: Record<string, number>,
     out: Float32Array
   ) => void;
+  renderAudioStereoChunk?: (
+    offset: number,
+    count: number,
+    totalSamples: number,
+    sampleRate: number,
+    params: Record<string, number>,
+    outLeft: Float32Array,
+    outRight: Float32Array
+  ) => void;
   applyAudioPost?: (
     drySamples: Float32Array,
     sampleRate: number,
     params: Record<string, number>
   ) => Float32Array;
+  applyAudioPostStereo?: (
+    left: Float32Array,
+    right: Float32Array,
+    sampleRate: number,
+    params: Record<string, number>
+  ) => { left: Float32Array; right: Float32Array };
   renderCurvePoints: (
     sampleCount: number,
     t: number,

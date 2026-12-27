@@ -25,7 +25,7 @@ const SPATIAL_VARS = new Set(['x', 'y', 'u', 'v', 'r', 'theta', 's', 'i', 'sr'])
 const TEMPORAL_VARS = new Set(['t', 'time', 'frame']);
 const COLOR_OUT_NAMES = new Set(['rgb', 'rgba', 'gray', 'hsv', 'hsl', 'yuv', 'cmyk', 'hex']);
 const CURVE_OUT_NAMES = new Set(['vec2', 'polar', 'stroke']);
-const OUTPUT_CTORS = new Set([...COLOR_OUT_NAMES, ...CURVE_OUT_NAMES]);
+const OUTPUT_CTORS = new Set([...COLOR_OUT_NAMES, ...CURVE_OUT_NAMES, 'stereo', 'pan']);
 
 function cloneExpr(expr: FbmslExpr): FbmslExpr {
   switch (expr.type) {
@@ -678,7 +678,7 @@ export function optimizeFbmslProgram(input: FbmslProgram): OptimizedProgramResul
   }
 
   let tempId = 0;
-  const freshTemp = (prefix: string): string => `__opt_${prefix}_${tempId++}`;
+  const freshTemp = (prefix: string): string => `opt_${prefix}_${tempId++}`;
 
   const makeVarOp = (
     name: string,
