@@ -19,6 +19,7 @@ export interface GlslPassSpec {
   usesPointer: boolean;
   usesImageInput: boolean;
   usesAudioScope?: boolean;
+  usesHistory?: boolean;
   postMeta?: GlslPostPassMeta;
 }
 
@@ -32,6 +33,9 @@ export interface GlslCompileResult {
   usesImageInput?: boolean;
   usesAudioScope?: boolean;
   usesMultiPass?: boolean;
+  usesHistory?: boolean;
+  historyDepth?: number;
+  stateNames?: string[];
   hasPost?: boolean;
   hasVisualPost?: boolean;
   /** Index inside `passes[]` corresponding to the dry `process` output before `post` stages run */
@@ -512,6 +516,72 @@ const GLSL_HELPER_DEFS: Record<string, HelperDef> = {
   return clamp(vec3(r, g, b) / 255.0, 0.0, 1.0);
 }`,
   },
+  fb_remap: {
+    code: `float fb_remap(float v, float a, float b, float c, float d) {
+  float span = b - a;
+  if (abs(span) < 1e-12) return c;
+  return c + ((v - a) / span) * (d - c);
+}`,
+  },
+  fb_spectrum: {
+    code: `vec3 fb_spectrum(float nm) {
+  float w = clamp(nm, 380.0, 780.0);
+  float r = 0.0; float g = 0.0; float b = 0.0;
+  if (w < 440.0) { r = -(w - 440.0) / 60.0; b = 1.0; }
+  else if (w < 490.0) { g = (w - 440.0) / 50.0; b = 1.0; }
+  else if (w < 510.0) { g = 1.0; b = -(w - 510.0) / 20.0; }
+  else if (w < 580.0) { r = (w - 510.0) / 70.0; g = 1.0; }
+  else if (w < 645.0) { r = 1.0; g = -(w - 645.0) / 65.0; }
+  else { r = 1.0; }
+  float att = 1.0;
+  if (w < 420.0) att = 0.3 + 0.7 * (w - 380.0) / 40.0;
+  else if (w > 700.0) att = 0.3 + 0.7 * (780.0 - w) / 80.0;
+  return pow(clamp(vec3(r, g, b) * att, 0.0, 1.0), vec3(0.8));
+}`,
+  },
+  fb_thin_film: {
+    deps: ['FB_TAU'],
+    code: `vec3 fb_thin_film(float thicknessNm, float cosTheta, float ior) {
+  float c = clamp(abs(cosTheta), 0.0, 1.0);
+  float n = max(1.0, ior);
+  float sin2 = max(0.0, 1.0 - c * c) / (n * n);
+  float cosT = sqrt(max(0.0, 1.0 - sin2));
+  float opd = 2.0 * n * max(0.0, thicknessNm) * cosT;
+  return vec3(
+    0.5 - 0.5 * cos(FB_TAU * opd / 650.0),
+    0.5 - 0.5 * cos(FB_TAU * opd / 532.0),
+    0.5 - 0.5 * cos(FB_TAU * opd / 450.0)
+  );
+}`,
+  },
+  fb_fresnel: {
+    code: `float fb_fresnel(float cosTheta, float f0) {
+  float c = clamp(cosTheta, 0.0, 1.0);
+  float f = clamp(f0, 0.0, 1.0);
+  return f + (1.0 - f) * pow(1.0 - c, 5.0);
+}`,
+  },
+  fb_caustics: {
+    code: `float fb_caustics(float x, float y, float t, float scale) {
+  float s = scale > 0.0 ? scale : 2.0;
+  float px = x * s; float py = y * s; float acc = 0.0;
+  for (int i = 1; i <= 3; i++) {
+    float fi = float(i);
+    float nx = px + 0.65 * sin(py * 1.7 + t * (0.9 + fi * 0.2));
+    float ny = py + 0.65 * cos(px * 1.7 - t * (0.7 + fi * 0.15));
+    float v = abs(sin(nx + ny));
+    acc += pow(1.0 - v, 4.0) / fi;
+    px = nx * 1.32; py = ny * 1.32;
+  }
+  return clamp(acc * 0.85, 0.0, 1.0);
+}`,
+  },
+  fb_curve_audio: {
+    code: `float fb_curve_audio(float x, float y, float pan) {
+  float p = clamp(pan, -1.0, 1.0);
+  return x * (0.5 - 0.5 * p) + y * (0.5 + 0.5 * p);
+}`,
+  },
 };
 
 function emitUsedHelpers(bodyCode: string): string {
@@ -690,10 +760,16 @@ export function compileFbmslToGlsl(
     'click_x', 'click_y', 'click_t', 'hold_t', 'wheel', 'key_num',
   ]);
   const VEC_CALL_NAMES = new Set([
-    'vec2', 'vec3', 'rgb', 'rgba', 'hsv', 'hsl', 'yuv', 'cmyk', 'hex', 'gray',
-    'palette', 'gradient', 'prev_frame', 'prev_frame_uv', 'sample_img',
+    'vec2', 'vec3', 'vec4', 'rgb', 'rgba', 'hsv', 'hsl', 'yuv', 'cmyk', 'hex', 'gray',
+    'spectrum', 'thin_film', 'palette', 'gradient', 'prev_frame', 'prev_frame_uv',
+    'history', 'history_uv', 'optical_flow', 'flow_warp', 'sample_img',
     'sample_buf', 'sample_buf_uv', 'audio_view',
   ]);
+  const SWIZZLE_RE = /^[xyzwrgba]{1,4}$/;
+  const normSwiz = (s: string): string =>
+    s.replace(/r/g, 'x').replace(/g/g, 'y').replace(/b/g, 'z').replace(/a/g, 'w');
+  const stateDecls = program.init.states ?? [];
+  const stateNameSet = new Set(stateDecls.map((st) => st.name));
 
   const compilePass = (passName: string, passOps: FbmslOperation[], isMainPass: boolean): GlslPassSpec => {
     let preStmts: string[] = [];
@@ -704,6 +780,7 @@ export function compileFbmslToGlsl(
     const loopStepStack: Array<{ lv: string; stepVar: string }> = [];
 
     let usesFeedback = false;
+    let usesHistoryLocal = false;
     let usesAudioReactive = false;
     let usesPointer = false;
     let usesImageInput = false;
@@ -753,7 +830,22 @@ export function compileFbmslToGlsl(
     if (expr.type === 'ident') {
       const vm = varVecMeta.get(expr.name);
       if (vm) return { code: vm.glslName, dim: vm.dim };
+      if (stateNameSet.has(expr.name)) {
+        const st = stateDecls.find((s) => s.name === expr.name)!;
+        return { code: `u_state_${st.name.replace(/[^a-zA-Z0-9_]/g, '_')}`, dim: st.dim };
+      }
       return null;
+    }
+    if (expr.type === 'member' && SWIZZLE_RE.test(expr.property)) {
+      const base = emitVec4ForExpr(expr.object, bindings, scopeSet, depth + 1);
+      if (base) {
+        const sw = normSwiz(expr.property);
+        const pad = sw.length === 1 ? `vec4(${base.code}.${sw}, 0.0, 0.0, 1.0)`
+          : sw.length === 2 ? `vec4((${base.code}).${sw}, 0.0, 1.0)`
+          : sw.length === 3 ? `vec4((${base.code}).${sw}, 1.0)`
+          : `(${base.code}).${sw}`;
+        return { code: pad, dim: sw.length };
+      }
     }
     if (expr.type !== 'call' || !VEC_CALL_NAMES.has(expr.name)) return null;
     if (expr.name === 'palette' || expr.name === 'gradient') {
@@ -770,8 +862,29 @@ export function compileFbmslToGlsl(
     if (expr.name === 'vec3' || expr.name === 'rgb') {
       return { code: `vec4(${a[0] ?? '0.0'}, ${a[1] ?? '0.0'}, ${a[2] ?? '0.0'}, 1.0)`, dim: 3 };
     }
-    if (expr.name === 'rgba') {
+    if (expr.name === 'rgba' || expr.name === 'vec4') {
       return { code: `vec4(${a[0] ?? '0.0'}, ${a[1] ?? '0.0'}, ${a[2] ?? '0.0'}, ${a[3] ?? '1.0'})`, dim: 4 };
+    }
+    if (expr.name === 'spectrum') {
+      return { code: `vec4(fb_spectrum(${a[0] ?? '550.0'}), 1.0)`, dim: 3 };
+    }
+    if (expr.name === 'thin_film') {
+      return { code: `vec4(fb_thin_film(${a[0] ?? '300.0'}, ${a[1] ?? '1.0'}, ${a[2] ?? '1.38'}), 1.0)`, dim: 3 };
+    }
+    if (expr.name === 'history') {
+      usesFeedback = true;
+      usesHistoryLocal = true;
+      return { code: `fb_prev_frame(${a[1] ?? 'v_x'}, ${a[2] ?? 'v_y'})`, dim: 4 };
+    }
+    if (expr.name === 'history_uv' || expr.name === 'flow_warp') {
+      usesFeedback = true;
+      usesHistoryLocal = true;
+      return { code: `fb_prev_frame_uv(${a[1] ?? 'v_u'}, ${a[2] ?? 'v_v'})`, dim: 4 };
+    }
+    if (expr.name === 'optical_flow') {
+      usesFeedback = true;
+      usesHistoryLocal = true;
+      return { code: 'vec4(0.0, 0.0, 0.0, 1.0)', dim: 2 };
     }
     if (expr.name === 'gray') {
       const g = a[0] ?? '0.0';
@@ -872,6 +985,9 @@ export function compileFbmslToGlsl(
         if (expr.name === 'has_img') {
           usesImageInput = true;
           return 'u_hasUserTex';
+        }
+        if (stateNameSet.has(expr.name)) {
+          return `u_state_${expr.name.replace(/[^a-zA-Z0-9_]/g, '_')}.x`;
         }
         return '0.0';
       }
@@ -1007,14 +1123,15 @@ export function compileFbmslToGlsl(
           }
           return '0.0';
         }
-        const ch = memberChannelIndex(expr.property);
-        if (ch < 0) return '0.0';
-        const vecInfo = emitVec4ForExpr(expr.object, bindings, scopeSet, depth + 1);
-        if (vecInfo) {
-          const comps = ['x', 'y', 'z', 'w'];
-          return `(${vecInfo.code}).${comps[ch]}`;
+        if (SWIZZLE_RE.test(expr.property)) {
+          const ch = memberChannelIndex(expr.property[0]);
+          const vecInfo = emitVec4ForExpr(expr.object, bindings, scopeSet, depth + 1);
+          if (vecInfo) {
+            const comps = ['x', 'y', 'z', 'w'];
+            return `(${vecInfo.code}).${comps[ch]}`;
+          }
+          if (ch === 0) return emitExpr(expr.object, bindings, scopeSet, depth + 1);
         }
-        if (ch === 0) return emitExpr(expr.object, bindings, scopeSet, depth + 1);
         return '0.0';
       }
 
@@ -1225,6 +1342,29 @@ export function compileFbmslToGlsl(
           case 'euclid': return `fb_euclid(${args[0] ?? '0.0'}, ${args[1] ?? '3.0'}, ${args[2] ?? '8.0'})`;
           case 'pan_l': return `fb_pan_l(${args[0] ?? '0.0'})`;
           case 'pan_r': return `fb_pan_r(${args[0] ?? '0.0'})`;
+          case 'remap': return `fb_remap(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '1.0'}, ${args[3] ?? '0.0'}, ${args[4] ?? '1.0'})`;
+          case 'spectrum': return `fb_spectrum(${args[0] ?? '550.0'}).r`;
+          case 'thin_film': return `fb_thin_film(${args[0] ?? '300.0'}, ${args[1] ?? '1.0'}, ${args[2] ?? '1.38'}).r`;
+          case 'fresnel': return `fb_fresnel(${args[0] ?? '0.5'}, ${args[1] ?? '0.04'})`;
+          case 'caustics': return `fb_caustics(${args[0] ?? 'v_x'}, ${args[1] ?? 'v_y'}, ${args[2] ?? 'v_t'}, ${args[3] ?? '2.0'})`;
+          case 'curve_audio': return `fb_curve_audio(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'})`;
+          case 'sonify':
+          case 'sonify_col':
+          case 'wavetable':
+            return '0.0';
+          case 'history':
+            usesFeedback = true;
+            usesHistoryLocal = true;
+            return `fb_prev_frame(${args[1] ?? 'v_x'}, ${args[2] ?? 'v_y'}).r`;
+          case 'history_uv':
+          case 'flow_warp':
+            usesFeedback = true;
+            usesHistoryLocal = true;
+            return `fb_prev_frame_uv(${args[1] ?? 'v_u'}, ${args[2] ?? 'v_v'}).r`;
+          case 'optical_flow':
+            usesFeedback = true;
+            usesHistoryLocal = true;
+            return '0.0';
           default: return '0.0';
         }
       }
@@ -1297,10 +1437,11 @@ export function compileFbmslToGlsl(
     }
   };
 
-  const GLSL_AUDIO_ONLY_BUILTINS = new Set(['formant_bank', 'band_noise', 'fof']);
-  const COLOR_OUT_NAMES = new Set(['rgb', 'rgba', 'gray', 'hsv', 'hsl', 'yuv', 'cmyk', 'hex', 'palette', 'gradient']);
+  const GLSL_AUDIO_ONLY_BUILTINS = new Set(['formant_bank', 'band_noise', 'fof', 'sonify', 'sonify_col', 'wavetable']);
+  const COLOR_OUT_NAMES = new Set(['rgb', 'rgba', 'vec3', 'vec4', 'gray', 'hsv', 'hsl', 'yuv', 'cmyk', 'hex', 'spectrum', 'thin_film', 'palette', 'gradient']);
   const isColorOutputExpr = (e: FbmslExpr): boolean =>
-    e.type === 'call' && COLOR_OUT_NAMES.has(e.name);
+    (e.type === 'call' && COLOR_OUT_NAMES.has(e.name)) ||
+    (e.type === 'member' && e.property.length >= 2 && SWIZZLE_RE.test(e.property));
 
   const collectExprReads = (
     expr: FbmslExpr | undefined,
@@ -1489,6 +1630,10 @@ export function compileFbmslToGlsl(
   const trackOutColor = hasAnyColorOutput(ops);
 
   const emitColorCtor = (expr: FbmslExpr, scopeSet: Set<string>): string | null => {
+    if (expr.type === 'member' && expr.property.length >= 2 && SWIZZLE_RE.test(expr.property)) {
+      const vec = emitVec4ForExpr(expr, emptyBindings, scopeSet, 0);
+      return vec ? vec.code : null;
+    }
     if (expr.type !== 'call' || !COLOR_OUT_NAMES.has(expr.name)) return null;
     if (expr.name === 'palette' || expr.name === 'gradient') {
       const palArg = expr.args[0];
@@ -1497,8 +1642,14 @@ export function compileFbmslToGlsl(
       return palFn ? `vec4(${palFn}(${tCode}), 1.0)` : 'vec4(0.0, 0.0, 0.0, 1.0)';
     }
     const a = expr.args.map((arg) => emitExpr(arg, emptyBindings, scopeSet));
-    if (expr.name === 'rgb' || expr.name === 'rgba') {
+    if (expr.name === 'rgb' || expr.name === 'rgba' || expr.name === 'vec3' || expr.name === 'vec4') {
       return `vec4(${a[0] ?? '0.0'}, ${a[1] ?? '0.0'}, ${a[2] ?? '0.0'}, ${a[3] ?? '1.0'})`;
+    }
+    if (expr.name === 'spectrum') {
+      return `vec4(fb_spectrum(${a[0] ?? '550.0'}), 1.0)`;
+    }
+    if (expr.name === 'thin_film') {
+      return `vec4(fb_thin_film(${a[0] ?? '300.0'}, ${a[1] ?? '1.0'}, ${a[2] ?? '1.38'}), 1.0)`;
     }
     if (expr.name === 'gray') {
       const g = a[0] ?? '0.0';
@@ -1620,7 +1771,7 @@ export function compileFbmslToGlsl(
         bodyLines.push(`${indent}}`);
         continue;
       }
-      if (op.kind === 'kernel') {
+      if (op.kind === 'kernel' || op.kind === 'next') {
         continue;
       }
       emitBinding(op.target, op.expr, scopeDeclared, indent);
@@ -1810,10 +1961,14 @@ vec4 fb_audio_view(float u, float v, float style) {
   const helpersBlock = [emitUsedHelpers(fullRefText), feedbackHeader, imageHeader, audioScopeHeader, ...bufferHelperLines, ...paletteHelperLines]
     .filter(Boolean)
     .join('\n');
+  const stateUniformLines = stateDecls.map(
+    (st) => `uniform vec4 u_state_${st.name.replace(/[^a-zA-Z0-9_]/g, '_')};`
+  );
   const uniformDecls = [
     ...audioUniformLines,
     ...pointerUniformLines,
     ...bufferUniformLines,
+    ...stateUniformLines,
     ...paramNames.map((_, idx) => `uniform float u_p${idx};`),
   ].join('\n');
   const clampFlag = program.render.clampOutput ? '1.0' : '0.0';
@@ -1889,6 +2044,7 @@ ${bodyBlock}
       usesPointer: hasPointerUniforms,
       usesImageInput: imageInputUsed,
       usesAudioScope: audioScopeUsed,
+      usesHistory: usesHistoryLocal,
     };
   };
 
@@ -1909,8 +2065,10 @@ ${bodyBlock}
   const anyPointer = allPasses.some((p) => p.usesPointer);
   const anyImage = allPasses.some((p) => p.usesImageInput);
   const anyAudioScope = allPasses.some((p) => p.usesAudioScope);
+  const anyHistory = allPasses.some((p) => p.usesHistory);
   const hasMultiPass = bufferPasses.length > 0 || postCompiled.hasVisualPost;
 
+  const stateNames = stateDecls.map((st) => st.name);
   return {
     success: true,
     fragmentShader: mainPass.fragmentShader,
@@ -1921,6 +2079,8 @@ ${bodyBlock}
     usesImageInput: anyImage,
     usesAudioScope: anyAudioScope,
     usesMultiPass: hasMultiPass,
+    ...(anyHistory ? { usesHistory: true, historyDepth: 1 } : {}),
+    ...(stateNames.length > 0 ? { stateNames } : {}),
     hasPost: Boolean(rawProgram.post?.present && rawProgram.post.items.length > 0),
     hasVisualPost: postCompiled.hasVisualPost,
     ...(hasMultiPass ? { dryPassIndex, passes: allPasses } : {}),

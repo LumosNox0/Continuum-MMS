@@ -34,6 +34,11 @@ import {
   formatFbmsl,
   isFbmslProgramStatic,
 } from '@languages';
+import {
+  formatParamScaleBadge,
+  paramValueToSlider,
+  sliderToParamValue,
+} from '@languages/core/paramScale';
 import { PRESET_PROGRAMS, WorkspaceProgram } from './data/presets';
 import {
   PersistedWorkspaceState,
@@ -3025,6 +3030,8 @@ export default function App() {
                         <div className="px-3 pb-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2 gap-x-4 gap-y-2">
                           {fbmslProgram.init.params.map((p) => {
                             const val = currentParams[p.name] ?? p.defaultValue;
+                            const isScaled = Boolean(p.scale && p.scale.kind !== 'linear');
+                            const scaleBadge = formatParamScaleBadge(p.scale);
                             const lfoShape = paramLfos[p.name] ?? 'off';
                             const lfoActive = lfoShape !== 'off';
                             const track = activeKeyframes[p.name] ?? [];
@@ -3033,8 +3040,17 @@ export default function App() {
                             return (
                               <div key={p.name} className="space-y-1">
                                 <div className="flex items-center justify-between gap-1 text-[11px] font-mono-code">
-                                  <span className="truncate" style={{ color: 'var(--text-primary)' }}>
-                                    {p.name}
+                                  <span className="truncate flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
+                                    <span className="truncate">{p.name}</span>
+                                    {scaleBadge && (
+                                      <span
+                                        className="text-[9px] shrink-0"
+                                        style={{ color: 'var(--text-muted)' }}
+                                        title={`${p.scale?.kind} scaling (base ${p.scale?.preset ?? p.scale?.base})`}
+                                      >
+                                        {scaleBadge}
+                                      </span>
+                                    )}
                                   </span>
                                   <div className="flex items-center gap-1.5 shrink-0">
                                     <button
@@ -3080,18 +3096,20 @@ export default function App() {
                                 <input
                                   type="range"
                                   aria-label={`Parameter ${p.name}`}
-                                  min={p.min}
-                                  max={p.max}
-                                  step={p.step}
-                                  value={val}
+                                  min={isScaled ? 0 : p.min}
+                                  max={isScaled ? 1 : p.max}
+                                  step={isScaled ? 0.001 : p.step}
+                                  value={isScaled ? paramValueToSlider(val, p) : val}
                                   onChange={(e) => {
                                     // Moving slider manually stops its LFO
                                     if (lfoActive) {
                                       setParamLfos((prev) => ({ ...prev, [p.name]: 'off' }));
                                     }
+                                    const raw = Number(e.target.value);
+                                    const nextVal = isScaled ? sliderToParamValue(raw, p) : raw;
                                     setParamValues((prev) => ({
                                       ...prev,
-                                      [p.name]: Number(e.target.value),
+                                      [p.name]: nextVal,
                                     }));
                                   }}
                                   className="continuum-slider w-full"
@@ -3147,6 +3165,7 @@ export default function App() {
                     domain={effectiveMediaKind}
                     program={fbmslProgram}
                     optimization={compiled.optimization}
+                    verifier={compiled.executor?.verifier ?? null}
                     fieldMetrics={fieldMetrics}
                     audioMetrics={audioMetrics}
                     curveMetrics={curveMetrics}

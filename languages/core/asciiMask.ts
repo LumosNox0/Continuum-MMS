@@ -10,6 +10,7 @@ export const ASCII_RAMPS: Record<string, string> = {
   minimal: ' .:-=+*#%@',
   edges: ' -/|\\+',
   dots: ' .·•●',
+  audio_wave: '₀₁₂₃₄₅₆₇',
 };
 
 // Crisp 5x7 bitmaps encoded as 7 rows of 5 bits (MSB left).
@@ -82,7 +83,59 @@ const GLYPH_5X7: Record<string, number[]> = {
   '█': [31, 31, 31, 31, 31, 31, 31],
 };
 
+const customMacroGlyphs = new Map<string, number[]>();
+let customMacroVersion = 0;
+
+export function registerMacroGlyph(ch: string, bitmap5x7: number[]): void {
+  if (!ch) return;
+  customMacroGlyphs.set(ch[0], bitmap5x7.slice(0, 7));
+  customMacroVersion++;
+  atlasCache.clear();
+}
+
+export function clearMacroGlyphs(): void {
+  if (customMacroGlyphs.size === 0) return;
+  customMacroGlyphs.clear();
+  customMacroVersion++;
+  atlasCache.clear();
+}
+
+export function getMacroGlyphVersion(): number {
+  return customMacroVersion;
+}
+
+/**
+ * Generates an 8-glyph waveform atlas derived directly from live/rendered audio samples
+ * so `ascii_mask("audio_wave", ...)` renders actual soundwave slices as its glyph ramp.
+ */
+export function setAudioWaveGlyphRamp(samples: Float32Array | number[]): void {
+  const n = samples.length;
+  if (n < 8) return;
+  const glyphKeys = ['0', '1', '2', '3', '4', '5', '6', '7'];
+  const chars = ASCII_RAMPS.audio_wave;
+  for (let g = 0; g < glyphKeys.length; g++) {
+    const start = Math.floor((g / glyphKeys.length) * n);
+    const end = Math.max(start + 1, Math.floor(((g + 1) / glyphKeys.length) * n));
+    const rows = [0, 0, 0, 0, 0, 0, 0];
+    for (let x = 0; x < 5; x++) {
+      const idx = start + Math.min(end - start - 1, Math.floor((x / 5) * (end - start)));
+      const s = Math.max(-1, Math.min(1, samples[idx] ?? 0));
+      const ry = Math.max(0, Math.min(6, Math.round((1 - (s * 0.5 + 0.5)) * 6)));
+      const yMin = Math.min(3, ry);
+      const yMax = Math.max(3, ry);
+      for (let y = yMin; y <= yMax; y++) {
+        rows[y] |= 1 << (4 - x);
+      }
+    }
+    if (chars[g]) customMacroGlyphs.set(chars[g], rows);
+  }
+  customMacroVersion++;
+  atlasCache.clear();
+}
+
 function getGlyphBitmap(ch: string): number[] {
+  const custom = customMacroGlyphs.get(ch);
+  if (custom) return custom;
   if (ch in GLYPH_5X7) return GLYPH_5X7[ch];
   const upper = ch.toUpperCase();
   if (upper in GLYPH_5X7) return GLYPH_5X7[upper];

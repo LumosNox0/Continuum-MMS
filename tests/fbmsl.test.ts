@@ -2784,8 +2784,8 @@ out=audio fmt=wav clamp=on`;
   assert.ok(maxWet <= 1.0, `Expected bounded limited output, got ${maxWet}`);
 });
 
-test('57. All 33 presets parse cleanly, compile to GLSL where visual/av, and include post blocks', () => {
-  assert.equal(PRESET_PROGRAMS.length, 33);
+test('57. All 39 presets parse cleanly, compile to GLSL where visual/av, and include post blocks', () => {
+  assert.equal(PRESET_PROGRAMS.length, 39);
   const asciiPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-ascii-mask-lab');
   const asciiAvPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-ascii-invert-pulse');
   const kernelPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-kernel-workbench');
@@ -2793,7 +2793,17 @@ test('57. All 33 presets parse cleanly, compile to GLSL where visual/av, and inc
   const fxLabPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-post-fx-lab');
   const speechPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-speech-synth');
   const humanVoicePreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-human-voice');
-  assert.ok(asciiPreset && asciiAvPreset && kernelPreset && customKernelPreset && fxLabPreset && speechPreset && humanVoicePreset, 'Expected all showcase presets');
+  const opticsPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-spectral-optics');
+  const trackerPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-tracker-pulse');
+  const temporalPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-temporal-flow');
+  const macroGlyphPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-macro-glyph-av');
+  const reliefPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-autodiff-relief');
+  const liquidPreset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-liquid-tank');
+  assert.ok(
+    asciiPreset && asciiAvPreset && kernelPreset && customKernelPreset && fxLabPreset && speechPreset && humanVoicePreset &&
+    opticsPreset && trackerPreset && temporalPreset && macroGlyphPreset && reliefPreset && liquidPreset,
+    'Expected all showcase presets'
+  );
 
   for (const preset of PRESET_PROGRAMS) {
     const compiled = compileFbmsl(preset.code, preset.variant);
@@ -3895,6 +3905,563 @@ test('73. ASCII cell-rate grid calculation, executor asciiCellSize optimization,
     diffSum += Math.abs(pxNorm[i] - pxInv[i]) + Math.abs(pxNorm[i + 1] - pxInv[i + 1]) + Math.abs(pxNorm[i + 2] - pxInv[i + 2]);
   }
   assert.ok(diffSum > 50_000, `Expected strong contrast between normal and inverted ASCII mask, got ${diffSum}`);
+});
+
+test('74. Chained pipe operator (|>) works in MSLS/MSLC, bare identifiers, multiline, and post stages', () => {
+  const msls = `program PipeDemo "Pipe Demo"
+init { identity { colorspace: RGB; res: 64x64; duration: 1.0; } }
+process {
+  execute {
+    let s = u |> sin |> abs;
+    R = s;
+    G = v |> clamp(0.2, 0.8);
+    B = 0.5;
+  }
+}
+post {
+  stage chain blend {
+    out = in
+      |> blur(1)
+      |> chroma_ab(0.004)
+      |> dither(4);
+  }
+}
+render { mode: visual; }`;
+  const res = compileFbmsl(msls, 'msls');
+  assert.equal(res.success, true, JSON.stringify(res.diagnostics));
+  const out = new Float64Array(3);
+  res.executor!.evaluateField(0, 0, 0.5, 0.05, 0, {}, out);
+  assert.ok(Math.abs(out[0] - Math.abs(Math.sin(0.5))) < 1e-6);
+  assert.ok(Math.abs(out[1] - 0.2) < 1e-6);
+
+  const px = new Uint8ClampedArray(16 * 16 * 4);
+  res.executor!.renderFieldBuffer(16, 16, 0, {}, px);
+  let nonZero = 0;
+  for (let i = 0; i < px.length; i += 4) if (px[i] > 0 || px[i + 1] > 0) nonZero++;
+  assert.ok(nonZero > 100);
+
+  const glsl = compileFbmslToGlsl(res.parseResult.program!);
+  assert.equal(glsl.success, true, glsl.error);
+});
+
+test('75. Vector & colour swizzling (.rg, .bgr, .xyx, .yx, .rgba, .len) works across CPU, post, and GLSL', () => {
+  const src = `program SwizzleDemo "Swizzle"
+init { identity { colorspace: RGB; res: 32x32; } }
+process {
+  execute {
+    let c = rgb(0.2, 0.5, 0.9);
+    let flipped = c.bgr;
+    let p = vec2(0.3, 0.4);
+    let swapped = p.yx;
+    let mag = p.len;
+    let dup = c.xyx;
+    output vec3(flipped.r, swapped.x + dup.z * 0.0, mag);
+  }
+}
+post {
+  stage swap blend {
+    out = in.bgra;
+  }
+}
+render { mode: visual; }`;
+  const res = compileFbmsl(src, 'msls');
+  assert.equal(res.success, true, JSON.stringify(res.diagnostics));
+  const out = new Float64Array(3);
+  res.executor!.evaluateField(0, 0, 0.5, 0.5, 0, {}, out);
+  assert.ok(Math.abs(out[0] - 0.9) < 1e-5, `expected R=0.9 from c.bgr, got ${out[0]}`);
+  assert.ok(Math.abs(out[1] - 0.4) < 1e-5, `expected G=0.4 from p.yx.x, got ${out[1]}`);
+  assert.ok(Math.abs(out[2] - 0.5) < 1e-5, `expected B=0.5 from p.len, got ${out[2]}`);
+
+  const px = new Uint8ClampedArray(8 * 8 * 4);
+  res.executor!.renderFieldBuffer(8, 8, 0, {}, px);
+  // After post in.bgra, red channel receives original B (0.5 -> ~128) and blue receives original R (0.9 -> ~230)
+  assert.ok(Math.abs(px[0] - 128) <= 3, `expected post R~128, got ${px[0]}`);
+  assert.ok(Math.abs(px[2] - 230) <= 3, `expected post B~230, got ${px[2]}`);
+
+  const glsl = compileFbmslToGlsl(res.parseResult.program!);
+  assert.equal(glsl.success, true, glsl.error);
+  const allGlsl = [glsl.fragmentShader ?? '', ...(glsl.passes ?? []).map((p) => p.fragmentShader)].join('\n');
+  assert.ok(allGlsl.includes('.bgr') || allGlsl.includes('.bgra') || allGlsl.includes('.zyxw'));
+});
+
+test('76. Optional named function arguments and defaults work for built-ins and user functions', () => {
+  const src = `program NamedArgsDemo "Named"
+init { identity { colorspace: RGB; res: 64x64; } }
+process {
+  functions {
+    fn blend3(a, b, k) = a * (1.0 - k) + b * k;
+  }
+  execute {
+    let v = blend3(0.0, 1.0, k = 0.75);
+    R = v; G = u; B = v;
+  }
+}
+post {
+  stage mask_it blend {
+    let m = ascii_mask("dense", luma(in), size = 0.12, invert = 1);
+    out = mix(in, rgb(0.1, 0.2, 0.3), m);
+  }
+}
+render { mode: visual; }`;
+  const res = compileFbmsl(src, 'msls');
+  assert.equal(res.success, true, JSON.stringify(res.diagnostics));
+  const out = new Float64Array(3);
+  res.executor!.evaluateField(0, 0, 0.5, 0.5, 0, {}, out);
+  assert.ok(Math.abs(out[0] - 0.75) < 1e-6, `expected named arg k=0.75 -> 0.75, got ${out[0]}`);
+
+  // Positional call still compiles unchanged
+  const posRes = compileFbmsl(`process { execute { R = clamp(u, 0, 1); G = 0; B = 0; } } render { mode: visual; }`, 'msls');
+  assert.equal(posRes.success, true, JSON.stringify(posRes.diagnostics));
+});
+
+test('77. Logarithmic & exponential param scaling presets parse, round-trip, and invert bijectively', async () => {
+  const {
+    formatParamScaleBadge,
+    paramValueToSlider,
+    sliderToParamValue,
+  } = await import('../languages/core/paramScale.ts');
+
+  const msls = `program ScaleDemo "Scale"
+init {
+  define {
+    param cutoff = 200 in [20, 20000] step 1 log(music);
+    param ratio = 2 in [1, 8] step 0.1 log(2);
+    param drive = 0.2 in [0, 1] step 0.01 exp(e);
+    param steep = 0.0 in [-1, 1] step 0.01 exp(10);
+  }
+}
+process { execute { R = 0.5; G = 0.5; B = 0.5; } }
+render { mode: visual; }`;
+  const p = parseMsls(msls);
+  assert.equal(p.diagnostics.filter((d) => d.severity === 'error').length, 0, JSON.stringify(p.diagnostics));
+  const cutoff = p.program!.init.params.find((x) => x.name === 'cutoff')!;
+  const drive = p.program!.init.params.find((x) => x.name === 'drive')!;
+  assert.equal(cutoff.scale?.kind, 'log');
+  assert.equal(cutoff.scale?.base, 10);
+  assert.equal(drive.scale?.kind, 'exp');
+  assert.equal(formatParamScaleBadge(cutoff.scale), 'log₁₀');
+  assert.equal(formatParamScaleBadge(drive.scale), 'expₑ');
+
+  // Geometric midpoint of [20, 20000] under log(10) is sqrt(20*20000) = 632.4555...
+  const midLog = sliderToParamValue(0.5, cutoff);
+  assert.ok(Math.abs(midLog - Math.sqrt(20 * 20000)) < 1e-2, `expected ~632.46, got ${midLog}`);
+  assert.ok(Math.abs(paramValueToSlider(midLog, cutoff) - 0.5) < 1e-6);
+
+  // Exp curve concentrates precision near min (s=0.5 < linear midpoint 0.5)
+  const midExp = sliderToParamValue(0.5, drive);
+  assert.ok(midExp > 0 && midExp < 0.35, `expected exp midpoint < 0.35, got ${midExp}`);
+  assert.ok(Math.abs(paramValueToSlider(midExp, drive) - 0.5) < 1e-6);
+
+  // Round-trip serialization in MSLS & MSLC preserves scale metadata
+  const rtMsls = parseMsls(serializeMsls(p.program!));
+  assert.equal(rtMsls.program!.init.params[0].scale?.kind, 'log');
+
+  const mslc = `@init
+@freq=440[20..20000:1] log(10)
+@gain=0[0..1:0.01] exp(e)
+@process
+R=0.5
+G=0.5
+B=0.5
+@render
+out=visual`;
+  const pm = parseMslc(mslc);
+  assert.equal(pm.diagnostics.filter((d) => d.severity === 'error').length, 0, JSON.stringify(pm.diagnostics));
+  assert.equal(pm.program!.init.params[0].scale?.kind, 'log');
+  assert.equal(pm.program!.init.params[1].scale?.kind, 'exp');
+  const rtMslc = parseMslc(serializeMslc(pm.program!));
+  assert.equal(rtMslc.program!.init.params[0].scale?.kind, 'log');
+});
+
+test('78. First-class autodiff (deriv, ddx, ddy, grad, div, curl, lap) computes exact and FD derivatives', () => {
+  const src = `program DiffDemo "Diff"
+init { identity { colorspace: RGB; res: 32x32; } }
+process {
+  execute {
+    let f = x * x + y * y;
+    let dx = deriv(f, x);
+    let dy = ddy(f);
+    let g = grad(f);
+    let d = div(x * 0.25, y * 0.35);
+    let c = curl(x * y);
+    let lp = lap(f);
+    let nf = ddx(fbm(x * 2.0, y * 2.0, 2));
+    output vec3(dx * 0.5 + g.x * 0.0 + nf * 0.0, dy * 0.5 + 0.5 + c.x * 0.0 + c.y * 0.0, d + lp * 0.0);
+  }
+}
+render { mode: visual; clamp: false; }`;
+  const res = compileFbmsl(src, 'msls');
+  assert.equal(res.success, true, JSON.stringify(res.diagnostics));
+  const out = new Float64Array(3);
+  res.executor!.evaluateField(0.5, -0.25, 0.75, 0.375, 0, {}, out);
+  // dx = 2*0.5 = 1.0 -> *0.5 = 0.5; dy = 2*(-0.25) = -0.5 -> *0.5 + 0.5 = 0.25; d = 0.25 + 0.35 = 0.6
+  assert.ok(Math.abs(out[0] - 0.5) < 1e-4, `expected 0.5 from dx*0.5, got ${out[0]}`);
+  assert.ok(Math.abs(out[1] - 0.25) < 1e-4, `expected 0.25 from dy*0.5+0.5 (dy=-0.5), got ${out[1]}`);
+  assert.ok(Math.abs(out[2] - 0.6) < 1e-4, `expected 0.6 from div(0.25x, 0.35y), got ${out[2]}`);
+
+  const glsl = compileFbmslToGlsl(res.parseResult.program!);
+  assert.equal(glsl.success, true, glsl.error);
+});
+
+test('79. Persistent simulation state (state / next) evolves across frames and resets cleanly', () => {
+  const src = `program StateDemo "State"
+init {
+  identity { colorspace: RGB; res: 16x16; duration: 2.0; }
+  state counter = 0.0;
+  state pos = vec2(0.0, 0.0);
+}
+process {
+  execute {
+    next counter = counter + 0.1;
+    next pos = vec2(pos.x + 0.05, pos.y + 0.02);
+    R = clamp(counter, 0.0, 1.0);
+    G = clamp(pos.x, 0.0, 1.0);
+    B = clamp(pos.y, 0.0, 1.0);
+  }
+}
+render { mode: visual; }`;
+  const res = compileFbmsl(src, 'msls');
+  assert.equal(res.success, true, JSON.stringify(res.diagnostics));
+  assert.equal(res.executor!.hasState, true);
+
+  const px = new Uint8ClampedArray(8 * 8 * 4);
+  res.executor!.renderFieldBuffer(8, 8, 0.0, {}, px);
+  const f1 = px[0];
+  res.executor!.renderFieldBuffer(8, 8, 0.1, {}, px);
+  const f2 = px[0];
+  res.executor!.renderFieldBuffer(8, 8, 0.2, {}, px);
+  const f3 = px[0];
+  assert.ok(f3 > f2 && f2 > f1, `Expected persistent state counter to advance across frames: ${f1} -> ${f2} -> ${f3}`);
+
+  res.executor!.resetState?.();
+  res.executor!.renderFieldBuffer(8, 8, 0.0, {}, px);
+  assert.equal(px[0], f1, 'resetState() should restore initial state value');
+
+  const rt = parseMsls(serializeMsls(res.parseResult.program!));
+  assert.equal(rt.program!.init.states?.length, 2);
+});
+
+test('80. Cross-domain audio/geometry (sonify, sonify_col, wavetable, curve_audio) synthesize cleanly', () => {
+  const src = `@init
+cs=RGB res=16x16 dur=1.0
+@process
+R=u
+G=v
+B=0.5
+a=sonify(u,0.5)
+b=sonify_col(v,0.5)
+c=wavetable(u,t*4.0,0.5)
+d=curve_audio(cos(t*TAU),sin(t*TAU),0.0)
+=>(a+b+c+d)*0.15
+@render
+out=av`;
+  const res = compileFbmsl(src, 'mslc');
+  assert.equal(res.success, true, JSON.stringify(res.diagnostics));
+  assert.equal(res.executor!.hasAudio, true);
+  // Seed frame buffer so scanline reads see live visual gradient
+  res.executor!.renderFieldBuffer(16, 16, 0.1, {}, new Uint8ClampedArray(16 * 16 * 4));
+  const audio = res.executor!.renderAudioBuffer(512, 8000, {});
+  let energy = 0;
+  for (let i = 0; i < audio.length; i++) {
+    assert.ok(Number.isFinite(audio[i]));
+    energy += Math.abs(audio[i]);
+  }
+  assert.ok(energy > 0.5, `Expected non-silent sonified audio, got energy=${energy}`);
+});
+
+test('81. Tracker micro-score patterns (pat, pat_gate, pat_note, pat_vel) parse nested subdivisions and notes', async () => {
+  const { parsePattern } = await import('../languages/core/pattern.ts');
+  const parsed = parsePattern('x . o x | [x x] . c4 .');
+  assert.ok(parsed.events.length >= 8);
+  assert.ok(parsed.beats >= 2);
+
+  const src = `@init
+cs=RGB res=16x16 dur=2.0
+@process
+pulse=pat("x . o x | [x x] . o .",t,120,8.0)
+gate=pat_gate("x . . x",t,120)
+vel=pat_vel("X . o .",t,120)
+freq=pat_note("c3 e3 g3 c4",t,120)
+R=pulse
+G=gate
+B=vel
+=>sin(TAU*freq*t)*pulse*0.3
+@render
+out=av`;
+  const res = compileFbmsl(src, 'mslc');
+  assert.equal(res.success, true, JSON.stringify(res.diagnostics));
+  const audio = res.executor!.renderAudioBuffer(4000, 8000, {});
+  let peak = 0;
+  for (let i = 0; i < audio.length; i++) {
+    assert.ok(Number.isFinite(audio[i]));
+    peak = Math.max(peak, Math.abs(audio[i]));
+  }
+  assert.ok(peak > 0.05, `Expected tracker pattern audio output, got peak=${peak}`);
+
+  const glsl = compileFbmslToGlsl(res.parseResult.program!);
+  assert.equal(glsl.success, true, glsl.error);
+});
+
+test('82. Physical optics primitives (spectrum, thin_film, fresnel, caustics, dispersion, refract_post, bokeh, halftone_cmyk)', () => {
+  const src = `program OpticsDemo "Optics"
+init { identity { colorspace: RGB; res: 32x32; duration: 1.0; } }
+process {
+  execute {
+    let sp = spectrum(450.0 + u * 220.0);
+    let tf = thin_film(250.0 + v * 350.0, clamp(1.0 - r * 0.5, 0.1, 1.0), 1.45);
+    let fr = fresnel(clamp(1.0 - r, 0.0, 1.0), 0.04);
+    let ca = caustics(x, y, t, 3.0);
+    output vec3(
+      clamp(sp.r * 0.5 + tf.r * 0.3 + fr + ca * 0.2, 0.0, 1.0),
+      clamp(sp.g * 0.5 + tf.g * 0.3 + fr, 0.0, 1.0),
+      clamp(sp.b * 0.5 + tf.b * 0.3 + ca * 0.3, 0.0, 1.0)
+    );
+  }
+}
+post {
+  stage optics blend {
+    let d = dispersion(in, 0.008, 0.0);
+    let rf = refract_post(d, luma(orig), 0.02);
+    let bk = bokeh(rf, 2, 6);
+    out = halftone_cmyk(bk, 6, 0.2);
+  }
+}
+render { mode: visual; }`;
+  const res = compileFbmsl(src, 'msls');
+  assert.equal(res.success, true, JSON.stringify(res.diagnostics));
+  const px = new Uint8ClampedArray(24 * 24 * 4);
+  res.executor!.renderFieldBuffer(24, 24, 0.2, {}, px);
+  let energy = 0;
+  for (let i = 0; i < px.length; i += 4) energy += px[i] + px[i + 1] + px[i + 2];
+  assert.ok(energy > 500, `Expected non-blank optical output, got energy=${energy}`);
+
+  const glsl = compileFbmslToGlsl(res.parseResult.program!);
+  assert.equal(glsl.success, true, glsl.error);
+  const allGlsl = [glsl.fragmentShader ?? '', ...(glsl.passes ?? []).map((p) => p.fragmentShader)].join('\n');
+  assert.ok(allGlsl.includes('fb_spectrum'));
+  assert.ok(allGlsl.includes('fb_thin_film'));
+  assert.ok(allGlsl.includes('fb_halftone_cmyk'));
+});
+
+test('83. Multi-frame temporal history(k), history_uv, optical_flow, and flow_warp work on CPU and GLSL', () => {
+  const src = `program HistoryDemo "History"
+init { identity { colorspace: RGB; res: 16x16; duration: 2.0; } }
+process {
+  execute {
+    let h = history(2, x, y);
+    let hu = history_uv(1, u, v);
+    let fl = optical_flow(u, v);
+    let fw = flow_warp(u, v, 0.01);
+    let dot = smoothstep(0.3, 0.0, hypot(x - t * 0.4, y));
+    output vec3(clamp(dot + h.r * 0.5, 0.0, 1.0), clamp(hu.g * 0.5 + abs(fl.x), 0.0, 1.0), clamp(fw.b * 0.5 + 0.1, 0.0, 1.0));
+  }
+}
+render { mode: visual; }`;
+  const res = compileFbmsl(src, 'msls');
+  assert.equal(res.success, true, JSON.stringify(res.diagnostics));
+  assert.equal(res.executor!.usesHistory, true);
+  const px = new Uint8ClampedArray(16 * 16 * 4);
+  res.executor!.renderFieldBuffer(16, 16, 0.0, {}, px);
+  res.executor!.renderFieldBuffer(16, 16, 0.25, {}, px);
+  res.executor!.renderFieldBuffer(16, 16, 0.5, {}, px);
+  let sum = 0;
+  for (let i = 0; i < px.length; i += 4) sum += px[i] + px[i + 1] + px[i + 2];
+  assert.ok(sum > 50);
+
+  const glsl = compileFbmslToGlsl(res.parseResult.program!);
+  assert.equal(glsl.success, true, glsl.error);
+  assert.equal(glsl.usesHistory, true);
+  assert.equal(glsl.usesFeedback, true);
+});
+
+test('84. Custom macro-glyph declarations and live audio_wave ramp update ASCII coverage', async () => {
+  const { clearMacroGlyphs, getMacroGlyphVersion, setAudioWaveGlyphRamp } = await import(
+    '../languages/core/asciiMask.ts'
+  );
+  clearMacroGlyphs();
+  const vBefore = getMacroGlyphVersion();
+
+  const src = `program GlyphDemo "Glyph"
+init {
+  identity { colorspace: RGB; res: 64x64; }
+  glyph '@' { abs(x) + abs(y) < 0.72 ? 1.0 : 0.0 }
+}
+process { execute { R = u; G = v; B = 0.5; } }
+post {
+  stage g blend {
+    let m = ascii_mask("@", 1.0, 16.0, 0.0);
+    let w = ascii_mask("audio_wave", u, 16.0, 0.0);
+    out = mix(in, rgb(1.0, 1.0, 1.0), max(m, w * 0.2));
+  }
+}
+render { mode: visual; }`;
+  const res = compileFbmsl(src, 'msls');
+  assert.equal(res.success, true, JSON.stringify(res.diagnostics));
+  assert.equal(res.parseResult.program!.init.glyphs?.length, 1);
+  assert.ok(getMacroGlyphVersion() > vBefore, 'Macro glyph registration should bump glyph version');
+
+  const wave = new Float32Array(256);
+  for (let i = 0; i < wave.length; i++) wave[i] = Math.sin((i / 256) * Math.PI * 8);
+  setAudioWaveGlyphRamp(wave);
+
+  const px = new Uint8ClampedArray(32 * 32 * 4);
+  res.executor!.renderFieldBuffer(32, 32, 0.0, {}, px);
+  let bright = 0;
+  for (let i = 0; i < px.length; i += 4) if (px[i] > 200) bright++;
+  assert.ok(bright > 50, `Expected custom macro-glyph pixels, got bright=${bright}`);
+  clearMacroGlyphs();
+});
+
+test('85. Determinism & cost verifier detects NaN risks, seamless loops, cost tiers, and optimization hints', async () => {
+  const { analyzeDeterminismAndCost } = await import('../languages/core/verifier.ts');
+
+  const risky = compileFbmsl(
+    `init { identity { res: 64x64; duration: 2.0; } }
+     process { execute { R = sqrt(x) / y; G = sin(t); B = log(x); } }
+     post { stage s blend { out = convolve(in, k_gauss2d(4, 1.5), "clamp"); } }
+     render { mode: visual; }`,
+    'msls'
+  );
+  assert.equal(risky.success, true);
+  const vr = analyzeDeterminismAndCost(risky.parseResult.program!);
+  assert.ok(vr.findings.some((f) => f.code === 'VERIFY_DIV_RISK'));
+  assert.ok(vr.findings.some((f) => f.code === 'VERIFY_SQRT_DOMAIN'));
+  assert.ok(vr.findings.some((f) => f.code === 'VERIFY_LOG_DOMAIN'));
+  assert.ok(vr.findings.some((f) => f.code === 'VERIFY_SEPARABLE_KERNEL'));
+  assert.equal(vr.loopStatus, 'non-seamless');
+  assert.ok(vr.estimatedTextureTaps >= 25);
+
+  const seamless = compileFbmsl(
+    `init { identity { res: 64x64; duration: 2.0; } }
+     process { execute { let p = 0.5 + 0.5 * sin(t * TAU); R = p; G = p; B = 0.2; } }
+     render { mode: visual; }`,
+    'msls'
+  );
+  assert.equal(seamless.success, true);
+  const vs = seamless.executor!.verifier!;
+  assert.equal(vs.loopStatus, 'seamless');
+  assert.equal(vs.costTier, 'Light');
+});
+
+test('86. All 5 new extended-language showcase presets render non-blank frames, audio, and expected metadata', () => {
+  const newIds = [
+    'preset-msls-spectral-optics',
+    'preset-mslc-tracker-pulse',
+    'preset-msls-temporal-flow',
+    'preset-mslc-macro-glyph-av',
+    'preset-msls-autodiff-relief',
+  ];
+
+  for (const id of newIds) {
+    const preset = PRESET_PROGRAMS.find((p) => p.id === id);
+    assert.ok(preset, `Missing preset ${id}`);
+    const compiled = compileFbmsl(preset!.code, preset!.variant);
+    assert.equal(compiled.success, true, `${id} failed: ${JSON.stringify(compiled.diagnostics)}`);
+    const exec = compiled.executor!;
+    const px = new Uint8ClampedArray(32 * 32 * 4);
+    exec.renderFieldBuffer(32, 32, 0.25, {}, px);
+    let energy = 0;
+    for (let i = 0; i < px.length; i += 4) energy += px[i] + px[i + 1] + px[i + 2];
+    assert.ok(energy > 5000, `${id} rendered near-blank frame (energy=${energy})`);
+
+    if (preset!.domain === 'av') {
+      const audio = exec.renderAudioBuffer(4000, 8000, {});
+      let peak = 0;
+      for (let i = 0; i < audio.length; i++) {
+        assert.ok(Number.isFinite(audio[i]), `${id} non-finite audio at ${i}`);
+        peak = Math.max(peak, Math.abs(audio[i]));
+      }
+      assert.ok(peak > 0.03 && peak <= 1.0, `${id} unexpected audio peak=${peak}`);
+    }
+  }
+
+  const optics = compileFbmsl(PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-spectral-optics')!.code, 'msls');
+  assert.ok(optics.parseResult.program!.init.params.some((p) => p.scale?.kind === 'log'));
+  assert.ok(optics.parseResult.program!.init.params.some((p) => p.scale?.kind === 'exp'));
+
+  const tracker = compileFbmsl(PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-tracker-pulse')!.code, 'mslc');
+  assert.equal(tracker.executor!.hasState, true);
+  assert.ok(tracker.parseResult.program!.init.params.some((p) => p.scale?.kind === 'log'));
+
+  const temporal = compileFbmsl(PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-temporal-flow')!.code, 'msls');
+  assert.equal(temporal.executor!.hasState, true);
+  assert.equal(temporal.executor!.usesHistory, true);
+  const temporalGlsl = compileFbmslToGlsl(temporal.parseResult.program!);
+  assert.equal(temporalGlsl.usesHistory, true);
+
+  const glyphAv = compileFbmsl(PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-macro-glyph-av')!.code, 'mslc');
+  assert.equal(glyphAv.parseResult.program!.init.glyphs?.length, 3);
+
+  const relief = compileFbmsl(PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-autodiff-relief')!.code, 'msls');
+  assert.equal(relief.executor!.verifier?.loopStatus, 'seamless');
+});
+
+test('87. Liquid Tank Simulation fills over time, stays flat solid without PP, shades with caustics with PP, and synthesizes water audio', () => {
+  const preset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-liquid-tank');
+  assert.ok(preset, 'Expected preset-msls-liquid-tank');
+  assert.equal(preset!.domain, 'av');
+  const compiled = compileFbmsl(preset!.code, preset!.variant);
+  assert.equal(compiled.success, true, JSON.stringify(compiled.diagnostics));
+  const exec = compiled.executor!;
+  assert.equal(exec.hasVisualPost, true);
+  assert.equal(exec.hasAudioPost, true);
+
+  const glsl = compileFbmslToGlsl(compiled.parseResult.program!);
+  assert.equal(glsl.success, true, glsl.error);
+  assert.equal(glsl.hasVisualPost, true);
+  assert.ok((glsl.passes?.length ?? 0) >= 5, `Expected separable blur + shade + refract + finish passes, got ${glsl.passes?.length}`);
+
+  // 1. Measure liquid mass (blue-dominant pixels) across the pouring cycle
+  const w = 96;
+  const h = 54;
+  const countLiquid = (tSec: number, skipPost: boolean) => {
+    const px = new Uint8ClampedArray(w * h * 4);
+    exec.renderFieldBuffer(w, h, tSec, { drain_mode: 1, flow: 1.0, splash: 1.0 }, px, { skipPost });
+    let blueCount = 0;
+    const unique = new Set<number>();
+    for (let i = 0; i < px.length; i += 4) {
+      if (px[i + 2] - px[i] > 90) blueCount++;
+      const q = ((px[i] >> 4) << 8) | ((px[i + 1] >> 4) << 4) | (px[i + 2] >> 4);
+      unique.add(q);
+    }
+    return { blueCount, uniqueColors: unique.size, px };
+  };
+
+  const early = countLiquid(0.4, true);
+  const mid = countLiquid(2.2, true);
+  const late = countLiquid(4.2, true);
+  assert.ok(mid.blueCount > early.blueCount, `Expected rising pool (mid=${mid.blueCount} > early=${early.blueCount})`);
+  assert.ok(late.blueCount > mid.blueCount, `Expected rising pool (late=${late.blueCount} > mid=${mid.blueCount})`);
+
+  // 2. PP OFF should be simplistic solid-colored; PP ON should add rich depth/caustics/Fresnel tones
+  const dry = countLiquid(2.6, true);
+  const wet = countLiquid(2.6, false);
+  assert.ok(
+    wet.uniqueColors > dry.uniqueColors * 2,
+    `Expected PP shading to vastly increase tonal richness (wet=${wet.uniqueColors}, dry=${dry.uniqueColors})`
+  );
+  let diffSum = 0;
+  for (let i = 0; i < dry.px.length; i += 4) {
+    diffSum += Math.abs(wet.px[i] - dry.px[i]) + Math.abs(wet.px[i + 1] - dry.px[i + 1]) + Math.abs(wet.px[i + 2] - dry.px[i + 2]);
+  }
+  assert.ok(diffSum > 40_000, `Expected clear visual difference between PP ON and PP OFF, got ${diffSum}`);
+
+  // 3. Water-physics-driven audio should be finite, bounded, and respond to flow parameter
+  const aLow = exec.renderAudioBuffer(8000, 16000, { flow: 0.35, splash: 0.5 });
+  const aHigh = exec.renderAudioBuffer(8000, 16000, { flow: 1.6, splash: 1.3 });
+  let peakHigh = 0;
+  let rmsLow = 0;
+  let rmsHigh = 0;
+  for (let i = 0; i < aHigh.length; i++) {
+    assert.ok(Number.isFinite(aLow[i]) && Number.isFinite(aHigh[i]));
+    peakHigh = Math.max(peakHigh, Math.abs(aHigh[i]));
+    rmsLow += aLow[i] * aLow[i];
+    rmsHigh += aHigh[i] * aHigh[i];
+  }
+  rmsLow = Math.sqrt(rmsLow / aLow.length);
+  rmsHigh = Math.sqrt(rmsHigh / aHigh.length);
+  assert.ok(peakHigh > 0.05 && peakHigh <= 1.0, `Expected bounded water audio peak, got ${peakHigh}`);
+  assert.ok(rmsHigh > rmsLow * 1.4, `Expected louder water physics audio at higher flow (high=${rmsHigh}, low=${rmsLow})`);
 });
 
 

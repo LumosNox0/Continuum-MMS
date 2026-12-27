@@ -1,15 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, Copy, Download } from 'lucide-react';
 import { FbmslMediaKind, FbmslProgram, OptimizationStats } from '@languages/core/types';
+import { VerifierReport } from '@languages/core/verifier';
 import { AudioMetrics, CurveMetrics, FieldMetrics } from '../engine/mediaAnalysis';
 import { getResolvedCssVar } from '../platform/preferences';
 
-type InspectorTab = 'analysis' | 'structure' | 'operations' | 'glsl';
+type InspectorTab = 'analysis' | 'structure' | 'operations' | 'verifier' | 'glsl';
 
 interface InspectorDrawerProps {
   domain: FbmslMediaKind;
   program: FbmslProgram | null;
   optimization?: OptimizationStats | null;
+  verifier?: VerifierReport | null;
   fieldMetrics: FieldMetrics | null;
   audioMetrics: AudioMetrics | null;
   curveMetrics: CurveMetrics | null;
@@ -117,6 +119,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   domain,
   program,
   optimization,
+  verifier = null,
   fieldMetrics,
   audioMetrics,
   curveMetrics,
@@ -193,7 +196,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
 
         {open ? (
           <div className="flex items-center gap-1">
-            {(['analysis', 'structure', 'operations', 'glsl'] as InspectorTab[]).map((t) => (
+            {(['analysis', 'structure', 'operations', 'verifier', 'glsl'] as InspectorTab[]).map((t) => (
               <button
                 key={t}
                 type="button"
@@ -204,7 +207,15 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                   color: tab === t ? 'var(--text-primary)' : 'var(--text-muted)',
                 }}
               >
-                {t === 'analysis' ? 'Analysis' : t === 'structure' ? 'Structure' : t === 'operations' ? 'Graph' : 'GLSL'}
+                {t === 'analysis'
+                  ? 'Analysis'
+                  : t === 'structure'
+                  ? 'Structure'
+                  : t === 'operations'
+                  ? 'Graph'
+                  : t === 'verifier'
+                  ? `Verifier${verifier && verifier.findings.length > 0 ? ` (${verifier.findings.length})` : ''}`
+                  : 'GLSL'}
               </button>
             ))}
           </div>
@@ -542,6 +553,110 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                     ))}
                   </tbody>
                 </table>
+              )}
+            </div>
+          )}
+
+          {tab === 'verifier' && (
+            <div className="space-y-3 text-xs">
+              {!verifier ? (
+                <div style={{ color: 'var(--text-muted)' }}>
+                  No verifier report available due to parse errors.
+                </div>
+              ) : (
+                <>
+                  <div
+                    className="grid grid-cols-2 sm:grid-cols-4 gap-3 pb-2.5 border-b"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div>
+                      <div style={{ color: 'var(--text-muted)' }}>Loop Status</div>
+                      <div
+                        className="font-mono-code capitalize"
+                        style={{
+                          color:
+                            verifier.loopStatus === 'seamless'
+                              ? '#34d399'
+                              : verifier.loopStatus === 'non-seamless'
+                              ? '#fbbf24'
+                              : 'var(--text-primary)',
+                        }}
+                      >
+                        {verifier.loopStatus}
+                      </div>
+                    </div>
+                    <div>
+                      <div style={{ color: 'var(--text-muted)' }}>Cost Tier</div>
+                      <div
+                        className="font-mono-code"
+                        style={{
+                          color:
+                            verifier.costTier === 'Very Heavy'
+                              ? '#f43f5e'
+                              : verifier.costTier === 'Heavy'
+                              ? '#fbbf24'
+                              : 'var(--text-primary)',
+                        }}
+                      >
+                        {verifier.costTier}
+                      </div>
+                    </div>
+                    <div>
+                      <div style={{ color: 'var(--text-muted)' }}>ALU / px</div>
+                      <div className="font-mono-code tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                        ~{verifier.estimatedAluOps}
+                      </div>
+                    </div>
+                    <div>
+                      <div style={{ color: 'var(--text-muted)' }}>Tex Taps</div>
+                      <div className="font-mono-code tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                        ~{verifier.estimatedTextureTaps}
+                        {verifier.estimatedLoopMaxIters > 0 && (
+                          <span style={{ color: 'var(--text-muted)' }}>
+                            {' '}· {verifier.estimatedLoopMaxIters} it
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {verifier.findings.length === 0 ? (
+                    <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      Clean pass — no NaN/domain risks or optimization hints detected.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {verifier.findings.map((f, idx) => (
+                        <div
+                          key={`${f.code}-${idx}`}
+                          className="pl-2.5 border-l-2 space-y-0.5"
+                          style={{
+                            borderColor: f.severity === 'warning' ? '#f59e0b' : 'var(--accent-primary)',
+                          }}
+                        >
+                          <div className="flex items-baseline gap-2 flex-wrap">
+                            <span
+                              className="font-mono-code text-[10px] font-medium"
+                              style={{
+                                color: f.severity === 'warning' ? '#fbbf24' : 'var(--accent-primary)',
+                              }}
+                            >
+                              {f.code}
+                            </span>
+                            <span className="text-[11px]" style={{ color: 'var(--text-primary)' }}>
+                              {f.message}
+                            </span>
+                          </div>
+                          {f.suggestion && (
+                            <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                              {f.suggestion}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           )}

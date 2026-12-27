@@ -1,7 +1,10 @@
 import { MATH_CONSTANTS, SCALAR_FUNCTIONS, safeMod, safePow, samplePaletteStops } from './stdlib';
+import { registerMacroGlyph } from './asciiMask';
 import { ColorSpaceRegistry, defaultColorSpaceRegistry } from './colorSpaces';
+import { spectrumRgb, thinFilmRgb } from './optics';
 import { optimizeFbmslProgram } from './optimizer';
 import { classifyPostBlock, runAudioPostPipeline, runVisualPostPipeline } from './postProcessor';
+import { analyzeDeterminismAndCost } from './verifier';
 import { CompiledExecutor, CurveStroke, FbmslExpr, FbmslFunctionDecl, FbmslOperation, FbmslProgram } from './types';
 
 type RegEnv = Float64Array;
@@ -84,8 +87,11 @@ export interface FbmslEvalOptions {
   disableOptimization?: boolean;
 }
 
-const COLOR_OUT_NAMES = new Set(['rgb', 'rgba', 'gray', 'hsl', 'hsv', 'yuv', 'cmyk', 'hex']);
+const COLOR_OUT_NAMES = new Set(['rgb', 'rgba', 'gray', 'hsl', 'hsv', 'yuv', 'cmyk', 'hex', 'spectrum', 'thin_film', 'vec3', 'vec4']);
 const CURVE_OUT_NAMES = new Set(['vec2', 'polar', 'stroke']);
+const SWIZZLE_RE = /^[xyzwrgba]{1,4}$/;
+const swizzleIdx = (ch: string): number =>
+  ch === 'x' || ch === 'r' ? 0 : ch === 'y' || ch === 'g' ? 1 : ch === 'z' || ch === 'b' ? 2 : 3;
 
 const BUILTIN_SLOTS = [
   'x',
@@ -228,11 +234,70 @@ export function createFbmslExecutor(
     slot: getSlot(c.variableName),
     initValue: c.canonicalName === 'A' ? 1 : 0,
   }));
+  const stateDecls = program.init.states ?? [];
   const sampleSlots = program.init.samples.map((s) => getSlot(s.name));
   const initVarDefs = program.init.variables.map((v) => ({
     slot: getSlot(v.name),
     expr: v.expr,
   }));
+
+  // Detect history() / history_uv() / optical_flow() / flow_warp() usage for lazy ring buffer
+  let usesHistory = false;
+  const detectHistory = (expr: FbmslExpr): void => {
+    if (usesHistory) return;
+    if (expr.type === 'call') {
+      if (
+        expr.name === 'history' ||
+        expr.name === 'history_uv' ||
+        expr.name === 'optical_flow' ||
+        expr.name === 'flow_warp'
+      ) {
+        usesHistory = true;
+        return;
+      }
+      expr.args.forEach(detectHistory);
+    } else if (expr.type === 'unary') detectHistory(expr.operand);
+    else if (expr.type === 'binary') { detectHistory(expr.left); detectHistory(expr.right); }
+    else if (expr.type === 'ternary') { detectHistory(expr.condition); detectHistory(expr.consequent); detectHistory(expr.alternate); }
+    else if (expr.type === 'array') expr.elements.forEach(detectHistory);
+    else if (expr.type === 'index') { detectHistory(expr.target); detectHistory(expr.index); }
+    else if (expr.type === 'member') detectHistory(expr.object);
+    else if (expr.type === 'compose') expr.steps.forEach((s) => detectHistory(s.expr));
+  };
+  const detectHistoryInOps = (ops: FbmslOperation[]): void => {
+    for (const op of ops) {
+      detectHistory(op.expr);
+      op.branches?.forEach((b) => { detectHistory(b.condition); detectHistoryInOps(b.body); });
+      if (op.elseBody) detectHistoryInOps(op.elseBody);
+      if (op.body) detectHistoryInOps(op.body);
+    }
+  };
+  detectHistoryInOps(program.process.operations);
+  program.process.buffers?.forEach((b) => detectHistoryInOps(b.operations));
+  const MAX_HISTORY_FRAMES = 16;
+  const historyFrames: Array<{ width: number; height: number; data: Float32Array }> = [];
+  let lastFrameSnap: { width: number; height: number; data: Float32Array } | null = null;
+
+  const sampleHistRgba = (kRaw: number, u: number, v: number): [number, number, number, number] => {
+    const len = historyFrames.length;
+    if (len === 0) return [0, 0, 0, 1];
+    const k = Math.max(1, Math.min(len, Math.round(kRaw || 1)));
+    const snap = historyFrames[len - k];
+    if (!snap || snap.width < 1 || snap.height < 1) return [0, 0, 0, 1];
+    const px = Math.max(0, Math.min(snap.width - 1, Math.round(fastClamp(u, 0, 1) * (snap.width - 1))));
+    const py = Math.max(0, Math.min(snap.height - 1, Math.round(fastClamp(v, 0, 1) * (snap.height - 1))));
+    const idx = (py * snap.width + px) * 4;
+    return [snap.data[idx], snap.data[idx + 1], snap.data[idx + 2], snap.data[idx + 3]];
+  };
+
+  const sampleScanlineLuma = (rowNorm: number, colNorm: number): number => {
+    const snap = lastFrameSnap;
+    if (!snap || snap.width < 1 || snap.height < 1) return 0;
+    const px = Math.max(0, Math.min(snap.width - 1, Math.round(fastClamp(colNorm, 0, 1) * (snap.width - 1))));
+    const py = Math.max(0, Math.min(snap.height - 1, Math.round(fastClamp(rowNorm, 0, 1) * (snap.height - 1))));
+    const idx = (py * snap.width + px) * 4;
+    return 0.2126 * snap.data[idx] + 0.7152 * snap.data[idx + 1] + 0.0722 * snap.data[idx + 2];
+  };
 
   let usesR = false;
   let usesTheta = false;
@@ -319,11 +384,23 @@ export function createFbmslExecutor(
             }
             varArrayMeta.set(op.target, { len: op.expr.elements.length, baseSlot });
           } else if (
+            op.expr.type === 'member' &&
+            op.expr.property.length >= 2 &&
+            SWIZZLE_RE.test(op.expr.property) &&
+            !varVecMeta.has(op.target)
+          ) {
+            const slots: number[] = [];
+            for (let k = 0; k < op.expr.property.length; k++) slots.push(getSlot(`__vec_${op.target}_${k}`));
+            varVecMeta.set(op.target, { slots });
+          } else if (
             op.expr.type === 'call' &&
             (op.expr.name === 'vec2' ||
               op.expr.name === 'vec3' ||
+              op.expr.name === 'vec4' ||
               op.expr.name === 'rgb' ||
               op.expr.name === 'rgba' ||
+              op.expr.name === 'spectrum' ||
+              op.expr.name === 'thin_film' ||
               op.expr.name === 'cmyk' ||
               op.expr.name === 'hex' ||
               op.expr.name === 'hsv' ||
@@ -333,6 +410,10 @@ export function createFbmslExecutor(
               op.expr.name === 'gradient' ||
               op.expr.name === 'prev_frame' ||
               op.expr.name === 'prev_frame_uv' ||
+              op.expr.name === 'history' ||
+              op.expr.name === 'history_uv' ||
+              op.expr.name === 'optical_flow' ||
+              op.expr.name === 'flow_warp' ||
               op.expr.name === 'sample_img' ||
               op.expr.name === 'sample_buf' ||
               op.expr.name === 'sample_buf_uv' ||
@@ -340,11 +421,15 @@ export function createFbmslExecutor(
             !varVecMeta.has(op.target)
           ) {
             const count =
-              op.expr.name === 'vec2'
+              op.expr.name === 'vec2' || op.expr.name === 'optical_flow'
                 ? 2
-                : op.expr.name === 'rgba' ||
+                : op.expr.name === 'vec4' ||
+                  op.expr.name === 'rgba' ||
                   op.expr.name === 'prev_frame' ||
                   op.expr.name === 'prev_frame_uv' ||
+                  op.expr.name === 'history' ||
+                  op.expr.name === 'history_uv' ||
+                  op.expr.name === 'flow_warp' ||
                   op.expr.name === 'sample_img' ||
                   op.expr.name === 'sample_buf' ||
                   op.expr.name === 'sample_buf_uv'
@@ -360,8 +445,22 @@ export function createFbmslExecutor(
     }
   };
 
+  // Register state declaration slots & vector metadata before scanning ops
+  const stateSlots = stateDecls.map((st) => {
+    const baseSlot = getSlot(st.name);
+    const vecSlots: number[] = [];
+    if (st.dim >= 2) {
+      for (let k = 0; k < st.dim; k++) vecSlots.push(getSlot(`__vec_${st.name}_${k}`));
+      varVecMeta.set(st.name, { slots: vecSlots });
+    }
+    scanExpr(st.initial);
+    return { name: st.name, dim: st.dim, baseSlot, vecSlots, initial: st.initial };
+  });
+
   initVarDefs.forEach((v) => scanExpr(v.expr));
   const allOps = [...program.process.operations].sort((a, b) => a.orderIndex - b.orderIndex);
+  const nextOps = allOps.filter((op) => op.kind === 'next');
+  const processOpsNoNext = allOps.filter((op) => op.kind !== 'next');
   scanOps(allOps);
   const sAudio = getSlot('audio');
   const sSound = getSlot('sound');
@@ -561,8 +660,7 @@ export function createFbmslExecutor(
           }
           return () => 0;
         }
-        const compIdx =
-          prop === 'x' || prop === 'r' ? 0 : prop === 'y' || prop === 'g' ? 1 : prop === 'z' || prop === 'b' ? 2 : 3;
+        const compIdx = SWIZZLE_RE.test(prop) ? swizzleIdx(prop[0]) : 0;
         if (expr.object.type === 'call') {
           const nm = expr.object.name;
           if (nm === 'palette' || nm === 'gradient') {
@@ -575,7 +673,28 @@ export function createFbmslExecutor(
             }
             return () => 0;
           }
-          if (nm === 'vec2' || nm === 'vec3' || nm === 'rgb' || nm === 'rgba') {
+          if (nm === 'spectrum') {
+            const wlFn = expr.object.args[0] ? compileExpr(expr.object.args[0], depth + 1) : () => 550;
+            return (env) => (compIdx < 3 ? spectrumRgb(wlFn(env))[compIdx] : 1);
+          }
+          if (nm === 'thin_film') {
+            const dFn = expr.object.args[0] ? compileExpr(expr.object.args[0], depth + 1) : () => 300;
+            const cFn = expr.object.args[1] ? compileExpr(expr.object.args[1], depth + 1) : () => 1;
+            const iFn = expr.object.args[2] ? compileExpr(expr.object.args[2], depth + 1) : () => 1.38;
+            return (env) => (compIdx < 3 ? thinFilmRgb(dFn(env), cFn(env), iFn(env))[compIdx] : 1);
+          }
+          if (nm === 'history' || nm === 'history_uv') {
+            const kFn = expr.object.args[0] ? compileExpr(expr.object.args[0], depth + 1) : () => 1;
+            const xFn = expr.object.args[1] ? compileExpr(expr.object.args[1], depth + 1) : null;
+            const yFn = expr.object.args[2] ? compileExpr(expr.object.args[2], depth + 1) : null;
+            const isUv = nm === 'history_uv';
+            return (env) => {
+              const uVal = xFn ? (isUv ? xFn(env) : 0.5 + 0.5 * xFn(env)) : env[sU];
+              const vVal = yFn ? (isUv ? yFn(env) : 0.5 - 0.5 * yFn(env)) : env[sV];
+              return sampleHistRgba(kFn(env), uVal, vVal)[compIdx] ?? 0;
+            };
+          }
+          if (nm === 'vec2' || nm === 'vec3' || nm === 'vec4' || nm === 'rgb' || nm === 'rgba') {
             const a = expr.object.args[compIdx];
             return a ? compileExpr(a, depth + 1) : () => (compIdx === 3 ? 1 : 0);
           }
@@ -625,6 +744,54 @@ export function createFbmslExecutor(
       case 'call': {
         if ((expr.name === 'sample' || expr.name === 'prev') && expr.args.length >= 1) {
           return compileExpr(expr.args[0], depth + 1);
+        }
+        if (expr.name === 'sonify') {
+          const rowFn = expr.args[1] ? compileExpr(expr.args[1], depth + 1) : () => 0.5;
+          return (env) => {
+            const durVal = env[sDur] > 0 ? env[sDur] : 1;
+            const col = ((env[sT] / durVal) % 1 + 1) % 1;
+            return (sampleScanlineLuma(rowFn(env), col) * 2 - 1);
+          };
+        }
+        if (expr.name === 'sonify_col') {
+          const colFn = expr.args[1] ? compileExpr(expr.args[1], depth + 1) : () => 0.5;
+          return (env) => {
+            const durVal = env[sDur] > 0 ? env[sDur] : 1;
+            const row = ((env[sT] / durVal) % 1 + 1) % 1;
+            return (sampleScanlineLuma(row, colFn(env)) * 2 - 1);
+          };
+        }
+        if (expr.name === 'wavetable') {
+          const phFn = expr.args[1] ? compileExpr(expr.args[1], depth + 1) : () => 0;
+          const rowFn = expr.args[2] ? compileExpr(expr.args[2], depth + 1) : () => 0.5;
+          return (env) => {
+            const ph = ((phFn(env) % 1) + 1) % 1;
+            return (sampleScanlineLuma(rowFn(env), ph) * 2 - 1);
+          };
+        }
+        if (expr.name === 'history' || expr.name === 'history_uv' || expr.name === 'flow_warp') {
+          const kFn = expr.args[0] ? compileExpr(expr.args[0], depth + 1) : () => 1;
+          const isUv = expr.name !== 'history';
+          const xFn = expr.args[1] ? compileExpr(expr.args[1], depth + 1) : null;
+          const yFn = expr.args[2] ? compileExpr(expr.args[2], depth + 1) : null;
+          return (env) => {
+            const uVal = xFn ? (isUv ? xFn(env) : 0.5 + 0.5 * xFn(env)) : env[sU];
+            const vVal = yFn ? (isUv ? yFn(env) : 0.5 - 0.5 * yFn(env)) : env[sV];
+            return sampleHistRgba(expr.name === 'flow_warp' ? 1 : kFn(env), uVal, vVal)[0];
+          };
+        }
+        if (expr.name === 'optical_flow') {
+          return () => 0;
+        }
+        if (expr.name === 'spectrum') {
+          const wlFn = expr.args[0] ? compileExpr(expr.args[0], depth + 1) : () => 550;
+          return (env) => spectrumRgb(wlFn(env))[0];
+        }
+        if (expr.name === 'thin_film') {
+          const dFn = expr.args[0] ? compileExpr(expr.args[0], depth + 1) : () => 300;
+          const cFn = expr.args[1] ? compileExpr(expr.args[1], depth + 1) : () => 1;
+          const iFn = expr.args[2] ? compileExpr(expr.args[2], depth + 1) : () => 1.38;
+          return (env) => thinFilmRgb(dFn(env), cFn(env), iFn(env))[0];
         }
         if (
           expr.name === 'prev_frame' ||
@@ -815,7 +982,7 @@ export function createFbmslExecutor(
   const staticOps: FbmslOperation[] = [];
   const frameUniformOps: FbmslOperation[] = [];
   const hotOps: FbmslOperation[] = [];
-  for (const op of allOps) {
+  for (const op of processOpsNoNext) {
     if (
       op.kind === 'variable' &&
       staticVarNames.has(op.target) &&
@@ -966,7 +1133,33 @@ export function createFbmslExecutor(
         }
         if (op.expr.type === 'call' && COLOR_OUT_NAMES.has(op.expr.name)) {
           const name = op.expr.name;
-          if (name === 'rgb' || name === 'rgba') {
+          if (name === 'spectrum') {
+            const wlFn = op.expr.args[0] ? compileExpr(op.expr.args[0]) : () => 550;
+            return (env, capture) => {
+              const rgb = spectrumRgb(wlFn(env));
+              capture.hasOutput = true;
+              capture.hasVisualRgba = true;
+              capture.visR = applyRenderTone(rgb[0]);
+              capture.visG = applyRenderTone(rgb[1]);
+              capture.visB = applyRenderTone(rgb[2]);
+              capture.visA = 1;
+            };
+          }
+          if (name === 'thin_film') {
+            const dFn = op.expr.args[0] ? compileExpr(op.expr.args[0]) : () => 300;
+            const cFn = op.expr.args[1] ? compileExpr(op.expr.args[1]) : () => 1;
+            const iFn = op.expr.args[2] ? compileExpr(op.expr.args[2]) : () => 1.38;
+            return (env, capture) => {
+              const rgb = thinFilmRgb(dFn(env), cFn(env), iFn(env));
+              capture.hasOutput = true;
+              capture.hasVisualRgba = true;
+              capture.visR = applyRenderTone(rgb[0]);
+              capture.visG = applyRenderTone(rgb[1]);
+              capture.visB = applyRenderTone(rgb[2]);
+              capture.visA = 1;
+            };
+          }
+          if (name === 'rgb' || name === 'rgba' || name === 'vec3' || name === 'vec4') {
             const c0 = op.expr.args[0] ? compileExpr(op.expr.args[0]) : () => 0;
             const c1 = op.expr.args[1] ? compileExpr(op.expr.args[1]) : () => 0;
             const c2 = op.expr.args[2] ? compileExpr(op.expr.args[2]) : () => 0;
@@ -1052,6 +1245,26 @@ export function createFbmslExecutor(
           };
         }
 
+        // Support outputting a swizzled vector directly e.g. `output c.bgr;`
+        if (op.expr.type === 'member' && op.expr.property.length >= 2 && SWIZZLE_RE.test(op.expr.property)) {
+          const prop = op.expr.property;
+          const obj = op.expr.object;
+          const compFn = (ci: number): ExprThunk =>
+            compileExpr({ type: 'member', object: obj, property: prop[ci] ?? 'x', span: op.span });
+          const f0 = compFn(0);
+          const f1 = compFn(1);
+          const f2 = prop.length >= 3 ? compFn(2) : () => 0;
+          const f3 = prop.length >= 4 ? compFn(3) : () => 1;
+          return (env, capture) => {
+            capture.hasOutput = true;
+            capture.hasVisualRgba = true;
+            capture.visR = applyRenderTone(f0(env));
+            capture.visG = applyRenderTone(f1(env));
+            capture.visB = applyRenderTone(f2(env));
+            capture.visA = clamp01(f3(env));
+          };
+        }
+
         const valFn = compileExpr(op.expr);
         return (env, capture) => {
           const val = valFn(env);
@@ -1073,8 +1286,55 @@ export function createFbmslExecutor(
           env[targetSlot] = elemFns.length > 0 ? env[base] : 0;
         };
       }
+      if (op.expr.type === 'member' && op.expr.property.length >= 2 && SWIZZLE_RE.test(op.expr.property) && varVecMeta.has(op.target)) {
+        const vMeta = varVecMeta.get(op.target)!;
+        const prop = op.expr.property;
+        const obj = op.expr.object;
+        const fns = vMeta.slots.map((_, k) =>
+          compileExpr({ type: 'member', object: obj, property: prop[k] ?? 'x', span: op.span })
+        );
+        const slots = vMeta.slots;
+        return (env) => {
+          for (let k = 0; k < slots.length; k++) env[slots[k]] = fns[k](env);
+          env[targetSlot] = slots.length > 0 ? env[slots[0]] : 0;
+        };
+      }
       if (op.expr.type === 'call' && varVecMeta.has(op.target)) {
         const vMeta = varVecMeta.get(op.target)!;
+        if (op.expr.name === 'spectrum') {
+          const wlFn = op.expr.args[0] ? compileExpr(op.expr.args[0]) : () => 550;
+          const [s0, s1, s2] = vMeta.slots;
+          return (env) => {
+            const rgb = spectrumRgb(wlFn(env));
+            env[s0] = rgb[0]; env[s1] = rgb[1]; env[s2] = rgb[2];
+            env[targetSlot] = rgb[0];
+          };
+        }
+        if (op.expr.name === 'thin_film') {
+          const dFn = op.expr.args[0] ? compileExpr(op.expr.args[0]) : () => 300;
+          const cFn = op.expr.args[1] ? compileExpr(op.expr.args[1]) : () => 1;
+          const iFn = op.expr.args[2] ? compileExpr(op.expr.args[2]) : () => 1.38;
+          const [s0, s1, s2] = vMeta.slots;
+          return (env) => {
+            const rgb = thinFilmRgb(dFn(env), cFn(env), iFn(env));
+            env[s0] = rgb[0]; env[s1] = rgb[1]; env[s2] = rgb[2];
+            env[targetSlot] = rgb[0];
+          };
+        }
+        if (op.expr.name === 'history' || op.expr.name === 'history_uv') {
+          const kFn = op.expr.args[0] ? compileExpr(op.expr.args[0]) : () => 1;
+          const isUv = op.expr.name === 'history_uv';
+          const xFn = op.expr.args[1] ? compileExpr(op.expr.args[1]) : null;
+          const yFn = op.expr.args[2] ? compileExpr(op.expr.args[2]) : null;
+          const slots = vMeta.slots;
+          return (env) => {
+            const uVal = xFn ? (isUv ? xFn(env) : 0.5 + 0.5 * xFn(env)) : env[sU];
+            const vVal = yFn ? (isUv ? yFn(env) : 0.5 - 0.5 * yFn(env)) : env[sV];
+            const px = sampleHistRgba(kFn(env), uVal, vVal);
+            for (let k = 0; k < slots.length; k++) env[slots[k]] = px[k] ?? 0;
+            env[targetSlot] = slots.length > 0 ? env[slots[0]] : 0;
+          };
+        }
         if (op.expr.name === 'palette' || op.expr.name === 'gradient') {
           const palArg = op.expr.args[0];
           const tFn = op.expr.args[1] ? compileExpr(op.expr.args[1]) : () => 0;
@@ -1165,6 +1425,93 @@ export function createFbmslExecutor(
   const workRegs = new Float64Array(slotCount);
   const tempRgba = new Float64Array(4);
 
+  // Rasterize any init macro-glyphs into 5×7 procedural bitmaps
+  for (const gl of rawProgram.init.glyphs ?? []) {
+    const glRunner = compileOpList(gl.operations);
+    const glEnv = new Float64Array(slotMap.size);
+    const glCap = makeCapture();
+    const rows: number[] = [];
+    for (let gy = 0; gy < 7; gy++) {
+      let rowMask = 0;
+      for (let gx = 0; gx < 5; gx++) {
+        glEnv.fill(0);
+        const gu = (gx + 0.5) / 5;
+        const gv = (gy + 0.5) / 7;
+        glEnv[sU] = gu;
+        glEnv[sV] = gv;
+        glEnv[sX] = 2 * gu - 1;
+        glEnv[sY] = 1 - 2 * gv;
+        glEnv[sR] = Math.hypot(glEnv[sX], glEnv[sY]);
+        glEnv[sTheta] = Math.atan2(glEnv[sY], glEnv[sX]);
+        resetCapture(glCap);
+        glRunner(glEnv, glCap);
+        const val = glCap.lastOutVal !== null ? glCap.lastOutVal : glCap.hasVisualRgba ? glCap.visR : glCap.lastVal;
+        if (val > 0.5) rowMask |= 1 << (4 - gx);
+      }
+      rows.push(rowMask);
+    }
+    registerMacroGlyph(gl.char, rows);
+  }
+
+  // Persistent simulation state storage + per-frame `next` transitions
+  const stateValues: number[][] = [];
+  const initStateValues = () => {
+    const env = new Float64Array(slotCount);
+    for (let i = 0; i < paramSlots.length; i++) env[paramSlots[i].slot] = paramSlots[i].defaultValue;
+    for (let i = 0; i < initVarThunks.length; i++) env[initVarThunks[i].slot] = initVarThunks[i].thunk(env);
+    stateValues.length = 0;
+    for (const st of stateSlots) {
+      if (st.dim >= 2 && st.initial.type === 'call') {
+        const vals = st.vecSlots.map((_, k) =>
+          st.initial.type === 'call' && st.initial.args[k] ? compileExpr(st.initial.args[k])(env) : 0
+        );
+        stateValues.push(vals);
+        for (let k = 0; k < vals.length; k++) env[st.vecSlots[k]] = vals[k];
+        env[st.baseSlot] = vals[0] ?? 0;
+      } else {
+        const v = compileExpr(st.initial)(env);
+        stateValues.push([v]);
+        env[st.baseSlot] = v;
+      }
+    }
+  };
+  initStateValues();
+
+  const nextStepThunks = nextOps.map((op) => {
+    const stIdx = stateSlots.findIndex((s) => s.name === op.target);
+    if (stIdx < 0) return null;
+    const st = stateSlots[stIdx];
+    if (st.dim >= 2 && op.expr.type === 'call') {
+      const fns = st.vecSlots.map((_, k) =>
+        op.expr.type === 'call' && op.expr.args[k] ? compileExpr(op.expr.args[k]) : () => 0
+      );
+      return { stIdx, dim: st.dim, fns };
+    }
+    return { stIdx, dim: 1, fns: [compileExpr(op.expr)] };
+  }).filter((x): x is { stIdx: number; dim: number; fns: ExprThunk[] } => x !== null);
+
+  const stepPersistentState = (env: RegEnv) => {
+    if (nextStepThunks.length === 0) return;
+    const computed: Array<{ stIdx: number; vals: number[] }> = [];
+    for (const step of nextStepThunks) {
+      const vals = step.fns.map((f) => {
+        const r = f(env);
+        return Number.isFinite(r) ? r : 0;
+      });
+      computed.push({ stIdx: step.stIdx, vals });
+    }
+    for (const c of computed) {
+      stateValues[c.stIdx] = c.vals;
+    }
+  };
+
+  const resetState = () => {
+    initStateValues();
+    historyFrames.length = 0;
+  };
+
+  const verifierReport = analyzeDeterminismAndCost(rawProgram);
+
   const fillBaseRegs = (params: Record<string, number>, out: RegEnv): void => {
     out.fill(0);
     for (let i = 0; i < paramSlots.length; i++) {
@@ -1177,6 +1524,14 @@ export function createFbmslExecutor(
     }
     for (let i = 0; i < initVarThunks.length; i++) {
       out[initVarThunks[i].slot] = initVarThunks[i].thunk(out);
+    }
+    for (let i = 0; i < stateSlots.length; i++) {
+      const st = stateSlots[i];
+      const vals = stateValues[i] ?? [0];
+      out[st.baseSlot] = vals[0] ?? 0;
+      for (let k = 0; k < st.vecSlots.length; k++) {
+        out[st.vecSlots[k]] = vals[k] ?? 0;
+      }
     }
     for (let i = 0; i < sampleSlots.length; i++) {
       out[sampleSlots[i]] = 0;
@@ -1356,6 +1711,10 @@ export function createFbmslExecutor(
 
   return {
     optimization: optResult?.stats,
+    verifier: verifierReport,
+    hasState: stateSlots.length > 0,
+    usesHistory,
+    resetState,
     hasAudio: program.render.mode === 'audio' || isAvMode || isCurveAudioMode,
     hasPost: postInfo.hasPost,
     hasVisualPost: postInfo.hasVisualPost,
@@ -1446,6 +1805,16 @@ export function createFbmslExecutor(
             pixels[offset++] = (clamp01(tempRgba[1]) * 255) | 0;
             pixels[offset++] = (clamp01(tempRgba[2]) * 255) | 0;
             pixels[offset++] = (clamp01(tempRgba[3]) * 255) | 0;
+          }
+        }
+        if (nextStepThunks.length > 0) stepPersistentState(baseRegs);
+        if (usesHistory || isAvMode) {
+          const snapData = new Float32Array(width * height * 4);
+          for (let i = 0; i < snapData.length; i++) snapData[i] = pixels[i] / 255;
+          lastFrameSnap = { width, height, data: snapData };
+          if (usesHistory) {
+            historyFrames.push(lastFrameSnap);
+            if (historyFrames.length > MAX_HISTORY_FRAMES) historyFrames.shift();
           }
         }
         return;
@@ -1542,6 +1911,14 @@ export function createFbmslExecutor(
       });
       for (let i = 0; i < width * height * 4; i++) {
         pixels[i] = (clamp01(postRgba[i]) * 255) | 0;
+      }
+      if (nextStepThunks.length > 0) stepPersistentState(baseRegs);
+      if (usesHistory || isAvMode) {
+        lastFrameSnap = { width, height, data: postRgba };
+        if (usesHistory) {
+          historyFrames.push(lastFrameSnap);
+          if (historyFrames.length > MAX_HISTORY_FRAMES) historyFrames.shift();
+        }
       }
     },
     renderAudioBuffer(sampleCount, sampleRate, params, renderOpts) {

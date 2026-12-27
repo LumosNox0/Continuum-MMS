@@ -2700,4 +2700,630 @@ render {
   clamp: true;
 }`,
   },
+  {
+    id: 'preset-msls-spectral-optics',
+    name: 'Spectral Optics & Pipes',
+    filename: 'spectral-optics.msls',
+    variant: 'msls',
+    domain: 'visual',
+    isPreset: true,
+    updatedAt: 0,
+    code: `program SpectralOptics "Spectral Optics & Pipes"
+
+// Showcases: spectral wavelengths, thin-film iridescence, Fresnel, caustics,
+// dispersion, refraction, bokeh, CMYK halftone, vector swizzling (.bgr, .yx),
+// pipe chains (|>), autodiff (grad, curl), and log(10)/exp(e) param curves.
+
+init {
+  identity {
+    colorspace: RGB;
+    res: 640x360;
+    fps: 30;
+    duration: 4.0;
+  }
+  define {
+    param nm_span = 230 in [40, 480] step 1 log(10);
+    param film_mix = 0.52 in [0.0, 1.0] step 0.01 exp(e);
+    param disp = 0.006 in [0.0, 0.025] step 0.001;
+    param bokeh_r = 1 in [0, 3] step 1;
+    param cmyk_mix = 0.0 in [0.0, 1.0] step 0.05;
+  }
+}
+
+process {
+  execute {
+    let phase = t * TAU;
+    let warp_f = sin(r * 7.5 - phase) * 0.55 + 0.45 * cos(x * 4.2 + y * 3.1 + phase);
+    let g = grad(warp_f);
+    let fl = curl(x * y + 0.22 * sin(r * 5.0 - phase));
+    let gv = vec2(g.x, g.y).yx;
+    let edge = gv.len * 0.08;
+
+    let lambda = 415.0 + clamp(r * 0.52 + 0.14 * warp_f + fl.y * 0.08, 0.0, 1.0) * nm_span;
+    let sp = spectrum(lambda);
+    let ndv = clamp(1.0 - r * 0.48, 0.12, 1.0);
+    let tf = thin_film(260.0 + warp_f * 280.0 + fl.x * 110.0, ndv, 1.47);
+    let fr = fresnel(clamp(1.0 - r * 0.72, 0.0, 1.0), 0.04);
+    let ca = caustics(x * 1.45, y * 1.45, t * 0.5, 3.0);
+
+    let base = rgb(
+      clamp(sp.r * (1.0 - film_mix) + tf.r * film_mix + fr * 0.42 + ca * 0.28 + edge, 0.0, 1.0),
+      clamp(sp.g * (1.0 - film_mix) + tf.g * film_mix + fr * 0.34 + ca * 0.24, 0.0, 1.0),
+      clamp(sp.b * (1.0 - film_mix) + tf.b * film_mix + fr * 0.50 + ca * 0.36 + edge * 0.5, 0.0, 1.0)
+    );
+    let prism_shift = base.bgr;
+    let pk = 0.18 + 0.16 * sin(phase);
+    output vec3(
+      mix(base.r, prism_shift.r, pk),
+      mix(base.g, prism_shift.g, pk),
+      mix(base.b, prism_shift.b, pk)
+    );
+  }
+}
+
+post {
+  stage prism blend {
+    out = dispersion(in, disp, 0.0);
+  }
+  stage refract blend {
+    out = refract_post(in, luma(orig), 0.014);
+  }
+  stage lens blend {
+    out = bokeh(in, bokeh_r, 6);
+  }
+  stage print_cmyk blend {
+    out = mix(in, halftone_cmyk(in, 6, 0.26), cmyk_mix);
+  }
+  stage finish blend {
+    let vig = 1.0 - smoothstep(0.55, 1.45, hypot(u * 2.0 - 1.0, v * 2.0 - 1.0)) * 0.28;
+    out = in |> chroma_ab(0.002) |> pow(0.95);
+    out = out * vig;
+  }
+}
+
+render {
+  mode: visual;
+  format: png;
+  clamp: true;
+}`,
+  },
+  {
+    id: 'preset-mslc-tracker-pulse',
+    name: 'Tracker Micro-Score',
+    filename: 'tracker-pulse.mslc',
+    variant: 'mslc',
+    domain: 'av',
+    isPreset: true,
+    updatedAt: 0,
+    code: `@init
+#TrackerPulse "Tracker Micro-Score"
+;; Showcases: live tracker micro-score (pat, pat_gate, pat_note, pat_vel),
+;; log(music) & exp(e) params, persistent state orbit, optional named args
+;; on ascii_mask, pipe chains (|>), and audio post DSP.
+cs=RGB fps=30 res=640x360 dur=4.0 sr=44100
+@bpm=120[60..200:1]
+@cutoff=1400[80..12000:1] log(music)
+@drive=0.32[0.0..1.0:0.01] exp(e)
+@cell_px=24[10..64:2]
+@invert_mask=0[0..1:1]
+state orbit=0.0
+
+@process
+next orbit=orbit+0.025
+pulse=pat("x . o x | [x x] . o .",t,bpm,9.0)
+kick=pat_gate("x . . . | x . . .",t,bpm)
+vel=pat_vel("X . o x | x . O .",t,bpm)
+freq=pat_note("c3 e3 g3 b3 | a3 g3 e3 d3",t,bpm)
+ring=smoothstep(0.09,0.0,abs(r-0.28-pulse*0.36))
+px=cos(orbit*TAU)*0.42
+py=sin(orbit*TAU)*0.42
+dot=smoothstep(0.18,0.0,hypot(x-px,y-py))
+grid=smoothstep(0.04,0.0,abs(sin(x*10.0+t*TAU*0.5)*sin(y*6.0)))
+glow=clamp(ring*0.9+dot*0.85+kick*0.35*exp(-r*2.4)+grid*0.18,0.0,1.0)
+R=clamp(glow*(0.35+vel*0.75)+kick*0.25,0.0,1.0)
+G=clamp(ring*0.82+dot*0.55+grid*0.24,0.0,1.0)
+B=clamp(glow*0.92+(1.0-r)*0.22+pulse*0.25,0.0,1.0)
+sub=sin(TAU*55.0*t)*kick*0.42
+lead=(sin(TAU*freq*t)+0.35*sin(TAU*freq*2.0*t))*pulse*vel*0.28
+=>(sub+lead)|>clamp(-1.0,1.0)
+
+@post
+mask m=ascii_mask("dense",luma(in),size=cell_px,invert=invert_mask)
+stage ascii_mix blend {
+  out=mix(in,in*0.12+rgb(0.18,0.92,0.78)*0.92,m*0.58)
+}
+stage bloom_v blend {
+  vig=1.0-smoothstep(0.58,1.45,hypot(u*2.0-1.0,v*2.0-1.0))*0.26
+  out=in|>chroma_ab(0.004)
+  out=out*vig
+}
+stage filt blend {
+  out=lowpass(sig,cutoff)
+}
+stage grit blend {
+  out=mix(sig,saturate(sig*(1.0+drive*2.2),1.25),drive)
+}
+stage lim blend {
+  out=limiter(sig,0.88)
+}
+
+@render
+out=av fmt=png clamp=on`,
+  },
+  {
+    id: 'preset-msls-temporal-flow',
+    name: 'Temporal Curl & History',
+    filename: 'temporal-flow.msls',
+    variant: 'msls',
+    domain: 'visual',
+    isPreset: true,
+    updatedAt: 0,
+    code: `program TemporalFlow "Temporal Curl & History"
+
+// Showcases: persistent simulation state (state/next), multi-frame history
+// ring buffer (history, history_uv, optical_flow, flow_warp), autodiff
+// curl/grad/lap operators, vector swizzling (.yx, .bgr), and pipe chains.
+
+init {
+  identity {
+    colorspace: RGB;
+    res: 512x512;
+    fps: 30;
+    duration: 4.0;
+  }
+  define {
+    param echo_mix = 0.62 in [0.0, 0.92] step 0.02;
+    param warp_amt = 0.018 in [0.0, 0.06] step 0.002;
+    param swirl = 1.6 in [0.2, 4.0] step 0.1 exp(e);
+  }
+  state pos = vec2(0.0, 0.0);
+  state vel = vec2(0.028, 0.019);
+}
+
+process {
+  execute {
+    let phase = t * TAU;
+    let flow = curl(sin(x * 3.0 + phase * 0.5) * cos(y * 3.0 - phase * 0.5));
+    let nx = pos.x + vel.x * 0.35 + 0.022 * sin(phase);
+    let ny = pos.y + vel.y * 0.35 + 0.022 * cos(phase * 2.0);
+    next pos = vec2(sin(nx * 1.4) * 0.65, cos(ny * 1.3) * 0.65);
+    next vel = vec2(-sin(phase) * 0.04, cos(phase) * 0.04);
+
+    let h = history(3, x, y);
+    let hu = history_uv(1, u, v);
+    let oflow = optical_flow(u, v);
+    let fw = flow_warp(u, v, warp_amt);
+
+    let d1 = smoothstep(0.24, 0.0, hypot(x - pos.x, y - pos.y));
+    let d2 = smoothstep(0.18, 0.0, hypot(x + pos.y, y - pos.x));
+    let ribbons = 0.5 + 0.5 * sin((x * flow.y - y * flow.x) * swirl * 4.5 + phase);
+    let fresh = rgb(
+      clamp(d1 * 0.95 + ribbons * 0.34 + abs(oflow.x) * 1.8, 0.0, 1.0),
+      clamp(d2 * 0.90 + ribbons * 0.62 + abs(oflow.y) * 1.8, 0.0, 1.0),
+      clamp(d1 * 0.45 + d2 * 0.85 + 0.25 + ribbons * 0.40, 0.0, 1.0)
+    );
+    let tr = mix(h.r, fw.r, 0.45);
+    let tg = mix(h.g, fw.g, 0.45);
+    let tb = mix(h.b, fw.b, 0.45);
+    let em = echo_mix * (1.0 - d1 * 0.55);
+    output vec3(
+      clamp(mix(fresh.r, tb * 0.5 + hu.r * 0.5, em), 0.0, 1.0),
+      clamp(mix(fresh.g, tg * 0.5 + hu.g * 0.5, em), 0.0, 1.0),
+      clamp(mix(fresh.b, tr * 0.5 + hu.b * 0.5, em), 0.0, 1.0)
+    );
+  }
+}
+
+post {
+  stage echo_polish blend {
+    let vig = 1.0 - smoothstep(0.55, 1.45, hypot(u * 2.0 - 1.0, v * 2.0 - 1.0)) * 0.26;
+    out = in |> chroma_ab(0.005) |> pow(0.95);
+    out = out * vig;
+  }
+}
+
+render {
+  mode: visual;
+  format: png;
+  clamp: true;
+}`,
+  },
+  {
+    id: 'preset-mslc-macro-glyph-av',
+    name: 'Macro-Glyph Sonify',
+    filename: 'macro-glyph-av.mslc',
+    variant: 'mslc',
+    domain: 'av',
+    isPreset: true,
+    updatedAt: 0,
+    code: `@init
+#MacroGlyphAV "Macro-Glyph Sonify"
+;; Showcases: procedural macro-glyph declarations inside @init, live
+;; "audio_wave" glyph ramp, cross-domain audio IS geometry primitives
+;; (sonify, sonify_col, wavetable, curve_audio), named args, and pipes.
+cs=RGB fps=30 res=640x360 dur=4.0 sr=44100
+@cell_px=26[12..64:2]
+@scan_y=0.5[0.1..0.9:0.02]
+@tone=220[55..880:1] log(music)
+@invert_mask=0[0..1:1]
+glyph "@" { abs(x)+abs(y)<0.72 ? 1.0 : 0.0 }
+glyph "+" { min(abs(x),abs(y))<0.24 ? 1.0 : 0.0 }
+glyph "#" { abs(hypot(x,y)-0.58)<0.2 ? 1.0 : 0.0 }
+
+@process
+phase=t*TAU
+wave=0.5+0.5*sin(x*5.0+phase)*cos(y*4.0-phase)
+ring=smoothstep(0.06,0.0,abs(r-0.46-0.12*sin(atan2(y,x)*5.0+phase)))
+scan_band=smoothstep(0.018,0.0,abs(v-scan_y))
+R=clamp(wave*0.32+ring*0.95+scan_band*0.65,0.0,1.0)
+G=clamp(wave*0.68+ring*0.58+scan_band*0.85,0.0,1.0)
+B=clamp(0.28+wave*0.72+ring*0.32+scan_band*0.9,0.0,1.0)
+s_row=sonify(u,scan_y)
+s_col=sonify_col(v,0.5)
+wt=wavetable(0.5+0.5*sin(t*TAU*0.25),t*tone,scan_y)
+cv=curve_audio(cos(t*TAU*2.0),sin(t*TAU*3.0),0.0)
+=>(s_row*0.35+s_col*0.15+wt*0.28+cv*0.22)|>clamp(-1.0,1.0)
+
+@post
+mask custom_m=ascii_mask("@",luma(in),size=cell_px,invert=invert_mask)
+mask wave_m=ascii_mask("audio_wave",luma(in),size=cell_px,invert=0)
+stage glyph_comp blend {
+  out=mix(in*0.22,in*1.12+rgb(0.1,0.22,0.28),max(custom_m*0.8,wave_m*0.65))
+}
+stage optic_finish blend {
+  vig=1.0-smoothstep(0.55,1.45,hypot(u*2.0-1.0,v*2.0-1.0))*0.24
+  out=in|>chroma_ab(0.003)
+  out=out*vig
+}
+stage hpf blend {
+  out=highpass(sig,75.0)
+}
+stage lim blend {
+  out=limiter(sig,0.88)
+}
+
+@render
+out=av fmt=png clamp=on`,
+  },
+  {
+    id: 'preset-msls-autodiff-relief',
+    name: 'Differentiable SDF Relief',
+    filename: 'autodiff-relief.msls',
+    variant: 'msls',
+    domain: 'visual',
+    isPreset: true,
+    updatedAt: 0,
+    code: `program AutodiffRelief "Differentiable SDF Relief"
+
+// Showcases: first-class symbolic/AD derivatives (deriv, ddx, ddy, grad,
+// div, curl, lap), optional named arguments on user functions, swizzling,
+// CMYK halftone print toggle, and clean seamless loop verification.
+
+init {
+  identity {
+    colorspace: RGB;
+    res: 640x360;
+    fps: 30;
+    duration: 4.0;
+  }
+  define {
+    param relief = 1.0 in [0.2, 2.5] step 0.05 exp(e);
+    param contour_freq = 14 in [4, 36] step 1 log(10);
+    param halftone_amt = 0.0 in [0.0, 1.0] step 0.05;
+  }
+}
+
+process {
+  functions {
+    fn shade(diff, spec, rim, tint_k) = mix(diff * 0.85 + spec * 0.55, diff + rim * 0.72, tint_k);
+  }
+  execute {
+    let phase = t * TAU;
+    let f = sin(r * 6.5 - phase) * 0.45 + 0.35 * sin(x * 4.5 + y * 2.5) + 0.20 * cos(x * 3.0 - y * 4.5 + phase);
+    let dx = deriv(f, x);
+    let dy = ddy(f);
+    let g = grad(f);
+    let dv = div(x * 0.35, y * 0.35);
+    let cl = curl(x * y * 0.5);
+    let lp = lap(f);
+
+    let nx = -g.x * relief;
+    let ny = -g.y * relief;
+    let nz = 1.0;
+    let inv_len = 1.0 / max(0.001, hypot(hypot(nx, ny), nz));
+    let lx = cos(phase) * 0.65;
+    let ly = sin(phase) * 0.55;
+    let lz = 0.62;
+    let diff = clamp((nx * lx + ny * ly + nz * lz) * inv_len, 0.0, 1.0);
+    let spec = pow(clamp((nz + ny * ly * 0.7) * inv_len, 0.0, 1.0), 10.0);
+    let rim = clamp(abs(lp) * 0.04 + abs(dx + dy) * 0.05, 0.0, 1.0);
+    let contour = smoothstep(0.88, 1.0, abs(sin(f * contour_freq)));
+    let lit = shade(diff, spec, rim, tint_k = 0.45);
+
+    let sp = spectrum(460.0 + clamp(f * 0.5 + 0.5 + cl.x * 0.1 + dv * 0.05, 0.0, 1.0) * 190.0);
+    output vec3(
+      clamp(sp.r * lit + contour * 0.65, 0.0, 1.0),
+      clamp(sp.g * lit + contour * 0.52, 0.0, 1.0),
+      clamp(sp.b * lit + contour * 0.35, 0.0, 1.0)
+    );
+  }
+}
+
+post {
+  stage cmyk blend {
+    out = mix(in, halftone_cmyk(in, 6, 0.28), halftone_amt);
+  }
+  stage crisp blend {
+    let vig = 1.0 - smoothstep(0.55, 1.45, hypot(u * 2.0 - 1.0, v * 2.0 - 1.0)) * 0.26;
+    out = in |> pow(0.95);
+    out = out * vig;
+  }
+}
+
+render {
+  mode: visual;
+  format: png;
+  clamp: true;
+}`,
+  },
+  {
+    id: 'preset-msls-liquid-tank',
+    name: 'Liquid Tank Simulation',
+    filename: 'liquid-tank.msls',
+    variant: 'msls',
+    domain: 'av',
+    isPreset: true,
+    updatedAt: 0,
+    code: `program LiquidTank "Liquid Tank Simulation"
+
+// Pure-math falling liquid simulation inside a glass border container.
+//   PP OFF -> crisp, simplistic flat solid-colored silhouette (air / wall / liquid)
+//   PP ON  -> separable thickness field, refraction, Beer-Lambert depth shading,
+//             animated caustics, Fresnel rim, aerated foam crest, & glass glow
+//   Audio  -> Minnaert bubble plinks + rising tank cavity pitch + splash turbulence
+
+init {
+  identity {
+    colorspace: RGB;
+    res: 640x360;
+    fps: 30;
+    duration: 6.0;
+    sr: 44100;
+  }
+  define {
+    param pour_x = 0.0 in [-1.15, 1.15] step 0.02;
+    param flow = 1.0 in [0.25, 2.0] step 0.05 exp(e);
+    param gravity = 2.6 in [1.0, 5.0] step 0.1;
+    param splash = 1.0 in [0.0, 1.8] step 0.05;
+    param caustics_amt = 0.85 in [0.0, 1.6] step 0.05;
+    param drain_mode = 1 in [0, 1] step 1;
+  }
+}
+
+process {
+  functions {
+    fn smin(a, b, k) = (a + b - sqrt((a - b) * (a - b) + k * k)) * 0.5;
+    fn hash1(n) = fract(sin(n * 127.1 + 311.7) * 43758.5453);
+    fn bounce_x(x0, vx, tau, xL, xR) = xL + (mod(mod(x0 - xL + vx * tau, 2.0 * (xR - xL)) + 2.0 * (xR - xL), 2.0 * (xR - xL)) <= (xR - xL) ? mod(mod(x0 - xL + vx * tau, 2.0 * (xR - xL)) + 2.0 * (xR - xL), 2.0 * (xR - xL)) : 2.0 * (xR - xL) - mod(mod(x0 - xL + vx * tau, 2.0 * (xR - xL)) + 2.0 * (xR - xL), 2.0 * (xR - xL)));
+    fn bubble_plink(tau, f0, decay) = tau >= 0.0 && tau < 0.35 ? sin(TAU * f0 * tau * (1.0 + 0.55 * tau)) * exp(-tau * decay) * smoothstep(0.0, 0.005, tau) : 0.0;
+  }
+
+  execute {
+    // Container inner walls (border acts directly as the tank!)
+    let xL = -1.62;
+    let xR = 1.62;
+    let yB = -0.86;
+    let yTop = 1.18;
+
+    // Seamless 6s fill-and-drain cycle (or continuous fill when drain_mode = 0)
+    let tc = drain_mode > 0.5 ? mod(t, 6.0) : clamp(t, 0.0, 6.0);
+    let drain_env = drain_mode > 0.5 ? smoothstep(4.85, 5.75, tc) : 0.0;
+    let pour_active = drain_mode > 0.5 ? (1.0 - smoothstep(4.55, 4.92, tc)) : 1.0;
+    let fill_t = clamp(tc, 0.0, 4.85);
+    let fill_frac = clamp((0.05 + fill_t * 0.175 * clamp(flow, 0.25, 2.0)) * (1.0 - drain_env), 0.03, 0.92);
+    let level_y = yB + fill_frac * 0.98;
+
+    // Slight natural lateral sway on falling stream + nozzle position
+    let spout_x = clamp(pour_x + sin(t * 2.0943951) * 0.08 * flow, xL + 0.18, xR - 0.18);
+
+    // 1. Rising liquid pool + impact crater + radiating capillary waves + wall slosh + meniscus
+    let dx_imp = abs(x - spout_x);
+    let crater = -0.075 * pour_active * flow * exp(-(dx_imp * dx_imp) * 28.0);
+    let crown = 0.068 * pour_active * splash * flow * exp(-((dx_imp - 0.17) * (dx_imp - 0.17)) * 34.0);
+    let ripples = 0.032 * pour_active * splash * sin(dx_imp * 16.0 - t * 11.5) * exp(-dx_imp * 1.15);
+    let slosh1 = 0.038 * (0.4 + 0.6 * fill_frac) * sin((x - xL) * 1.939 + t * 2.0943951) * sin(t * 3.1415926);
+    let slosh2 = 0.018 * cos((x - xL) * 3.878 - t * 4.18879);
+    let menL = 0.058 * exp(-max(0.0, x - xL) * 10.5);
+    let menR = 0.058 * exp(-max(0.0, xR - x) * 10.5);
+    let surf_y = level_y + crater + crown + ripples + slosh1 + slosh2 + menL + menR;
+    let d_pool = y - surf_y;
+
+    // 2. Falling liquid stream (conservation of flux: accelerates & narrows under gravity)
+    let fall_d = max(0.0, yTop - y);
+    let fall_spd = sqrt(1.4 + 2.0 * gravity * fall_d);
+    let stream_r = (0.115 * sqrt(flow) / sqrt(fall_spd / 1.18)) * (0.86 + 0.16 * sin(y * 14.0 + t * 18.0));
+    let stream_sway = spout_x + sin(y * 4.5 + t * 8.0) * 0.022 * fall_d * 0.5;
+    let in_fall = y > surf_y - 0.08 ? 0.0 : 1.0;
+    let d_stream = (abs(x - stream_sway) - max(0.012, stream_r)) + in_fall * 2.0 + (1.0 - pour_active) * 2.0;
+
+    // Smooth metaball liquid distance field
+    let d_liq = smin(d_pool, d_stream, 0.16);
+
+    // 3. 10 ballistic splash droplets + falling beads (gravity, elastic border bounce, velocity stretch)
+    for k = 0 to 9 {
+      let fk = k;
+      let period = 0.52 + hash1(fk + 1.3) * 0.42;
+      let tau = mod(t + hash1(fk + 4.7) * period, period);
+      let is_fall = k < 3 ? 1.0 : 0.0;
+
+      // Falling detached stream beads vs splash droplets ejected from impact crown
+      let vx_s = (hash1(fk + 9.2) - 0.5) * 2.35 * (0.55 + 0.55 * splash);
+      let vy_s = (0.95 + hash1(fk + 13.7) * 1.15) * (0.45 + 0.65 * splash);
+      let y_sp = level_y + 0.02 + vy_s * tau - 0.5 * gravity * tau * tau;
+      let x_sp = bounce_x(spout_x, vx_s, tau, xL + 0.04, xR - 0.04);
+
+      let y_fb = yTop - 0.5 * gravity * (tau * 1.15) * (tau * 1.15);
+      let x_fb = spout_x + (hash1(fk + 2.1) - 0.5) * 0.06;
+
+      let px = is_fall > 0.5 ? x_fb : x_sp;
+      let py = is_fall > 0.5 ? y_fb : y_sp;
+      let d_rad = (0.036 + hash1(fk + 17.4) * 0.032) * (is_fall > 0.5 ? sqrt(flow) * 1.15 : (0.55 + 0.5 * splash));
+      let d_active = (py >= yB + 0.01 && (is_fall > 0.5 ? py > level_y - 0.02 : true) && pour_active > 0.15) ? 0.0 : 2.0;
+
+      // Stretch droplet along vertical velocity for convincing liquid teardrop feel
+      let vy_cur = is_fall > 0.5 ? -gravity * tau : (vy_s - gravity * tau);
+      let stretch = clamp(1.0 + abs(vy_cur) * 0.32, 1.0, 2.2);
+      let dd = hypot(x - px, (y - py) / stretch) - d_rad + d_active;
+      d_liq = smin(d_liq, dd, 0.085);
+    }
+
+    // Clip liquid cleanly inside the container cavity
+    let d_in_wall = max(max(xL - x, x - xR), yB - y);
+    let inside_tank = d_in_wall <= 0.0 ? 1.0 : 0.0;
+    let wall_mask = smoothstep(-0.008, 0.008, d_in_wall);
+
+    // Subtle rising trapped air bubbles inside pool near impact zone
+    let b_mask = 0.0;
+    for b = 0 to 3 {
+      let fb = b;
+      let bper = 0.65 + hash1(fb + 31.1) * 0.5;
+      let btau = mod(t + hash1(fb + 41.9) * bper, bper);
+      let bx = spout_x + (hash1(fb + 52.3) - 0.5) * 0.72 + sin(btau * 11.0 + fb) * 0.035;
+      let by = level_y - 0.24 + btau * 0.42;
+      let br = 0.018 + hash1(fb + 61.7) * 0.016;
+      let bv = (by < surf_y - 0.03 && by > yB + 0.04 && pour_active > 0.2) ? smoothstep(br + 0.006, br - 0.004, hypot(x - bx, y - by)) : 0.0;
+      b_mask = max(b_mask, bv);
+    }
+
+    // Small top faucet nozzle framing the falling stream
+    let noz_w = 0.14 * sqrt(flow) + 0.05;
+    let noz = (y > 0.89 && abs(x - spout_x) < noz_w) ? 1.0 : 0.0;
+    let liq_mask = smoothstep(0.014, -0.012, d_liq) * inside_tank * (1.0 - b_mask * 0.88);
+    let solid_wall = max(wall_mask, noz);
+
+    // Pure simplistic solid colors for PP OFF:
+    //   Air = dark slate-navy (0.043, 0.071, 0.118)
+    //   Wall/Nozzle = matte steel-slate (0.20, 0.26, 0.34)
+    //   Liquid = flat solid cerulean blue (0.12, 0.64, 0.96)
+    let base_r = mix(0.043, 0.20, solid_wall);
+    let base_g = mix(0.071, 0.26, solid_wall);
+    let base_b = mix(0.118, 0.34, solid_wall);
+    R = mix(base_r, 0.12, liq_mask);
+    G = mix(base_g, 0.64, liq_mask);
+    B = mix(base_b, 0.96, liq_mask);
+
+    // ── Water-physics-driven Audio Synthesis ─────────────────────────
+    // 1. Rising air-column cavity resonance (empty tank ~290 Hz -> full ~960 Hz)
+    let cavity_f = 290.0 + fill_frac * 670.0;
+    let drain_whoosh = drain_env * (1.0 - drain_env) * 4.0;
+    let flow_sig = pour_active * clamp(flow, 0.25, 2.0);
+    let rush_mid = band_noise(t, cavity_f + 380.0, 520.0 + 360.0 * splash) * (0.20 * flow_sig + 0.16 * drain_whoosh);
+    let rush_air = band_noise(t, 2850.0 + 1200.0 * fill_frac, 1900.0) * (0.11 * flow_sig * (0.45 + 0.65 * splash));
+    let sub_body = band_noise(t, 165.0 + fill_frac * 95.0, 120.0) * (0.14 * flow_sig);
+
+    // 2. Minnaert bubble plinks synced to droplet impact periods
+    let plinks = 0.0;
+    for m = 0 to 5 {
+      let fm = m;
+      let mper = 0.36 + hash1(fm + 7.4) * 0.34;
+      let mtau = mod(t + hash1(fm + 19.2) * mper, mper);
+      // Higher pitch as tank fills and for smaller droplets
+      let f_minn = (380.0 + hash1(fm + 33.8) * 980.0) * (0.85 + 0.42 * fill_frac);
+      let dec = 16.0 + hash1(fm + 44.1) * 18.0;
+      plinks = plinks + bubble_plink(mtau, f_minn, dec) * (0.12 + 0.08 * hash1(fm + 55.6));
+    }
+    let water_snd = (rush_mid + rush_air + sub_body + plinks * (0.55 + 0.65 * splash) * flow_sig);
+    let clip_fade = smoothstep(0.0, 0.03, t) * (1.0 - smoothstep(5.90, 5.995, t));
+    output clamp(water_snd * clip_fade, -1.0, 1.0);
+  }
+}
+
+post {
+  kernel blur_k = k_gauss(4, 2.4);
+
+  // Stage 1-2: Fast separable 9x9 Gaussian thickness & dome curvature field
+  stage thickness_x blend {
+    out = convolve_x(orig, blur_k, "clamp");
+  }
+  stage thickness_y blend {
+    out = convolve_y(in, blur_k, "clamp");
+  }
+
+  // Stage 3: Full liquid shading, Beer-Lambert depth, caustics, Fresnel, foam & glass wall glow
+  stage water_shade blend {
+    let w_mask = smoothstep(0.30, 0.56, orig.b - orig.r);
+    let wall_m = smoothstep(0.09, 0.16, orig.r) * (1.0 - w_mask);
+    let air_m = clamp(1.0 - w_mask - wall_m, 0.0, 1.0);
+
+    // Smooth dome thickness & surface edge derived strictly from the solid silhouette
+    let thick = clamp((in.b - in.r) * 1.48, 0.0, 1.0);
+    let rim = clamp(1.0 - smoothstep(0.36, 0.96, thick), 0.0, 1.0) * w_mask;
+    let depth_t = clamp((1.0 - v) * 1.18 - 0.12, 0.0, 1.0);
+
+    // Beer-Lambert water absorption (crystal aqua top -> deep sapphire floor)
+    let shallow_c = rgb(0.18, 0.86, 0.98);
+    let deep_c = rgb(0.02, 0.19, 0.46);
+    let body_c = mix(shallow_c, deep_c, depth_t * (0.45 + 0.55 * thick));
+
+    // Animated underwater caustics concentrated inside the liquid body
+    let ca1 = caustics(x * 1.9, y * 1.9 - t * 0.35, t * 1.15, 3.0);
+    let ca2 = caustics(x * 2.8 + 0.4, y * 2.8 + t * 0.25, t * 0.85, 2.2);
+    let ca = clamp(ca1 * 0.65 + ca2 * 0.45, 0.0, 1.0) * caustics_amt;
+    let ca_floor = ca * (0.35 + 0.85 * depth_t) * w_mask;
+
+    // Fresnel grazing rim + subtle thin-film glint on droplets and crests
+    let fr = fresnel(clamp(1.0 - rim * 0.92, 0.0, 1.0), 0.04);
+    let irid = thin_film(310.0 + thick * 220.0, clamp(thick, 0.15, 1.0), 1.333);
+
+    // Aerated bright foam crest along the air-water boundary
+    let foam = w_mask * smoothstep(0.45, 0.86, 1.0 - abs(thick - 0.54) * 4.2);
+
+    // Backlit tank air + caustic bounce glow cast just outside the liquid
+    let air_grad = mix(rgb(0.025, 0.048, 0.088), rgb(0.075, 0.135, 0.225), clamp(1.0 - v, 0.0, 1.0));
+    let glow = rgb(0.09, 0.48, 0.78) * (clamp(in.b - in.r, 0.0, 1.0) * 0.55 * caustics_amt);
+    let air_c = air_grad + glow * (1.0 - wall_m);
+
+    // Shaded glass container border with diagonal reflection + wet inner rim
+    let sheen = smoothstep(0.18, 0.55, sin((u + v) * 4.2) * 0.5 + 0.5) * 0.10;
+    let wet_rim = wall_m * clamp(in.b - in.r, 0.0, 1.0) * 1.15;
+    let wall_c = rgb(0.16, 0.23, 0.33) + rgb(0.28, 0.42, 0.58) * sheen + rgb(0.14, 0.68, 0.92) * (wet_rim * 0.45 * (0.4 + 0.6 * ca));
+
+    let water_c = body_c
+      + rgb(0.32, 0.88, 1.0) * (ca_floor * 0.62)
+      + rgb(0.84, 0.97, 1.0) * (fr * 0.68 + foam * 0.52)
+      + irid * (rim * 0.18);
+
+    out = air_c * air_m + wall_c * wall_m + water_c * w_mask;
+  }
+
+  // Stage 4: Subtle optical refraction & prismatic dispersion around liquid edges
+  stage refract_glass blend {
+    out = mix(in, refract_post(in, orig, 0.012), 0.72);
+  }
+  stage optic_finish blend {
+    let vig = 1.0 - smoothstep(0.62, 1.48, hypot(u * 2.0 - 1.0, v * 2.0 - 1.0)) * 0.22;
+    out = mix(in, dispersion(in, 0.002, 0.0), 0.35) * vig;
+  }
+
+  // ── Glass-tank Audio Post DSP ────────────────────────────────────
+  stage tank_hpf blend {
+    out = highpass(sig, 68.0);
+  }
+  stage tank_lpf blend {
+    out = lowpass(sig, 5800.0);
+  }
+  stage glass_echo blend {
+    out = delay_echo(sig, 0.044, 0.24, 0.14);
+  }
+  stage tank_lim blend {
+    out = limiter(sig, 0.88);
+  }
+}
+
+render {
+  mode: av;
+  format: png;
+  clamp: true;
+}`,
+  },
 ];

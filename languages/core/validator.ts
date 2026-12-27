@@ -37,8 +37,19 @@ const SPATIAL_FUNCS = new Set([
   'edge_mag',
   'ascii_mask',
   'ascii_mask_at',
+  'dispersion',
+  'refract_post',
+  'bokeh',
+  'halftone_cmyk',
+  'optical_flow',
+  'flow_warp',
+  'sonify',
+  'sonify_col',
+  'wavetable',
 ]);
-const TEMPORAL_FUNCS = new Set(['prev', 'history', 'frame_prev', 'prev_frame', 'prev_frame_uv']);
+const TEMPORAL_FUNCS = new Set(['prev', 'history', 'history_uv', 'frame_prev', 'prev_frame', 'prev_frame_uv', 'optical_flow', 'flow_warp']);
+const AUTODIFF_FUNCS = new Set(['deriv', 'ddx', 'ddy', 'grad', 'div', 'curl', 'lap']);
+const PATTERN_FUNCS = new Set(['pat', 'pat_gate', 'pat_note', 'pat_vel']);
 const TEMPORAL_VARS = new Set(['t', 'time', 'frame', 'dur']);
 const COORD_VARS = new Set([
   'x', 'y', 'u', 'v', 'r', 'theta', 's', 'i', 'sr',
@@ -211,6 +222,7 @@ export function validateAndClassifyFbmsl(
     ...program.init.params.map((p) => p.name),
     ...program.init.variables.map((v) => v.name),
     ...program.init.samples.map((s) => s.name),
+    ...(program.init.states ?? []).map((s) => s.name),
     ...paletteNames,
     ...bufferNames,
     ...channelNames,
@@ -304,12 +316,13 @@ export function validateAndClassifyFbmsl(
         return;
       }
       case 'member': {
-        const VALID_PROPS = new Set(['x', 'y', 'z', 'w', 'r', 'g', 'b', 'a', 'len', 'length']);
-        if (!VALID_PROPS.has(expr.property)) {
+        const isSwizzle = /^[xyzwrgba]{1,4}$/.test(expr.property);
+        const isLen = expr.property === 'len' || expr.property === 'length';
+        if (!isSwizzle && !isLen) {
           diagnostics.push({
             severity: 'error',
             code: 'FBMSL_UNKNOWN_MEMBER',
-            message: `Unknown member '.${expr.property}'. Supported: .x, .y, .z, .w, .r, .g, .b, .a, .len, .length.`,
+            message: `Unknown member '.${expr.property}'. Supported: .x/.y/.z/.w/.r/.g/.b/.a swizzles (1–4 chars), .len, .length.`,
             line: expr.span.line,
             column: expr.span.column,
             variant: program.variant,
@@ -365,7 +378,9 @@ export function validateAndClassifyFbmsl(
           KERNEL_GENERATORS.has(expr.name) ||
           ARRAY_MATH_FUNCS.has(expr.name) ||
           POST_VISUAL_FUNCS.has(expr.name) ||
-          POST_AUDIO_FUNCS.has(expr.name)
+          POST_AUDIO_FUNCS.has(expr.name) ||
+          AUTODIFF_FUNCS.has(expr.name) ||
+          PATTERN_FUNCS.has(expr.name)
         ) {
           expr.args.forEach((a) => checkExpr(a, localSymbols, orderIndex, activeStack));
           return;

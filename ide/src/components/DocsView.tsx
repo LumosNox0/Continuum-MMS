@@ -53,6 +53,7 @@ const SECTIONS = [
   { id: 'diagnostics', label: '08 Diagnostics' },
   { id: 'stdlib', label: '09 Stdlib' },
   { id: 'emmet', label: '10 Emmet' },
+  { id: 'extended-features', label: '11 Extended' },
 ];
 
 const TIPS_RECIPES = [
@@ -1384,6 +1385,145 @@ let mask = when {
                 <code className="font-mono-code text-[var(--text-secondary)]">param:speed=1.5[0..5:0.1]</code>.
               </p>
             </div>
+          </div>
+        </section>
+
+        {/* 11. Extended Language Features */}
+        <section id="extended-features" className="space-y-6 scroll-mt-6">
+          <div className="space-y-2">
+            <h2 className="text-base font-semibold text-[var(--text-primary)]">
+              11. Extended Language Features
+            </h2>
+            <p className="text-xs text-[var(--text-secondary)] leading-relaxed max-w-3xl">
+              Optional syntax, domain primitives, and static analysis tools designed to keep simple sketches terse
+              while unlocking expressive shader, simulation, optical, and audiovisual workflows.
+            </p>
+          </div>
+
+          <div className="border border-[var(--border-subtle)] rounded-lg overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="bg-[var(--bg-panel)] border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                <tr>
+                  <th className="py-2 px-3 font-medium">Feature</th>
+                  <th className="py-2 px-3 font-medium">Syntax / Built-ins</th>
+                  <th className="py-2 px-3 font-medium">Behavior</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                <tr>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)] whitespace-nowrap">Pipe operator</td>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)]">in |&gt; blur(2) |&gt; dither(4)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Chains the left expression as the first argument of the right call (also works with bare functions like <code className="font-mono-code">x |&gt; sin</code> and across lines).</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)] whitespace-nowrap">Swizzling</td>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)]">.rg · .bgr · .xyx · .yx · .rgba · .len</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">1–4 component selection and rearrangement on any vector or colour value across CPU, post, and GLSL.</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)] whitespace-nowrap">Named args (optional)</td>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)]">ascii_mask(&quot;dense&quot;, lum, size = 0.04, invert = 1)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Optional <code className="font-mono-code">name = expr</code> arguments with built-in defaults; positional calls remain unchanged.</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)] whitespace-nowrap">Log / Exp params</td>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-directive)]">log · log(10|music|2|e) · exp · exp(e|10|2)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]"><code className="font-mono-code">log</code> maps equal slider travel to equal ratios (<code className="font-mono-code">min·(max/min)^s</code>); <code className="font-mono-code">exp</code> curves sensitivity across any range including zero or negative.</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)] whitespace-nowrap">Differentiable fields</td>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)]">deriv(f, var) · ddx · ddy · grad · div · curl · lap</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Symbolic differentiation with central finite-difference fallback for noise and samplers.</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)] whitespace-nowrap">Simulation state</td>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)]">state pos = vec2(0, 0); · next pos = ...;</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Named persistent fields declared in <code className="font-mono-code">init/@init</code> and updated every frame via <code className="font-mono-code">next</code> in <code className="font-mono-code">process/@process</code>.</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)] whitespace-nowrap">Audio IS geometry</td>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)]">sonify(src, row?) · sonify_col · wavetable · curve_audio</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Turns frame scanlines into audio waveforms or maps 2D curves into stereo phase/amplitude pairs.</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)] whitespace-nowrap">Micro-score patterns</td>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-directive)]">pat &quot;x . o x | [x x] . o .&quot; · pat_gate · pat_note · pat_vel</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Deterministic tracker mini-language with rests (<code className="font-mono-code">. ~ -</code>), bars (<code className="font-mono-code">|</code>), nested groups (<code className="font-mono-code">[...]</code>), and notes (<code className="font-mono-code">c3, f#4, bb2</code> → Hz).</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)] whitespace-nowrap">Physical optics</td>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)]">spectrum(nm) · thin_film · fresnel · caustics · dispersion · refract_post · bokeh · halftone_cmyk</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Spectral wavelength colouring, interference, Schlick Fresnel, caustics, RGB dispersion, refraction, bokeh blades, and CMYK halftone screening.</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)] whitespace-nowrap">Temporal history</td>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)]">history(k, x?, y?) · history_uv · optical_flow · flow_warp</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Multi-frame ring buffer (<code className="font-mono-code">k = 1..16</code> on CPU; ping-pong <code className="font-mono-code">u_prevFrame</code> on GPU) and motion-warping helpers.</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)] whitespace-nowrap">Macro-glyphs</td>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)]">glyph &apos;@&apos; {'{ ... }'} · ascii_mask(&quot;audio_wave&quot;, ...)</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Author custom procedural SDF/bitmap glyphs inside <code className="font-mono-code">init/@init</code> or drive masks with the live rendered audio waveform ramp.</td>
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)] whitespace-nowrap">Determinism verifier</td>
+                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-builtin)]">Inspector → Verifier tab</td>
+                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Reports loop seamlessness, ALU/texture cost tier, NaN/domain risks, and optimization suggestions (separable kernels, cell-rate ASCII).</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <CopyCodeBlock
+              title="Pipes, Swizzles, Autodiff &amp; Named Args (MSLS)"
+              accent="text-[var(--syntax-keyword)]"
+              code={`init {
+  define {
+    param cutoff = 440 in [40, 12000] step 1 log(music);
+    param drive = 0.25 in [0, 1] step 0.01 exp(e);
+  }
+}
+process {
+  execute {
+    let field = sin(r * 10.0 - t * TAU);
+    let n = grad(field);
+    let col = spectrum(450.0 + n.x * 160.0);
+    output col.bgr;
+  }
+}
+post {
+  stage look blend {
+    out = in |> dispersion(0.004) |> bokeh(2, 6);
+  }
+  stage glyphs blend {
+    let m = ascii_mask("dense", luma(in), size = 0.04, invert = 1);
+    out = mix(in, in.rgbb, m);
+  }
+}`}
+            />
+            <CopyCodeBlock
+              title="Micro-Score, State &amp; Custom Macro-Glyph (MSLC)"
+              accent="text-[var(--syntax-directive)]"
+              code={`@init
+cs=RGB fps=30 res=640x360 dur=4.0
+state pos=vec2(0.0,0.0)
+glyph '@' { abs(x)+abs(y)<0.72 ? 1 : 0 }
+@freq=220[55..880:1] log(octave)
+
+@process
+next pos=vec2(cos(t*TAU)*0.35,sin(t*TAU)*0.35)
+pulse=pat("x . o x | [x x] . o .",t,120,8.0)
+note=pat_note("c3 e3 g3 b3",t,120)
+d=hypot(x-pos.x,y-pos.y)
+R=smoothstep(0.32,0.05,d)*(0.4+0.6*pulse)
+G=thin_film(320.0+d*240.0,clamp(1.0-r*0.5,0.1,1.0),1.45).g
+B=pulse*0.8+0.15
+=> sin(TAU*note*t)*pulse*0.25
+
+@render
+out=av clamp=on`}
+            />
           </div>
         </section>
       </div>

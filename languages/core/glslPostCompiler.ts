@@ -377,6 +377,112 @@ vec4 fb_bilateral(sampler2D tex, vec2 uv, vec2 texel, int radius, float sigmaSpa
   }
   return vec4(wsum > 1e-6 ? acc / wsum : center.rgb, center.a);
 }
+vec3 fb_spectrum(float nm) {
+  float w = clamp(nm, 380.0, 780.0);
+  float r = 0.0; float g = 0.0; float b = 0.0;
+  if (w < 440.0) { r = -(w - 440.0) / 60.0; b = 1.0; }
+  else if (w < 490.0) { g = (w - 440.0) / 50.0; b = 1.0; }
+  else if (w < 510.0) { g = 1.0; b = -(w - 510.0) / 20.0; }
+  else if (w < 580.0) { r = (w - 510.0) / 70.0; g = 1.0; }
+  else if (w < 645.0) { r = 1.0; g = -(w - 645.0) / 65.0; }
+  else { r = 1.0; }
+  float att = 1.0;
+  if (w < 420.0) att = 0.3 + 0.7 * (w - 380.0) / 40.0;
+  else if (w > 700.0) att = 0.3 + 0.7 * (780.0 - w) / 80.0;
+  return pow(clamp(vec3(r, g, b) * att, 0.0, 1.0), vec3(0.8));
+}
+vec3 fb_thin_film(float thicknessNm, float cosTheta, float ior) {
+  float c = clamp(abs(cosTheta), 0.0, 1.0);
+  float n = max(1.0, ior);
+  float sin2 = max(0.0, 1.0 - c * c) / (n * n);
+  float cosT = sqrt(max(0.0, 1.0 - sin2));
+  float opd = 2.0 * n * max(0.0, thicknessNm) * cosT;
+  return vec3(
+    0.5 - 0.5 * cos(6.28318530718 * opd / 650.0),
+    0.5 - 0.5 * cos(6.28318530718 * opd / 532.0),
+    0.5 - 0.5 * cos(6.28318530718 * opd / 450.0)
+  );
+}
+float fb_fresnel(float cosTheta, float f0) {
+  float c = clamp(cosTheta, 0.0, 1.0);
+  float f = clamp(f0, 0.0, 1.0);
+  return f + (1.0 - f) * pow(1.0 - c, 5.0);
+}
+float fb_caustics(float x, float y, float t, float scale) {
+  float s = scale > 0.0 ? scale : 2.0;
+  float px = x * s; float py = y * s; float acc = 0.0;
+  for (int i = 1; i <= 3; i++) {
+    float fi = float(i);
+    float nx = px + 0.65 * sin(py * 1.7 + t * (0.9 + fi * 0.2));
+    float ny = py + 0.65 * cos(px * 1.7 - t * (0.7 + fi * 0.15));
+    float v = abs(sin(nx + ny));
+    acc += pow(1.0 - v, 4.0) / fi;
+    px = nx * 1.32; py = ny * 1.32;
+  }
+  return clamp(acc * 0.85, 0.0, 1.0);
+}
+vec4 fb_dispersion(sampler2D tex, vec2 uv, vec2 res, float amount, float angle) {
+  float scale = amount * min(res.x, res.y);
+  vec2 dir = vec2(cos(angle), sin(angle)) * (scale / max(res, vec2(1.0)));
+  vec3 acc = vec3(0.0); vec3 wsum = vec3(0.0);
+  float bands[5] = float[5](450.0, 500.0, 550.0, 600.0, 660.0);
+  for (int i = 0; i < 5; i++) {
+    float sh = (float(i) / 4.0 - 0.5) * 2.0;
+    vec3 w = fb_spectrum(bands[i]);
+    vec3 s = texture(tex, clamp(uv + dir * sh, 0.0, 1.0)).rgb;
+    acc += s * w; wsum += w;
+  }
+  return vec4(acc / max(wsum, vec3(1e-5)), texture(tex, clamp(uv, 0.0, 1.0)).a);
+}
+vec4 fb_refract_post(sampler2D tex, sampler2D htex, vec2 uv, vec2 res, float strength) {
+  vec2 tx = 1.0 / max(res, vec2(1.0));
+  float gx = fb_luma(texture(htex, clamp(uv + vec2(tx.x, 0.0), 0.0, 1.0)).rgb) - fb_luma(texture(htex, clamp(uv - vec2(tx.x, 0.0), 0.0, 1.0)).rgb);
+  float gy = fb_luma(texture(htex, clamp(uv + vec2(0.0, tx.y), 0.0, 1.0)).rgb) - fb_luma(texture(htex, clamp(uv - vec2(0.0, tx.y), 0.0, 1.0)).rgb);
+  vec2 off = -vec2(gx, gy) * strength * 2.5 * min(res.x, res.y) * tx;
+  return texture(tex, clamp(uv + off, 0.0, 1.0));
+}
+vec4 fb_bokeh(sampler2D tex, vec2 uv, vec2 res, float radius, float blades) {
+  int r = int(clamp(floor(radius + 0.5), 1.0, 8.0));
+  float nb = clamp(floor(blades + 0.5), 3.0, 12.0);
+  float sector = 6.28318530718 / nb;
+  float halfS = sector * 0.5;
+  float cosH = cos(halfS);
+  vec2 tx = 1.0 / max(res, vec2(1.0));
+  vec3 acc = vec3(0.0); float cnt = 0.0;
+  for (int dy = -8; dy <= 8; dy++) {
+    if (abs(dy) > r) continue;
+    for (int dx = -8; dx <= 8; dx++) {
+      if (abs(dx) > r) continue;
+      float d = length(vec2(float(dx), float(dy)));
+      if (d > 0.0) {
+        float a = atan(float(dy), float(dx));
+        float rel = mod(mod(a, sector) + sector, sector) - halfS;
+        float polyR = (float(r) * cosH) / max(0.2, cos(rel));
+        if (d > polyR) continue;
+      }
+      acc += texture(tex, clamp(uv + vec2(float(dx), float(dy)) * tx, 0.0, 1.0)).rgb;
+      cnt += 1.0;
+    }
+  }
+  return vec4(acc / max(cnt, 1.0), texture(tex, clamp(uv, 0.0, 1.0)).a);
+}
+float fb_ht_dot(vec2 px, float cell, float deg, float ink) {
+  float a = deg * 0.0174532925;
+  float ca = cos(a); float sa = sin(a);
+  vec2 rot = vec2(px.x * ca - px.y * sa, px.x * sa + px.y * ca) / max(cell, 2.0);
+  vec2 f = fract(rot) - 0.5;
+  float rad = sqrt(clamp(ink, 0.0, 1.0)) * 0.55;
+  return length(f) <= rad ? 1.0 : 0.0;
+}
+vec4 fb_halftone_cmyk(sampler2D tex, vec2 uv, vec2 fragPx, float cell, float baseDeg) {
+  vec4 c = texture(tex, clamp(uv, 0.0, 1.0));
+  vec4 k4 = fb_rgb_to_cmyk(clamp(c.rgb, 0.0, 1.0));
+  float dc = fb_ht_dot(fragPx, cell, 15.0 + baseDeg, k4.x);
+  float dm = fb_ht_dot(fragPx, cell, 75.0 + baseDeg, k4.y);
+  float dy = fb_ht_dot(fragPx, cell, 0.0 + baseDeg, k4.z);
+  float dk = fb_ht_dot(fragPx, cell, 45.0 + baseDeg, k4.w);
+  return vec4(vec3(1.0 - dc, 1.0 - dm, 1.0 - dy) * (1.0 - dk), c.a);
+}
 `;
 
 /**
@@ -533,12 +639,14 @@ function exprIsVecLike(expr: FbmslExpr, vecVars: Set<string>): boolean {
       'rgb', 'rgba', 'gray', 'hsl', 'hsv', 'yuv', 'cmyk', 'hex',
       'convolve', 'convolve_x', 'convolve_y', 'blur', 'motion_blur',
       'dilate', 'erode', 'dilate_x', 'dilate_y', 'erode_x', 'erode_y',
-      'median', 'bilateral', 'chroma_ab', 'dither', 'blue_dither', 'grad_map', 'lut',
+      'median', 'bilateral', 'chroma_ab', 'dispersion', 'refract_post', 'bokeh', 'halftone_cmyk',
+      'spectrum', 'thin_film', 'dither', 'blue_dither', 'grad_map', 'lut',
       'vec3', 'vec4',
     ].includes(expr.name) ||
       ((expr.name === 'mix' || expr.name === 'lerp' || expr.name === 'clamp' || expr.name === 'max' || expr.name === 'min' || expr.name === 'pow' || expr.name === 'abs') &&
         expr.args.length > 0 && exprIsVecLike(expr.args[0], vecVars));
   }
+  if (expr.type === 'member') return expr.property.length >= 2 && /^[xyzwrgba]{2,4}$/.test(expr.property);
   if (expr.type === 'binary') return exprIsVecLike(expr.left, vecVars) || exprIsVecLike(expr.right, vecVars);
   if (expr.type === 'ternary') return exprIsVecLike(expr.consequent, vecVars) || exprIsVecLike(expr.alternate, vecVars);
   if (expr.type === 'unary') return exprIsVecLike(expr.operand, vecVars);
@@ -754,10 +862,14 @@ export function compilePostGlslPasses(
         }
         case 'member': {
           const v = emitVec4(expr.object, depth + 1);
-          if (expr.property === 'r' || expr.property === 'x') return `(${v}).r`;
-          if (expr.property === 'g' || expr.property === 'y') return `(${v}).g`;
-          if (expr.property === 'b' || expr.property === 'z') return `(${v}).b`;
-          if (expr.property === 'a' || expr.property === 'w') return `(${v}).a`;
+          const prop = expr.property;
+          if (/^[xyzwrgba]{1,4}$/.test(prop)) {
+            const sw = prop.replace(/r/g, 'x').replace(/g/g, 'y').replace(/b/g, 'z').replace(/a/g, 'w');
+            if (sw.length === 1) return `(${v}).${sw}`;
+            if (sw.length === 2) return `vec4((${v}).${sw}, 0.0, 1.0)`;
+            if (sw.length === 3) return `vec4((${v}).${sw}, 1.0)`;
+            return `(${v}).${sw}`;
+          }
           return `(${v}).r`;
         }
         case 'call': {
@@ -765,8 +877,20 @@ export function compilePostGlslPasses(
           if (cn === 'rgb' && expr.args.length >= 3) {
             return `vec4(${emitFloat(expr.args[0], depth + 1)}, ${emitFloat(expr.args[1], depth + 1)}, ${emitFloat(expr.args[2], depth + 1)}, 1.0)`;
           }
-          if (cn === 'rgba' && expr.args.length >= 4) {
+          if ((cn === 'rgba' || cn === 'vec4') && expr.args.length >= 4) {
             return `vec4(${emitFloat(expr.args[0], depth + 1)}, ${emitFloat(expr.args[1], depth + 1)}, ${emitFloat(expr.args[2], depth + 1)}, ${emitFloat(expr.args[3], depth + 1)})`;
+          }
+          if (cn === 'spectrum') {
+            return `vec4(fb_spectrum(${expr.args[0] ? emitFloat(expr.args[0], depth + 1) : '550.0'}), 1.0)`;
+          }
+          if (cn === 'thin_film') {
+            return `vec4(fb_thin_film(${expr.args[0] ? emitFloat(expr.args[0], depth + 1) : '300.0'}, ${expr.args[1] ? emitFloat(expr.args[1], depth + 1) : '1.0'}, ${expr.args[2] ? emitFloat(expr.args[2], depth + 1) : '1.38'}), 1.0)`;
+          }
+          if (cn === 'fresnel') {
+            return `fb_fresnel(${expr.args[0] ? emitFloat(expr.args[0], depth + 1) : '0.5'}, ${expr.args[1] ? emitFloat(expr.args[1], depth + 1) : '0.04'})`;
+          }
+          if (cn === 'caustics') {
+            return `fb_caustics(${expr.args[0] ? emitFloat(expr.args[0], depth + 1) : 'v_x'}, ${expr.args[1] ? emitFloat(expr.args[1], depth + 1) : 'v_y'}, ${expr.args[2] ? emitFloat(expr.args[2], depth + 1) : 'v_t'}, ${expr.args[3] ? emitFloat(expr.args[3], depth + 1) : '2.0'})`;
           }
           if (cn === 'gray' && expr.args.length >= 1) {
             const g = emitFloat(expr.args[0], depth + 1);
@@ -867,6 +991,39 @@ export function compilePostGlslPasses(
             const amt = expr.args[1] ? emitFloat(expr.args[1], depth + 1) : '0.004';
             const ang = expr.args[2] ? emitFloat(expr.args[2], depth + 1) : '0.0';
             return `fb_chroma_ab(${tex}, fb_uv, u_res, ${amt}, ${ang})`;
+          }
+          if (cn === 'dispersion') {
+            const isOrig = expr.args[0]?.type === 'ident' && (expr.args[0].name === 'orig' || expr.args[0].name === 'src');
+            if (isOrig) readsOrig = true;
+            const tex = isOrig ? 'u_post_orig' : 'u_post_prev';
+            const amt = expr.args[1] ? emitFloat(expr.args[1], depth + 1) : '0.008';
+            const ang = expr.args[2] ? emitFloat(expr.args[2], depth + 1) : '0.0';
+            return `fb_dispersion(${tex}, fb_uv, u_res, ${amt}, ${ang})`;
+          }
+          if (cn === 'refract_post') {
+            const isOrig = expr.args[0]?.type === 'ident' && (expr.args[0].name === 'orig' || expr.args[0].name === 'src');
+            const hOrig = expr.args[1]?.type === 'ident' && (expr.args[1].name === 'orig' || expr.args[1].name === 'src');
+            if (isOrig || hOrig) readsOrig = true;
+            const tex = isOrig ? 'u_post_orig' : 'u_post_prev';
+            const htex = hOrig ? 'u_post_orig' : 'u_post_prev';
+            const str = expr.args[2] ? emitFloat(expr.args[2], depth + 1) : '0.03';
+            return `fb_refract_post(${tex}, ${htex}, fb_uv, u_res, ${str})`;
+          }
+          if (cn === 'bokeh') {
+            const isOrig = expr.args[0]?.type === 'ident' && (expr.args[0].name === 'orig' || expr.args[0].name === 'src');
+            if (isOrig) readsOrig = true;
+            const tex = isOrig ? 'u_post_orig' : 'u_post_prev';
+            const rad = expr.args[1] ? emitFloat(expr.args[1], depth + 1) : '4.0';
+            const blades = expr.args[2] ? emitFloat(expr.args[2], depth + 1) : '6.0';
+            return `fb_bokeh(${tex}, fb_uv, u_res, ${rad}, ${blades})`;
+          }
+          if (cn === 'halftone_cmyk') {
+            const isOrig = expr.args[0]?.type === 'ident' && (expr.args[0].name === 'orig' || expr.args[0].name === 'src');
+            if (isOrig) readsOrig = true;
+            const tex = isOrig ? 'u_post_orig' : 'u_post_prev';
+            const cell = expr.args[1] ? emitFloat(expr.args[1], depth + 1) : '8.0';
+            const ang = expr.args[2] ? emitFloat(expr.args[2], depth + 1) : '0.0';
+            return `fb_halftone_cmyk(${tex}, fb_uv, gl_FragCoord.xy, ${cell}, ${ang})`;
           }
           if (cn === 'dither' || cn === 'blue_dither') {
             const srcV = expr.args[0] ? emitVec4(expr.args[0], depth + 1) : 'fb_prev';

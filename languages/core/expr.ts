@@ -6,6 +6,7 @@ import {
   FbmslVariant,
 } from './types';
 import { FbmslToken } from './lexer';
+import { BUILTIN_ARG_SPECS, resolveNamedCallArgs } from './namedArgs';
 
 export class FbmslParseError extends Error {
   code: string;
@@ -92,7 +93,47 @@ export function unquoteString(raw: string): string {
  *   preserving exact sequential evaluation order!
  */
 export function parseFbmslExpr(cursor: FbmslTokenCursor, allowCompose = true): FbmslExpr {
-  return parseTernary(cursor, allowCompose);
+  return parsePipe(cursor, allowCompose);
+}
+
+/**
+ * Left-associative pipe operator:
+ *   in |> blur(2) |> chroma_ab(0.004) |> dither(4)
+ *   x |> sin
+ * Desugars directly into standard nested `call` AST nodes so CPU, WebGL2,
+ * optimizer, and autodiff all handle pipes with zero runtime overhead.
+ */
+function parsePipe(c: FbmslTokenCursor, allowCompose: boolean): FbmslExpr {
+  let left = parseTernary(c, allowCompose);
+  while (true) {
+    // Allow multiline pipe chains (`expr \n |> fn(...)`)
+    let look = 0;
+    while (c.peek(look).kind === 'newline') look++;
+    if (!(c.peek(look).kind === 'operator' && c.peek(look).value === '|>')) break;
+    for (let k = 0; k < look; k++) c.advance();
+    c.advance(); // consume '|>'
+    c.skipNewlines();
+    const rhs = parseTernary(c, allowCompose);
+    if (rhs.type === 'call') {
+      left = {
+        type: 'call',
+        name: rhs.name,
+        args: [left, ...rhs.args],
+        ...(rhs.namedArgs ? { namedArgs: rhs.namedArgs } : {}),
+        span: left.span,
+      };
+    } else if (rhs.type === 'ident') {
+      left = { type: 'call', name: rhs.name, args: [left], span: left.span };
+    } else {
+      throw new FbmslParseError(
+        'FBMSL_BAD_PIPE_TARGET',
+        "Expected function name or call on the right-hand side of '|>'.",
+        rhs.span.line,
+        rhs.span.column
+      );
+    }
+  }
+  return left;
 }
 
 function parseTernary(c: FbmslTokenCursor, allowCompose: boolean): FbmslExpr {
@@ -388,14 +429,43 @@ function parsePrimary(c: FbmslTokenCursor, allowCompose: boolean): FbmslExpr {
     ) {
       return parsePiecewiseExpr(c);
     }
+    if (
+      t.value === 'pat' &&
+      c.peek(1).kind === 'string'
+    ) {
+      c.advance();
+      const strTok = c.advance();
+      return {
+        type: 'call',
+        name: 'pat',
+        args: [
+          { type: 'string', value: unquoteString(strTok.value), span: strTok.span },
+          { type: 'ident', name: 't', span: strTok.span },
+          { type: 'number', value: 120, span: strTok.span },
+        ],
+        span: t.span,
+      };
+    }
     c.advance();
     if (c.match('punctuation', '(')) {
       const args: FbmslExpr[] = [];
+      const namedArgs: Array<{ name: string; value: FbmslExpr }> = [];
       c.skipNewlines();
       if (!c.match('punctuation', ')')) {
         do {
           c.skipNewlines();
-          args.push(parseFbmslExpr(c, allowCompose));
+          // Optional named argument: `name = expr` (strictly optional; zero bloat when unused)
+          const p0 = c.peek();
+          const p1 = c.peek(1);
+          if (p0.kind === 'identifier' && p1.kind === 'operator' && p1.value === '=') {
+            const argName = c.advance().value;
+            c.advance(); // consume '='
+            c.skipNewlines();
+            const val = parseFbmslExpr(c, allowCompose);
+            namedArgs.push({ name: argName, value: val });
+          } else {
+            args.push(parseFbmslExpr(c, allowCompose));
+          }
           c.skipNewlines();
         } while (c.match('punctuation', ','));
         c.expect(
@@ -405,7 +475,20 @@ function parsePrimary(c: FbmslTokenCursor, allowCompose: boolean): FbmslExpr {
           `Expected ')' to close call to '${t.value}'.`
         );
       }
-      return { type: 'call', name: t.value, args, span: t.span };
+      if (namedArgs.length > 0 && t.value in BUILTIN_ARG_SPECS) {
+        const res = resolveNamedCallArgs(t.value, args, namedArgs, undefined, t.span);
+        if (res.error) {
+          throw new FbmslParseError('FBMSL_NAMED_ARG', res.error.message, t.span.line, t.span.column);
+        }
+        return { type: 'call', name: t.value, args: res.args, span: t.span };
+      }
+      return {
+        type: 'call',
+        name: t.value,
+        args,
+        ...(namedArgs.length > 0 ? { namedArgs } : {}),
+        span: t.span,
+      };
     }
     return { type: 'ident', name: t.value, span: t.span };
   }
@@ -746,8 +829,12 @@ export function formatFbmslExpr(expr: FbmslExpr, compact: boolean, parentPrec = 
       const out = `${formatFbmslExpr(expr.condition, compact, 0)}${sp}?${sp}${formatFbmslExpr(expr.consequent, compact, 0)}${sp}:${sp}${formatFbmslExpr(expr.alternate, compact, 0)}`;
       return parentPrec > 0 ? `(${out})` : out;
     }
-    case 'call':
-      return `${expr.name}(${expr.args.map((a) => formatFbmslExpr(a, compact, 0)).join(compact ? ',' : ', ')})`;
+    case 'call': {
+      const sep = compact ? ',' : ', ';
+      const posStrs = expr.args.map((a) => formatFbmslExpr(a, compact, 0));
+      const namedStrs = (expr.namedArgs ?? []).map((n) => `${n.name}${compact ? '=' : ' = '}${formatFbmslExpr(n.value, compact, 0)}`);
+      return `${expr.name}(${[...posStrs, ...namedStrs].join(sep)})`;
+    }
     case 'array':
       return `[${expr.elements.map((a) => formatFbmslExpr(a, compact, 0)).join(compact ? ',' : ', ')}]`;
     case 'index':
@@ -790,6 +877,7 @@ export function collectExprRefs(expr: FbmslExpr, refs = new Set<string>(), calls
     case 'call':
       calls.add(expr.name);
       expr.args.forEach((a) => collectExprRefs(a, refs, calls));
+      expr.namedArgs?.forEach((n) => collectExprRefs(n.value, refs, calls));
       break;
     case 'array':
       expr.elements.forEach((a) => collectExprRefs(a, refs, calls));

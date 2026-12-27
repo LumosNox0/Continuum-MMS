@@ -35,8 +35,18 @@ import {
   POST_VISUAL_FUNCS,
   type FbmslArrayValue,
 } from './arrayMath';
-import { resolveAsciiCellSizePx, sampleAsciiCoverage } from './asciiMask';
+import { resolveAsciiCellSizePx, sampleAsciiCoverage, setAudioWaveGlyphRamp } from './asciiMask';
 import { ColorSpaceRegistry, defaultColorSpaceRegistry } from './colorSpaces';
+import {
+  bokehBuffer,
+  causticsField,
+  dispersionBuffer,
+  fresnelSchlick,
+  halftoneCmykBuffer,
+  refractBuffer,
+  spectrumRgb,
+  thinFilmRgb,
+} from './optics';
 import { MATH_CONSTANTS, SCALAR_FUNCTIONS, safeMod, safePow } from './stdlib';
 import type { FbmslExpr, FbmslOperation, FbmslPostStage, FbmslProgram } from './types';
 
@@ -781,10 +791,19 @@ function evalPostExpr(expr: FbmslExpr, ctx: PostEvalCtx, depth = 0): PostVal {
         return obj.data[0] ?? 0;
       }
       const v = toVec4(obj);
-      if (expr.property === 'r' || expr.property === 'x') return v[0];
-      if (expr.property === 'g' || expr.property === 'y') return v[1];
-      if (expr.property === 'b' || expr.property === 'z') return v[2];
-      if (expr.property === 'a' || expr.property === 'w') return v[3];
+      const prop = expr.property;
+      if (prop === 'len' || prop === 'length') return Math.hypot(v[0], v[1], v[2]);
+      const swizVal = (ch: string): number =>
+        ch === 'r' || ch === 'x' ? v[0] : ch === 'g' || ch === 'y' ? v[1] : ch === 'b' || ch === 'z' ? v[2] : ch === 'a' || ch === 'w' ? v[3] : v[0];
+      if (/^[xyzwrgba]{1,4}$/.test(prop)) {
+        if (prop.length === 1) return swizVal(prop[0]);
+        return [
+          swizVal(prop[0]),
+          swizVal(prop[1] ?? prop[0]),
+          prop.length >= 3 ? swizVal(prop[2]) : 0,
+          prop.length >= 4 ? swizVal(prop[3]) : v[3],
+        ];
+      }
       return v[0];
     }
     case 'compose': {
@@ -839,11 +858,22 @@ function evalPostExpr(expr: FbmslExpr, ctx: PostEvalCtx, depth = 0): PostVal {
           return rgbLuma(v[0], v[1], v[2]);
         }
         case 'rgb': return [num(0), num(1), num(2), 1];
-        case 'rgba': return [num(0), num(1), num(2), num(3, 1)];
+        case 'rgba':
+        case 'vec4': return [num(0), num(1), num(2), num(3, 1)];
         case 'gray': {
           const g = num(0);
           return [g, g, g, 1];
         }
+        case 'spectrum': {
+          const c = spectrumRgb(num(0, 550));
+          return [c[0], c[1], c[2], 1];
+        }
+        case 'thin_film': {
+          const c = thinFilmRgb(num(0, 300), num(1, 1), num(2, 1.38));
+          return [c[0], c[1], c[2], 1];
+        }
+        case 'fresnel': return fresnelSchlick(num(0, 0.5), num(1, 0.04));
+        case 'caustics': return causticsField(num(0, ctx.x), num(1, ctx.y), num(2, ctx.t), num(3, 2));
         case 'hsv':
         case 'hsl':
         case 'yuv':
@@ -986,6 +1016,61 @@ function evalPostExpr(expr: FbmslExpr, ctx: PostEvalCtx, depth = 0): PostVal {
           const bVal = sampleRgbaBilinear(srcBuf, ctx.width, ctx.height, ctx.px - dx, ctx.py + dy, 2);
           const aVal = sampleRgbaBilinear(srcBuf, ctx.width, ctx.height, ctx.px, ctx.py, 3);
           return [rVal, gVal, bVal, aVal];
+        }
+        case 'dispersion': {
+          if (ctx.isAudio) return ctx.audioSample ?? 0;
+          const srcBuf = resolveBufferFromArg(expr.args[0], ctx);
+          const isOrig = srcBuf === ctx.origBuf;
+          const amount = num(1, 0.008);
+          const ang = num(2, 0);
+          const key = getCacheKey('disp', [isOrig ? 'o' : 'p', Number(amount.toFixed(4)), Number(ang.toFixed(3))]);
+          let cached = ctx.convCache.get(key);
+          if (!cached) {
+            cached = dispersionBuffer(srcBuf, ctx.width, ctx.height, amount, ang);
+            ctx.convCache.set(key, cached);
+          }
+          return sampleBufPixel(cached, ctx.width, ctx.height, ctx.px, ctx.py);
+        }
+        case 'refract_post': {
+          if (ctx.isAudio) return ctx.audioSample ?? 0;
+          const srcBuf = resolveBufferFromArg(expr.args[0], ctx);
+          const heightBuf = resolveBufferFromArg(expr.args[1], ctx);
+          const strength = num(2, 0.03);
+          const key = getCacheKey('refract', [srcBuf === ctx.origBuf ? 'o' : 'p', heightBuf === ctx.origBuf ? 'o' : 'p', Number(strength.toFixed(4))]);
+          let cached = ctx.convCache.get(key);
+          if (!cached) {
+            cached = refractBuffer(srcBuf, heightBuf, ctx.width, ctx.height, strength);
+            ctx.convCache.set(key, cached);
+          }
+          return sampleBufPixel(cached, ctx.width, ctx.height, ctx.px, ctx.py);
+        }
+        case 'bokeh': {
+          if (ctx.isAudio) return ctx.audioSample ?? 0;
+          const srcBuf = resolveBufferFromArg(expr.args[0], ctx);
+          const isOrig = srcBuf === ctx.origBuf;
+          const rad = Math.max(1, Math.min(10, Math.round(num(1, 4))));
+          const blades = Math.max(3, Math.min(12, Math.round(num(2, 6))));
+          const key = getCacheKey('bokeh', [isOrig ? 'o' : 'p', rad, blades]);
+          let cached = ctx.convCache.get(key);
+          if (!cached) {
+            cached = bokehBuffer(srcBuf, ctx.width, ctx.height, rad, blades);
+            ctx.convCache.set(key, cached);
+          }
+          return sampleBufPixel(cached, ctx.width, ctx.height, ctx.px, ctx.py);
+        }
+        case 'halftone_cmyk': {
+          if (ctx.isAudio) return ctx.audioSample ?? 0;
+          const srcBuf = resolveBufferFromArg(expr.args[0], ctx);
+          const isOrig = srcBuf === ctx.origBuf;
+          const cell = Math.max(2, Math.min(64, num(1, 8)));
+          const angle = num(2, 0);
+          const key = getCacheKey('cmyk_ht', [isOrig ? 'o' : 'p', Number(cell.toFixed(2)), Number(angle.toFixed(2))]);
+          let cached = ctx.convCache.get(key);
+          if (!cached) {
+            cached = halftoneCmykBuffer(srcBuf, ctx.width, ctx.height, cell, angle);
+            ctx.convCache.set(key, cached);
+          }
+          return sampleBufPixel(cached, ctx.width, ctx.height, ctx.px, ctx.py);
         }
         case 'dither': {
           const col = toVec4(args[0] ?? 0, 1);
@@ -1464,6 +1549,9 @@ export interface AudioPostParams {
 export function runAudioPostPipeline(input: AudioPostParams): Float32Array {
   const { program, samples, sampleRate, params } = input;
   const items = program.post?.present ? program.post.items : [];
+  if (samples.length > 0) {
+    setAudioWaveGlyphRamp(samples);
+  }
   if (items.length === 0 || samples.length === 0) return samples;
 
   const id = program.init.identity;

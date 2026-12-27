@@ -240,6 +240,10 @@ export const POST_VISUAL_FUNCS = new Set([
   'ascii_mask_at',
   'luma',
   'edge_mag',
+  'dispersion',
+  'refract_post',
+  'bokeh',
+  'halftone_cmyk',
 ]);
 
 export const POST_AUDIO_FUNCS = new Set([

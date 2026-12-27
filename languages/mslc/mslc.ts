@@ -20,6 +20,7 @@ import {
   FbmslBufferPass,
   FbmslDiagnostic,
   FbmslFunctionDecl,
+  FbmslGlyphDecl,
   FbmslIfBranch,
   FbmslInitBlock,
   FbmslKernelDecl,
@@ -27,6 +28,7 @@ import {
   FbmslOperation,
   FbmslPaletteDecl,
   FbmslPaletteStop,
+  FbmslParamScale,
   FbmslParseResult,
   FbmslPluginDecl,
   FbmslPostBlock,
@@ -34,8 +36,13 @@ import {
   FbmslProgram,
   FbmslRenderBlock,
   FbmslSampleDecl,
+  FbmslStateDecl,
 } from '../core/types';
 import { validateAndClassifyFbmsl } from '../core/validator';
+import { expandAutodiffInProgram } from '../core/autodiff';
+import { resolveNamedArgsInProgram } from '../core/namedArgs';
+import { formatParamScaleSyntax, resolveParamScalePreset } from '../core/paramScale';
+import { expandPatternsInProgram } from '../core/pattern';
 
 type Stage = 'init' | 'process' | 'post' | 'render';
 const STAGE_ORDER: Record<Stage, number> = { init: 0, process: 1, post: 2, render: 3 };
@@ -155,6 +162,8 @@ export function parseMslc(
   const variables: FbmslInitBlock['variables'] = [];
   const params: FbmslInitBlock['params'] = [];
   const palettes: FbmslPaletteDecl[] = [];
+  const states: FbmslStateDecl[] = [];
+  const glyphs: FbmslGlyphDecl[] = [];
   const rawDirectives: FbmslInitBlock['rawDirectives'] = [];
   const preservedUnknown: FbmslProgram['preservedUnknown'] = [];
   const functions: FbmslFunctionDecl[] = [];
@@ -278,7 +287,96 @@ export function parseMslc(
               }
               c.expect('punctuation', ']');
             }
-            params.push({ name: nameTok.value, defaultValue: defVal, min, max, step, span: nameTok.span });
+            let scale: FbmslParamScale | undefined;
+            if (c.peek().kind === 'identifier' && (c.peek().value === 'log' || c.peek().value === 'exp')) {
+              const kind = c.advance().value as 'log' | 'exp';
+              let rawArg: string | number | undefined;
+              if (c.match('punctuation', '(')) {
+                const at = c.peek();
+                if (at.kind === 'number') rawArg = Number(c.advance().value);
+                else if (at.kind === 'identifier' || at.kind === 'string') rawArg = unquoteString(c.advance().value);
+                c.expect('punctuation', ')');
+              }
+              scale = resolveParamScalePreset(kind, rawArg);
+            }
+            params.push({ name: nameTok.value, defaultValue: defVal, min, max, step, ...(scale ? { scale } : {}), span: nameTok.span });
+          }
+          // Persistent state declaration: state pos=vec2(0,0)
+          else if (t.kind === 'identifier' && t.value === 'state') {
+            c.advance();
+            const nameTok = c.expect('identifier', undefined, 'MSLC_STATE_NAME', 'Expected state variable name.');
+            c.expect('operator', '=', 'MSLC_STATE_EQ', "Expected '=' after state variable name.");
+            const initial = parseFbmslExpr(c, false);
+            const dim: 1 | 2 | 3 | 4 =
+              initial.type === 'call' && initial.name === 'vec4'
+                ? 4
+                : initial.type === 'call' && (initial.name === 'vec3' || initial.name === 'rgb' || initial.name === 'hsv' || initial.name === 'hsl')
+                ? 3
+                : initial.type === 'call' && initial.name === 'vec2'
+                ? 2
+                : 1;
+            states.push({ name: nameTok.value, initial, dim, span: nameTok.span });
+          }
+          // Procedural macro-glyph declaration: glyph "@" { => ... }
+          else if (t.kind === 'identifier' && t.value === 'glyph') {
+            c.advance();
+            const chTok = c.expect('string', undefined, 'MSLC_GLYPH_CHAR', 'Expected quoted character for glyph declaration.');
+            const glyphChar = unquoteString(chTok.value).charAt(0) || '@';
+            const body: FbmslOperation[] = [];
+            c.expect('punctuation', '{', 'MSLC_GLYPH_LBRACE', "Expected '{' to open glyph body.");
+            c.skipSeparators();
+            while (!(c.peek().kind === 'punctuation' && c.peek().value === '}')) {
+              if (c.peek().kind === 'eof') {
+                throw new FbmslParseError('MSLC_UNCLOSED_GLYPH', "Unterminated glyph block. Expected '}'.", chTok.span.line, chTok.span.column);
+              }
+              const gt = c.peek();
+              if (gt.kind === 'operator' && gt.value === '=>') {
+                c.advance();
+                const expr = parseFbmslExpr(c, true);
+                body.push({
+                  kind: 'output',
+                  target: 'output',
+                  coords: [],
+                  expr,
+                  dependencies: [],
+                  references: [],
+                  orderIndex: orderCounter++,
+                  executionStrategy: 'pointwise-simd',
+                  span: gt.span,
+                });
+              } else if (gt.kind === 'identifier' && c.peek(1).kind === 'operator' && c.peek(1).value === '=') {
+                const gn = c.advance();
+                c.advance();
+                const expr = parseFbmslExpr(c, true);
+                body.push({
+                  kind: 'variable',
+                  target: gn.value,
+                  coords: [],
+                  expr,
+                  dependencies: [],
+                  references: [],
+                  orderIndex: orderCounter++,
+                  executionStrategy: 'pointwise-simd',
+                  span: gn.span,
+                });
+              } else {
+                const expr = parseFbmslExpr(c, true);
+                body.push({
+                  kind: 'output',
+                  target: 'output',
+                  coords: [],
+                  expr,
+                  dependencies: [],
+                  references: [],
+                  orderIndex: orderCounter++,
+                  executionStrategy: 'pointwise-simd',
+                  span: gt.span,
+                });
+              }
+              c.skipSeparators();
+            }
+            c.expect('punctuation', '}');
+            glyphs.push({ char: glyphChar, operations: body, span: t.span });
           }
           // Sample reference: load img="sample:zone-plate"
           else if (t.kind === 'identifier' && t.value === 'load') {
@@ -532,6 +630,26 @@ export function parseMslc(
               span: t.span,
               branches,
               elseBody,
+            });
+            return;
+          }
+
+          // Persistent state update: next pos=vec2(pos.x+vel.x,pos.y+vel.y)
+          if (t.kind === 'identifier' && t.value === 'next') {
+            c.advance();
+            const nameTok = c.expect('identifier', undefined, 'MSLC_NEXT_STATE', 'Expected state variable name after next.');
+            c.expect('operator', '=', 'MSLC_NEXT_EQ', "Expected '=' after state variable name in next.");
+            const expr = parseFbmslExpr(c, true);
+            targetList.push({
+              kind: 'next',
+              target: nameTok.value,
+              coords: [],
+              expr,
+              dependencies: ['temporal'],
+              references: [],
+              orderIndex: orderCounter++,
+              executionStrategy: 'history-temporal',
+              span: nameTok.span,
             });
             return;
           }
@@ -1057,6 +1175,8 @@ export function parseMslc(
       variables,
       params,
       palettes,
+      ...(states.length > 0 ? { states } : {}),
+      ...(glyphs.length > 0 ? { glyphs } : {}),
       rawDirectives,
       span: makeZeroSpan(),
     },
@@ -1074,6 +1194,9 @@ export function parseMslc(
     preservedUnknown,
   };
 
+  resolveNamedArgsInProgram(program);
+  expandPatternsInProgram(program);
+  expandAutodiffInProgram(program);
   diagnostics.push(...validateAndClassifyFbmsl(program, registry));
 
   return {
@@ -1120,12 +1243,22 @@ export function serializeMslc(program: FbmslProgram): string {
     initLines.push(`map=${program.init.channels.map((ch) => ch.variableName).join(',')}`);
   }
   for (const p of program.init.params) {
-    initLines.push(`@${p.name}=${p.defaultValue}[${p.min}..${p.max}:${p.step}]`);
+    const sc = formatParamScaleSyntax(p.scale);
+    initLines.push(`@${p.name}=${p.defaultValue}[${p.min}..${p.max}:${p.step}]${sc ? ` ${sc}` : ''}`);
   }
   const toHexByte = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255))).toString(16).padStart(2, '0');
   for (const pal of program.init.palettes ?? []) {
     const stops = pal.stops.map((s) => `${s.pos}:"#${toHexByte(s.r)}${toHexByte(s.g)}${toHexByte(s.b)}"`).join(', ');
     initLines.push(`palette ${pal.name}=(${stops})`);
+  }
+  for (const st of program.init.states ?? []) {
+    initLines.push(`state ${st.name}=${formatFbmslExpr(st.initial, true)}`);
+  }
+  for (const gl of program.init.glyphs ?? []) {
+    const inner = gl.operations
+      .map((op) => (op.kind === 'output' ? `=> ${formatFbmslExpr(op.expr, true)}` : `${op.target}=${formatFbmslExpr(op.expr, true)}`))
+      .join(';');
+    initLines.push(`glyph "${gl.char.replace(/"/g, '\\"')}" { ${inner} }`);
   }
   for (const v of program.init.variables) {
     initLines.push(`${v.name}=${formatFbmslExpr(v.expr, true)}`);
@@ -1174,6 +1307,7 @@ export function serializeMslc(program: FbmslProgram): string {
     if (op.kind === 'output') return `=> ${formatFbmslExpr(op.expr, true)}`;
     if (op.kind === 'mask') return `mask ${op.target}=${formatFbmslExpr(op.expr, true)}`;
     if (op.kind === 'kernel') return `kernel ${op.target}=${formatFbmslExpr(op.expr, true)}`;
+    if (op.kind === 'next') return `next ${op.target}=${formatFbmslExpr(op.expr, true)}`;
     return `${op.target}${coordStr}=${formatFbmslExpr(op.expr, true)}`;
   };
 

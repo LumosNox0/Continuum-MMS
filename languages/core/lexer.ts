@@ -304,7 +304,8 @@ export function lexFbmsl(
       two === '==' ||
       two === '!=' ||
       two === '&&' ||
-      two === '||'
+      two === '||' ||
+      two === '|>'
     ) {
       tokens.push({ kind: 'operator', value: two, span: makeSpan(i, line, col, 2) });
       i += 2;

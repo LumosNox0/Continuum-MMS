@@ -86,12 +86,32 @@ export interface FbmslChannelBinding {
   span?: FbmslSpan;
 }
 
+export interface FbmslParamScale {
+  kind: 'linear' | 'log' | 'exp';
+  base?: number;
+  preset?: string;
+}
+
 export interface FbmslParamDecl {
   name: string;
   defaultValue: number;
   min: number;
   max: number;
   step: number;
+  scale?: FbmslParamScale;
+  span: FbmslSpan;
+}
+
+export interface FbmslStateDecl {
+  name: string;
+  initial: FbmslExpr;
+  dim: 1 | 2 | 3 | 4;
+  span: FbmslSpan;
+}
+
+export interface FbmslGlyphDecl {
+  char: string;
+  operations: FbmslOperation[];
   span: FbmslSpan;
 }
 
@@ -124,6 +144,8 @@ export interface FbmslInitBlock {
   variables: FbmslUserDef[];
   params: FbmslParamDecl[];
   palettes?: FbmslPaletteDecl[];
+  states?: FbmslStateDecl[];
+  glyphs?: FbmslGlyphDecl[];
   rawDirectives: Array<{ key: string; value: string; span: FbmslSpan }>;
   span?: FbmslSpan;
 }
@@ -168,7 +190,13 @@ export type FbmslExpr =
       alternate: FbmslExpr;
       span: FbmslSpan;
     }
-  | { type: 'call'; name: string; args: FbmslExpr[]; span: FbmslSpan }
+  | {
+      type: 'call';
+      name: string;
+      args: FbmslExpr[];
+      namedArgs?: Array<{ name: string; value: FbmslExpr }>;
+      span: FbmslSpan;
+    }
   | { type: 'array'; elements: FbmslExpr[]; span: FbmslSpan }
   | { type: 'index'; target: FbmslExpr; index: FbmslExpr; span: FbmslSpan }
   | { type: 'member'; object: FbmslExpr; property: string; span: FbmslSpan }
@@ -218,7 +246,7 @@ export interface FbmslKernelDecl {
 }
 
 export interface FbmslOperation {
-  kind: 'channel' | 'variable' | 'output' | 'if' | 'for' | 'break' | 'continue' | 'mask' | 'kernel';
+  kind: 'channel' | 'variable' | 'output' | 'if' | 'for' | 'break' | 'continue' | 'mask' | 'kernel' | 'next';
   target: string;
   /** Optional explicit coordinate signature e.g. ['x','y','t'] */
   coords: string[];
@@ -342,6 +370,14 @@ export interface CompiledExecutor {
   hasAudioPost?: boolean;
   /** True when curve program emits explicit color/stroke metadata. */
   hasColoredStrokes?: boolean;
+  /** True when program declares persistent simulation `state` variables. */
+  hasState?: boolean;
+  /** True when program reads temporal `history(k)` frames. */
+  usesHistory?: boolean;
+  /** Reset persistent simulation state & frame history ring buffer. */
+  resetState?: () => void;
+  /** Static determinism & GPU cost analysis report. */
+  verifier?: import('./verifier').VerifierReport;
   program: {
     type: 'program';
     name: string;
@@ -355,6 +391,7 @@ export interface CompiledExecutor {
       min: number;
       max: number;
       step: number;
+      scale?: FbmslParamScale;
     }>;
     bindings: unknown[];
     output: unknown;

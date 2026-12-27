@@ -1,3 +1,5 @@
+import { causticsField, fresnelSchlick } from './optics';
+
 export interface StdlibFnDoc {
   name: string;
   signature: string;
@@ -592,6 +594,25 @@ export const SCALAR_FUNCTIONS: Record<string, { minArgs: number; maxArgs: number
   },
   pan_l: { minArgs: 1, maxArgs: 1, fn: (p) => Math.cos((clamp(p, -1, 1) * 0.5 + 0.5) * Math.PI * 0.5) },
   pan_r: { minArgs: 1, maxArgs: 1, fn: (p) => Math.sin((clamp(p, -1, 1) * 0.5 + 0.5) * Math.PI * 0.5) },
+  remap: {
+    minArgs: 3,
+    maxArgs: 5,
+    fn: (x, inMin, inMax, outMin = 0, outMax = 1) => {
+      const span = inMax - inMin;
+      const t = Math.abs(span) < 1e-9 ? 0 : (x - inMin) / span;
+      return outMin + (outMax - outMin) * t;
+    },
+  },
+  fresnel: { minArgs: 1, maxArgs: 2, fn: (cosTheta, f0 = 0.04) => fresnelSchlick(cosTheta, f0) },
+  caustics: { minArgs: 3, maxArgs: 4, fn: (x, y, t, scale = 2.0) => causticsField(x, y, t, scale) },
+  curve_audio: {
+    minArgs: 2,
+    maxArgs: 3,
+    fn: (x, y, pan = 0) => {
+      const p = clamp(pan, -1, 1) * 0.5 + 0.5;
+      return clamp(x * (1 - p) + y * p, -1, 1);
+    },
+  },
 };
 
 export const OUTPUT_CONSTRUCTORS: Record<string, { arity: number[]; domain: 'field' | 'curve' | 'vector' }> = {
@@ -605,6 +626,9 @@ export const OUTPUT_CONSTRUCTORS: Record<string, { arity: number[]; domain: 'fie
   gray: { arity: [1], domain: 'field' },
   vec2: { arity: [2], domain: 'curve' },
   vec3: { arity: [3], domain: 'vector' },
+  vec4: { arity: [4], domain: 'vector' },
+  spectrum: { arity: [1], domain: 'field' },
+  thin_film: { arity: [2, 3], domain: 'field' },
   polar: { arity: [2], domain: 'curve' },
   stroke: { arity: [3, 6, 7], domain: 'curve' },
 };
@@ -753,6 +777,39 @@ export const STDLIB_DOCS: StdlibFnDoc[] = [
   { name: 'delay_echo', signature: 'delay_echo(sig, delaySec, feedback, mix?)', category: 'Post', description: 'Feedback delay/echo audio post effect.' },
   { name: 'saturate', signature: 'saturate(sig, drive?)', category: 'Post', description: 'Normalized tanh harmonic saturation waveshaper.' },
   { name: 'limiter', signature: 'limiter(sig, ceiling?)', category: 'Post', description: 'Soft-knee peak limiter.' },
+  // Optics & physical transport
+  { name: 'spectrum', signature: 'spectrum(nm)', category: 'Palette', description: 'Visible wavelength [380..780 nm] to RGB spectral color.' },
+  { name: 'thin_film', signature: 'thin_film(thicknessNm, cosTheta, ior?)', category: 'Palette', description: 'Optical thin-film interference RGB color (soap bubbles, oil slicks).' },
+  { name: 'fresnel', signature: 'fresnel(cosTheta, f0?)', category: 'Shaping', description: 'Schlick Fresnel reflectance approximation.' },
+  { name: 'caustics', signature: 'caustics(x, y, t, scale?)', category: 'Noise', description: 'Multi-wave refractive caustics shimmer field in [0, 1].' },
+  { name: 'dispersion', signature: 'dispersion(src, amount?, angle?)', category: 'Post', description: '5-band spectral prism dispersion weighted by spectrum(nm).' },
+  { name: 'refract_post', signature: 'refract_post(src, height, strength?)', category: 'Post', description: 'Refracts src along the luminance gradient of height.' },
+  { name: 'bokeh', signature: 'bokeh(src, radius?, blades?)', category: 'Post', description: 'Polygonal aperture bokeh blur (default 6-blade hexagon).' },
+  { name: 'halftone_cmyk', signature: 'halftone_cmyk(src, cell?, angle?)', category: 'Post', description: 'Rotated 4-screen CMYK halftone print raster.' },
+  // Autodiff & vector calculus (compile-time expanded)
+  { name: 'deriv', signature: 'deriv(expr, var)', category: 'Algebra', description: 'Exact symbolic derivative d(expr)/d(var) with finite-difference fallback for noise.' },
+  { name: 'ddx', signature: 'ddx(expr)', category: 'Algebra', description: 'Partial derivative of expr with respect to x.' },
+  { name: 'ddy', signature: 'ddy(expr)', category: 'Algebra', description: 'Partial derivative of expr with respect to y.' },
+  { name: 'grad', signature: 'grad(expr, v1?, v2?, v3?)', category: 'Vector', description: 'Analytical gradient vector vec2(df/dx, df/dy) or vec3(...).' },
+  { name: 'div', signature: 'div(fx, fy, fz?)', category: 'Vector', description: 'Divergence d(fx)/dx + d(fy)/dy (+ d(fz)/dz).' },
+  { name: 'curl', signature: 'curl(expr)', category: 'Vector', description: 'Divergence-free 2D curl-noise flow vector vec2(df/dy, -df/dx).' },
+  { name: 'lap', signature: 'lap(expr)', category: 'Algebra', description: '2D Laplacian d²f/dx² + d²f/dy².' },
+  { name: 'remap', signature: 'remap(x, inMin, inMax, outMin?, outMax?)', category: 'Shaping', description: 'Linearly remap x from [inMin, inMax] to [outMin, outMax].' },
+  { name: 'vec4', signature: 'vec4(x, y, z, w)', category: 'Vector', description: '4D vector constructor with full .xyzw/.rgba swizzling.' },
+  // Cross-domain audio/geometry & history
+  { name: 'sonify', signature: 'sonify(src, row?)', category: 'Synthesis', description: 'Sample horizontal luminance scanline of a visual buffer into [-1, 1] audio.' },
+  { name: 'sonify_col', signature: 'sonify_col(src, col?)', category: 'Synthesis', description: 'Sample vertical luminance scanline into [-1, 1] audio.' },
+  { name: 'wavetable', signature: 'wavetable(src, phase, row?)', category: 'Synthesis', description: 'Oscillate across a visual scanline row as a looping wavetable.' },
+  { name: 'curve_audio', signature: 'curve_audio(x, y, pan?)', category: 'Synthesis', description: 'Cross-mix 2D curve coordinates into bounded audio signal.' },
+  { name: 'history', signature: 'history(k, x?, y?)', category: 'Output', description: 'Read k frames ago (1..16) from the temporal ring buffer.' },
+  { name: 'history_uv', signature: 'history_uv(k, u?, v?)', category: 'Output', description: 'Read k frames ago at normalized UV coordinates.' },
+  { name: 'optical_flow', signature: 'optical_flow(u, v)', category: 'Vector', description: 'Local motion vector estimated between current frame and history(1).' },
+  { name: 'flow_warp', signature: 'flow_warp(u, v, strength?)', category: 'Output', description: 'Warp previous frame along estimated optical flow.' },
+  // Tracker / micro-score patterns
+  { name: 'pat', signature: 'pat(pattern, t?, bpm?, decay?)', category: 'Synthesis', description: 'TidalCycles-lite decaying trigger envelope (shorthand: pat "x . o x").' },
+  { name: 'pat_gate', signature: 'pat_gate(pattern, t?, bpm?)', category: 'Synthesis', description: 'Step gate (0/1) compiled from inline pattern string.' },
+  { name: 'pat_note', signature: 'pat_note(pattern, t?, bpm?)', category: 'Synthesis', description: 'Pitch in Hz from musical note tokens (e.g. "c3 e3 [g3 b3]").' },
+  { name: 'pat_vel', signature: 'pat_vel(pattern, t?, bpm?)', category: 'Synthesis', description: 'Step velocity [0, 1] from inline pattern string.' },
 ];
 
 export function hslToRgb(h: number, s: number, l: number): [number, number, number] {
