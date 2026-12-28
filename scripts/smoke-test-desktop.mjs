@@ -165,7 +165,26 @@ async function checkApp({ send, evaluate }) {
     galleryFiltered > 0 && galleryFiltered < galleryTotal,
     `Preset Gallery search narrows cards (${galleryFiltered} of ${galleryTotal})`
   );
-  await waitFor('return to Studio editor', () =>
+  // Studio now launches to the empty "No file open" screen; open a new .msls file to test the editor.
+  await waitFor('return to Studio view', () =>
+    evaluate(
+      () =>
+        Boolean(document.querySelector('textarea')) ||
+        Array.from(document.querySelectorAll('button')).some((b) =>
+          b.textContent?.includes('Create new .msls')
+        )
+    )
+  );
+  const openedEmptyState = await evaluate(() => {
+    if (document.querySelector('textarea')) return false;
+    const createBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Create new .msls')
+    );
+    if (!createBtn) throw new Error('Create new .msls button missing on empty start screen');
+    createBtn.click();
+    return true;
+  });
+  await waitFor('Studio editor textarea', () =>
     evaluate(() => Boolean(document.querySelector('textarea')))
   );
 
@@ -198,6 +217,29 @@ async function checkApp({ send, evaluate }) {
       ta.dispatchEvent(new Event('input', { bubbles: true }));
     }, originalCode);
     assert.equal(emmetExpanded, true, 'Emmet Tab expansion for vis:hsl:256x256');
+  }
+
+  // Verify the upgraded audio toolbar (XF, Live, Stems, beat/bar ruler) renders cleanly in WebView2.
+  const audioUiOk = await evaluate(async () => {
+    const audioGroup = Array.from(document.querySelectorAll('div')).find(
+      (el) => el.textContent?.startsWith('Audio Signals') && el.getAttribute('class')?.includes('cursor-pointer')
+    );
+    if (!audioGroup) return false;
+    audioGroup.click();
+    await new Promise((r) => setTimeout(r, 150));
+    const phonk = document.querySelector('[title^="Midnight Drift Phonk"]');
+    if (!phonk) return false;
+    phonk.click();
+    return true;
+  });
+  let audioControlsReady = false;
+  if (audioUiOk) {
+    audioControlsReady = await waitFor('audio toolbar controls (XF, Live, Stems)', () =>
+      evaluate(() => {
+        const labels = Array.from(document.querySelectorAll('button')).map((b) => b.textContent?.trim());
+        return labels.includes('XF') && labels.includes('Stems') && labels.includes('Live');
+      })
+    );
   }
 
   // Folder sync & storage surface: confirm Open Folder control, localStorage round-trip, and IndexedDB access.
@@ -248,6 +290,7 @@ async function checkApp({ send, evaluate }) {
     secure: isSecureContext,
     webgl2: Boolean(document.createElement('canvas').getContext('webgl2')),
     videoEncoder: typeof VideoEncoder !== 'undefined',
+    audioWorklet: typeof AudioWorkletNode !== 'undefined',
   }));
   assert.equal(page.secure, true, 'secure context');
 
@@ -260,7 +303,9 @@ async function checkApp({ send, evaluate }) {
     packs: installed,
     samples: caps.samplesAvailable,
     gallery: { total: galleryTotal, filtered: galleryFiltered },
+    emptyStartScreen: openedEmptyState,
     emmet: emmetExpanded,
+    audioControlsReady,
     folderSync,
     ...page,
   };

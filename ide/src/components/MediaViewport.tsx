@@ -2137,15 +2137,21 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
           mime: res.mime,
         });
       };
-      if (stem === 'master') {
-        await saveWav('master', srcL, srcR);
-        return;
+      try {
+        if (stem === 'master') {
+          await saveWav('master', srcL, srcR);
+          return;
+        }
+        const bandsL = splitThreeBands(srcL, srcSampleRate, 220, 2600);
+        const bandsR = srcR ? splitThreeBands(srcR, srcSampleRate, 220, 2600) : null;
+        if (stem === 'low' || stem === 'all') await saveWav('bass', bandsL.low, bandsR?.low);
+        if (stem === 'mid' || stem === 'all') await saveWav('mid', bandsL.mid, bandsR?.mid);
+        if (stem === 'high' || stem === 'all') await saveWav('high', bandsL.high, bandsR?.high);
+      } catch (err) {
+        if ((err as { name?: string })?.name !== 'AbortError') {
+          throw err;
+        }
       }
-      const bandsL = splitThreeBands(srcL, srcSampleRate, 220, 2600);
-      const bandsR = srcR ? splitThreeBands(srcR, srcSampleRate, 220, 2600) : null;
-      if (stem === 'low' || stem === 'all') await saveWav('bass', bandsL.low, bandsR?.low);
-      if (stem === 'mid' || stem === 'all') await saveWav('mid', bandsL.mid, bandsR?.mid);
-      if (stem === 'high' || stem === 'all') await saveWav('high', bandsL.high, bandsR?.high);
     };
 
     const handleResetTime = () => {
