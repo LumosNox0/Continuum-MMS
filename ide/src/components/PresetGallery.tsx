@@ -51,12 +51,18 @@ const PresetCard: React.FC<{
   onDuplicate: () => void;
 }> = ({ preset, packRegistry, themeKey, isActive, onSelect, onDuplicate }) => {
   const cardRef = useRef<HTMLDivElement>(null);
+  const packInstalled = packRegistry.has(preset.variant);
   const [thumbUrl, setThumbUrl] = useState<string | null>(() =>
-    getCachedThumbnail(preset.id, themeKey)
+    packInstalled ? getCachedThumbnail(preset.id, themeKey) : null
   );
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState(!packInstalled);
 
   useEffect(() => {
+    if (!packInstalled) {
+      setThumbUrl(null);
+      setFailed(true);
+      return;
+    }
     const cached = getCachedThumbnail(preset.id, themeKey);
     if (cached) {
       setThumbUrl(cached);
@@ -100,7 +106,7 @@ const PresetCard: React.FC<{
       active = false;
       observer.disconnect();
     };
-  }, [preset, packRegistry, themeKey]);
+  }, [preset, packRegistry, themeKey, packInstalled]);
 
   const DomainIcon =
     preset.domain === 'audio'
@@ -154,7 +160,11 @@ const PresetCard: React.FC<{
           <div className="flex flex-col items-center gap-1.5" style={{ color: 'var(--text-muted)' }}>
             <DomainIcon className="w-5 h-5 opacity-60" />
             <span className="text-[10px] font-mono-code">
-              {failed ? 'Preview unavailable' : 'Rendering…'}
+              {!packInstalled
+                ? `${preset.variant.toUpperCase()} pack not installed`
+                : failed
+                ? 'Preview unavailable'
+                : 'Rendering…'}
             </span>
           </div>
         )}
@@ -241,8 +251,13 @@ export const PresetGallery: React.FC<PresetGalleryProps> = ({
           p.variant.toLowerCase().includes(q)
         );
       })
-      .sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
-  }, [presets, domainFilter, query]);
+      .sort((a, b) => {
+        const aAvail = packRegistry.has(a.variant) ? 0 : 1;
+        const bAvail = packRegistry.has(b.variant) ? 0 : 1;
+        if (aAvail !== bAvail) return aAvail - bAvail;
+        return a.name.localeCompare(b.name, 'en', { sensitivity: 'base' });
+      });
+  }, [presets, packRegistry, domainFilter, query]);
 
   return (
     <div
