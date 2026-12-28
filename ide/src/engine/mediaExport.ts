@@ -8,6 +8,28 @@ import {
   Muxer as WebmMuxer,
 } from 'webm-muxer';
 import { encodeAnimatedGifBytes } from './gifEncoder';
+import {
+  AudioVideoVisualOptions,
+  DEFAULT_AUDIO_VIDEO_VISUALS,
+} from './audioVideoVisuals';
+
+/**
+ * Packs a slice of left and right float PCM channels into WebCodecs `f32-planar` layout
+ * (`[L0..Ln-1, R0..Rn-1]`).
+ */
+export function packPlanarStereoAudioData(
+  left: Float32Array,
+  right: Float32Array,
+  start = 0,
+  count?: number
+): Float32Array<ArrayBuffer> {
+  const available = Math.max(0, Math.min(left.length, right.length) - start);
+  const n = count !== undefined ? Math.max(0, Math.min(available, count)) : available;
+  const out = new Float32Array(new ArrayBuffer(n * 2 * 4));
+  out.set(left.subarray(start, start + n), 0);
+  out.set(right.subarray(start, start + n), n);
+  return out;
+}
 
 /** Linearly resamples mono float PCM between sample rates to avoid aliasing artifacts. */
 export function resampleLinear(
@@ -363,6 +385,7 @@ export interface RenderExportSettings extends ExportResolutionOverride {
   exposure: number; // 0.25..4.0
   gamma: number; // 0.5..2.5
   filenameBase: string;
+  audioVideoVisuals: AudioVideoVisualOptions;
 }
 
 export const DEFAULT_RENDER_EXPORT_SETTINGS: RenderExportSettings = {
@@ -389,6 +412,7 @@ export const DEFAULT_RENDER_EXPORT_SETTINGS: RenderExportSettings = {
   exposure: 1,
   gamma: 1,
   filenameBase: '',
+  audioVideoVisuals: { ...DEFAULT_AUDIO_VIDEO_VISUALS },
 };
 
 export interface ClampedRenderRange {
@@ -855,7 +879,9 @@ export interface VideoExportOptions {
   renderFrameAt: (time: number) => HTMLCanvasElement | null;
   asyncRenderFrameAt?: (time: number, onPhase?: (phase: string) => void) => Promise<HTMLCanvasElement | null>;
   audioBuffer?: Float32Array | null;
+  audioRightBuffer?: Float32Array | null;
   sampleRate?: number;
+  maxDurationSec?: number;
   onProgress?: (pct: number, detail?: string) => void;
   signal?: AbortSignal;
 }
@@ -884,7 +910,11 @@ export async function exportVideo(opts: VideoExportOptions): Promise<ExportResul
   const evenW = opts.width % 2 === 0 ? opts.width : opts.width + 1;
   const evenH = opts.height % 2 === 0 ? opts.height : opts.height + 1;
   const fps = Math.max(1, Math.min(120, Math.round(opts.fps)));
-  const duration = Math.max(0.2, Math.min(30, opts.duration));
+  const maxDur =
+    opts.maxDurationSec !== undefined && Number.isFinite(opts.maxDurationSec) && opts.maxDurationSec > 0
+      ? opts.maxDurationSec
+      : 30;
+  const duration = Math.max(0.2, Math.min(maxDur, opts.duration));
   const totalFrames = Math.max(1, Math.round(duration * fps));
 
   const throwIfAborted = () => {
@@ -1113,37 +1143,48 @@ export async function exportVideo(opts: VideoExportOptions): Promise<ExportResul
     let useAudio = false;
     const audioSr = opts.sampleRate ?? 44100;
     const hasAudioInput = Boolean(opts.audioBuffer && opts.audioBuffer.length > 0);
+    const hasStereoInput = Boolean(
+      hasAudioInput && opts.audioRightBuffer && opts.audioRightBuffer.length >= (opts.audioBuffer?.length ?? 0)
+    );
     let chosenAudioCodec: 'mp4a.40.2' | 'opus' = opts.format === 'mp4' ? 'mp4a.40.2' : 'opus';
+    let chosenAudioChannels: 1 | 2 = hasStereoInput ? 2 : 1;
     let chosenAudioSr = opts.format === 'webm' ? 48000 : audioSr < 44100 ? 48000 : audioSr;
     let chosenAudioBitrate = quality === 'master' ? 256_000 : 192_000;
 
     if (hasAudioInput && typeof AudioEncoder !== 'undefined' && typeof AudioData !== 'undefined') {
       const audioCodecCandidates: Array<'mp4a.40.2' | 'opus'> =
         opts.format === 'webm' ? ['opus'] : ['mp4a.40.2', 'opus'];
-      audioOuter: for (const ac of audioCodecCandidates) {
-        const srCandidates =
-          ac === 'opus'
-            ? [48000]
-            : Array.from(new Set([audioSr < 44100 ? 48000 : audioSr, 44100, audioSr]));
-        const brCandidates = [chosenAudioBitrate, 192_000, 128_000];
-        for (const sr of srCandidates) {
-          for (const abr of brCandidates) {
-            try {
-              const aSupport = await AudioEncoder.isConfigSupported({
-                codec: ac,
-                sampleRate: sr,
-                numberOfChannels: 1,
-                bitrate: abr,
-              });
-              if (aSupport.supported) {
-                useAudio = true;
-                chosenAudioCodec = ac;
-                chosenAudioSr = sr;
-                chosenAudioBitrate = abr;
-                break audioOuter;
+      const channelCandidates: Array<1 | 2> = hasStereoInput ? [2, 1] : [1];
+      audioOuter: for (const ch of channelCandidates) {
+        for (const ac of audioCodecCandidates) {
+          const srCandidates =
+            ac === 'opus'
+              ? [48000]
+              : Array.from(new Set([audioSr < 44100 ? 48000 : audioSr, 44100, audioSr]));
+          const brCandidates =
+            ch === 2
+              ? [chosenAudioBitrate, 192_000, 160_000, 128_000]
+              : [chosenAudioBitrate, 192_000, 128_000];
+          for (const sr of srCandidates) {
+            for (const abr of brCandidates) {
+              try {
+                const aSupport = await AudioEncoder.isConfigSupported({
+                  codec: ac,
+                  sampleRate: sr,
+                  numberOfChannels: ch,
+                  bitrate: abr,
+                });
+                if (aSupport.supported) {
+                  useAudio = true;
+                  chosenAudioCodec = ac;
+                  chosenAudioChannels = ch;
+                  chosenAudioSr = sr;
+                  chosenAudioBitrate = abr;
+                  break audioOuter;
+                }
+              } catch {
+                // Continue probing audio configs
               }
-            } catch {
-              // Continue probing audio configs
             }
           }
         }
@@ -1161,7 +1202,7 @@ export async function exportVideo(opts: VideoExportOptions): Promise<ExportResul
             target: mp4Target!,
             video: { codec: mp4VideoCodec, width: evenW, height: evenH, frameRate: fps },
             audio: useAudio
-              ? { codec: mp4AudioCodec, sampleRate: chosenAudioSr, numberOfChannels: 1 }
+              ? { codec: mp4AudioCodec, sampleRate: chosenAudioSr, numberOfChannels: chosenAudioChannels }
               : undefined,
             fastStart: 'in-memory',
           })
@@ -1169,7 +1210,7 @@ export async function exportVideo(opts: VideoExportOptions): Promise<ExportResul
             target: webmTarget!,
             video: { codec: isVp9 ? 'V_VP9' : 'V_VP8', width: evenW, height: evenH, frameRate: fps },
             audio: useAudio
-              ? { codec: 'A_OPUS', sampleRate: chosenAudioSr, numberOfChannels: 1 }
+              ? { codec: 'A_OPUS', sampleRate: chosenAudioSr, numberOfChannels: chosenAudioChannels }
               : undefined,
           });
 
@@ -1276,7 +1317,12 @@ export async function exportVideo(opts: VideoExportOptions): Promise<ExportResul
       // idle across the entire video render loop (which can trigger reclamation).
       if (useAudio && opts.audioBuffer) {
         throwIfAborted();
-        const pcm = resampleLinear(opts.audioBuffer, audioSr, chosenAudioSr);
+        const isStereo = chosenAudioChannels === 2 && Boolean(opts.audioRightBuffer);
+        const pcmL = resampleLinear(opts.audioBuffer, audioSr, chosenAudioSr);
+        const pcmR =
+          isStereo && opts.audioRightBuffer
+            ? resampleLinear(opts.audioRightBuffer, audioSr, chosenAudioSr)
+            : null;
         audioEncoder = new AudioEncoder({
           output: (chunk, meta) => {
             if (opts.format === 'mp4') {
@@ -1297,33 +1343,44 @@ export async function exportVideo(opts: VideoExportOptions): Promise<ExportResul
         audioEncoder.configure({
           codec: chosenAudioCodec,
           sampleRate: chosenAudioSr,
-          numberOfChannels: 1,
+          numberOfChannels: chosenAudioChannels,
           bitrate: chosenAudioBitrate,
         });
 
         const chunkLen = 1024;
-        const totalSamples = pcm.length;
+        const totalSamples = pcmR ? Math.min(pcmL.length, pcmR.length) : pcmL.length;
+        const audioDetail = isStereo ? 'Encoding stereo audio' : 'Encoding audio';
+        opts.onProgress?.(85, audioDetail);
         let lastAudioYieldMs = performance.now();
         let chunkCount = 0;
         for (let i = 0; i < totalSamples; i += chunkLen) {
           throwIfAborted();
           await waitForEncoderQueue(audioEncoder, 16, () => audioEncoderError);
-          const slice = pcm.slice(i, Math.min(totalSamples, i + chunkLen));
-          const data = new AudioData({
-            format: 'f32',
-            sampleRate: chosenAudioSr,
-            numberOfFrames: slice.length,
-            numberOfChannels: 1,
-            timestamp: Math.round((i / chosenAudioSr) * 1_000_000),
-            data: slice,
-          });
+          const count = Math.min(chunkLen, totalSamples - i);
+          const data = pcmR
+            ? new AudioData({
+                format: 'f32-planar',
+                sampleRate: chosenAudioSr,
+                numberOfFrames: count,
+                numberOfChannels: 2,
+                timestamp: Math.round((i / chosenAudioSr) * 1_000_000),
+                data: packPlanarStereoAudioData(pcmL, pcmR, i, count),
+              })
+            : new AudioData({
+                format: 'f32',
+                sampleRate: chosenAudioSr,
+                numberOfFrames: count,
+                numberOfChannels: 1,
+                timestamp: Math.round((i / chosenAudioSr) * 1_000_000),
+                data: pcmL.slice(i, i + count),
+              });
           audioEncoder.encode(data);
           data.close();
           chunkCount++;
           const nowMs = performance.now();
           if (chunkCount % 32 === 0 || nowMs - lastAudioYieldMs >= 20) {
-            const frac = Math.min(1, (i + chunkLen) / Math.max(1, totalSamples));
-            opts.onProgress?.(Math.round(85 + frac * 12));
+            const frac = Math.min(1, (i + count) / Math.max(1, totalSamples));
+            opts.onProgress?.(Math.round(85 + frac * 12), audioDetail);
             await yieldMacrotask();
             lastAudioYieldMs = performance.now();
           }
@@ -1333,7 +1390,7 @@ export async function exportVideo(opts: VideoExportOptions): Promise<ExportResul
         if (audioEncoderError) throw audioEncoderError;
         audioEncoder.close();
         audioEncoder = null;
-        opts.onProgress?.(98);
+        opts.onProgress?.(98, audioDetail);
       }
 
       muxer.finalize();

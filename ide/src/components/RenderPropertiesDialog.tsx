@@ -13,6 +13,7 @@ import {
   RotateCcw,
   Sliders,
   Unlock,
+  Waves,
   X,
 } from 'lucide-react';
 import { FbmslVariant } from '@languages/core/types';
@@ -29,6 +30,15 @@ import {
   VideoQualityPreset,
 } from '../engine/mediaExport';
 import { formatByteSize } from '../engine/exportJobs';
+import {
+  AudioPreviewSnapshot,
+  AudioTimelineOptionKey,
+  AudioVideoBackdropCache,
+  AudioVisualLayerKey,
+  DEFAULT_AUDIO_VIDEO_VISUALS,
+  renderAudioVideoFrame,
+  toggleAudioVisualLayer,
+} from '../engine/audioVideoVisuals';
 import type { ExportOptionItem } from './FileExportMenu';
 
 export type RenderDialogTarget =
@@ -51,6 +61,7 @@ export interface RenderPropertiesDialogProps {
   hasPostBlock: boolean;
   isStatic: boolean;
   defaultFilenameBase: string;
+  audioPreview?: AudioPreviewSnapshot | null;
   onChangeTarget: (next: RenderDialogTarget) => void;
   onChangeSettings: (next: RenderExportSettings) => void;
   onCancel: () => void;
@@ -104,6 +115,18 @@ const AUDIO_RATES: Array<{ value: 22050 | 44100 | 48000 | null; label: string }>
   { value: 22050, label: '22.05 kHz' },
   { value: 44100, label: '44.1 kHz' },
   { value: 48000, label: '48 kHz' },
+];
+
+const AUDIO_VISUAL_LAYERS: Array<{ id: AudioVisualLayerKey; label: string }> = [
+  { id: 'waveform', label: 'Waveform' },
+  { id: 'spectrogram', label: 'Spectrogram' },
+  { id: 'fftSpectrum', label: 'FFT Spectrum' },
+];
+
+const AUDIO_TIMELINE_OPTIONS: Array<{ id: AudioTimelineOptionKey; label: string }> = [
+  { id: 'playhead', label: 'Playhead' },
+  { id: 'barRuler', label: 'BPM Bar Ruler' },
+  { id: 'labels', label: 'Labels' },
 ];
 
 const DIALOG_WIDTH = 420;
@@ -181,16 +204,21 @@ export const RenderPropertiesDialog: React.FC<RenderPropertiesDialogProps> = ({
   hasPostBlock,
   isStatic,
   defaultFilenameBase,
+  audioPreview,
   onChangeTarget,
   onChangeSettings,
   onCancel,
   onExport,
 }) => {
   const panelRef = useRef<HTMLDivElement>(null);
+  const audioPreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const audioBackdropCacheRef = useRef<AudioVideoBackdropCache | null>(null);
+  const [layerGuardHint, setLayerGuardHint] = useState<string | null>(null);
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
   const [sections, setSections] = useState<Record<string, boolean>>({
     format: true,
+    audioVisuals: true,
     post: true,
     dimensions: true,
     timing: true,
@@ -306,6 +334,48 @@ export const RenderPropertiesDialog: React.FC<RenderPropertiesDialogProps> = ({
   const showTiming = !isSourceTarget && (isVideo || isGif || isSprite || isAudioOnlyFormat);
   const showEncoding = !isSourceTarget && (isVideo || isRaster || isGif || isSprite);
   const showAudio = !isSourceTarget && (isAudioOnlyFormat || (isVideo && hasAudio));
+  const showAudioVisuals = !isSourceTarget && isVideo && !hasVisual && hasAudio;
+  const audioVisuals = settings.audioVideoVisuals ?? DEFAULT_AUDIO_VIDEO_VISUALS;
+
+  useEffect(() => {
+    if (!open || !showAudioVisuals || !audioPreview || !audioPreviewCanvasRef.current) return;
+    const canvas = audioPreviewCanvasRef.current;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const style = typeof window !== 'undefined' ? window.getComputedStyle(document.documentElement) : null;
+    const css = (name: string, fallback: string) => style?.getPropertyValue(name).trim() || fallback;
+    audioBackdropCacheRef.current = renderAudioVideoFrame(
+      ctx,
+      canvas.width,
+      canvas.height,
+      audioPreview.currentTime,
+      {
+        buf: audioPreview.buf,
+        dryBuf: audioPreview.dryBuf,
+        wetBuf: audioPreview.wetBuf,
+        sampleRate: audioPreview.sampleRate,
+        duration: audioPreview.duration,
+        bpm: audioPreview.bpm,
+        hasAudioPost: audioPreview.hasAudioPost,
+        ppEnabled: settings.applyAudioPost,
+        options: audioVisuals,
+        theme: {
+          bgCol: css('--canvas-bg', '#090d14'),
+          gridCol: css('--canvas-grid', '#162032'),
+          axisCol: css('--canvas-axis', '#2a3952'),
+          accentCol: css('--accent-primary', '#2f81f7'),
+          textMuted: css('--text-muted', '#64748b'),
+          textPrimary: css('--text-primary', '#e2e8f0'),
+        },
+        cacheKeyPrefix: 'dialog-mini',
+      },
+      audioBackdropCacheRef.current
+    );
+  }, [open, showAudioVisuals, audioPreview, audioVisuals, settings.applyAudioPost, sections.audioVisuals]);
+
+  useEffect(() => {
+    if (!open) setLayerGuardHint(null);
+  }, [open]);
 
   const safeSrcW = Math.max(16, Math.round(sourceWidth || 640));
   const safeSrcH = Math.max(16, Math.round(sourceHeight || 360));
@@ -387,11 +457,32 @@ export const RenderPropertiesDialog: React.FC<RenderPropertiesDialogProps> = ({
   };
 
   const handleReset = () => {
+    setLayerGuardHint(null);
     onChangeSettings({
       ...DEFAULT_RENDER_EXPORT_SETTINGS,
+      audioVideoVisuals: { ...DEFAULT_AUDIO_VIDEO_VISUALS },
       customWidth: safeSrcW,
       customHeight: safeSrcH,
       filenameBase: defaultFilenameBase,
+    });
+  };
+
+  const handleToggleAudioVisualLayer = (key: AudioVisualLayerKey) => {
+    const res = toggleAudioVisualLayer(audioVisuals, key);
+    if (res.blocked) {
+      setLayerGuardHint('Keep at least one visual layer active.');
+      return;
+    }
+    setLayerGuardHint(null);
+    patch({ audioVideoVisuals: res.next });
+  };
+
+  const handleToggleAudioTimelineOption = (key: AudioTimelineOptionKey) => {
+    patch({
+      audioVideoVisuals: {
+        ...audioVisuals,
+        [key]: !audioVisuals[key],
+      },
     });
   };
 
@@ -517,6 +608,105 @@ export const RenderPropertiesDialog: React.FC<RenderPropertiesDialogProps> = ({
             </div>
           </div>
         </Section>
+
+        {/* Audio Visuals (audio-only MP4 / WebM) */}
+        {showAudioVisuals && (
+          <Section
+            id="audioVisuals"
+            icon={<Waves className="w-3.5 h-3.5" />}
+            title="Audio Visuals"
+            open={sections.audioVisuals}
+            onToggle={toggleSection}
+            summary={[
+              audioVisuals.waveform ? 'Wave' : null,
+              audioVisuals.spectrogram ? 'STFT' : null,
+              audioVisuals.fftSpectrum ? 'FFT' : null,
+            ]
+              .filter(Boolean)
+              .join(' + ')}
+          >
+            <div
+              className="rounded overflow-hidden border"
+              style={{ borderColor: 'var(--border-subtle)', backgroundColor: '#090d14' }}
+            >
+              {audioPreview && audioPreview.buf.length > 0 ? (
+                <canvas
+                  ref={audioPreviewCanvasRef}
+                  data-testid="audio-video-preview-canvas"
+                  width={384}
+                  height={216}
+                  className="w-full aspect-video block"
+                />
+              ) : (
+                <div
+                  className="w-full aspect-video flex items-center justify-center text-[11px]"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  Audio preview renders once synthesis finishes.
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <span className="text-[10px] uppercase tracking-[0.06em]" style={{ color: 'var(--text-muted)' }}>
+                Visual Layers
+              </span>
+              <div className="grid grid-cols-3 gap-1">
+                {AUDIO_VISUAL_LAYERS.map((layer) => {
+                  const selected = audioVisuals[layer.id];
+                  return (
+                    <button
+                      key={layer.id}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => handleToggleAudioVisualLayer(layer.id)}
+                      className="px-2 py-1.5 rounded text-[11px] font-medium border whitespace-nowrap transition-colors cursor-pointer"
+                      style={{
+                        backgroundColor: selected ? 'var(--accent-primary)' : 'var(--bg-surface)',
+                        borderColor: selected ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                        color: selected ? '#fff' : 'var(--text-secondary)',
+                      }}
+                    >
+                      {layer.label}
+                    </button>
+                  );
+                })}
+              </div>
+              {layerGuardHint && (
+                <span className="text-[10.5px]" style={{ color: '#fbbf24' }}>
+                  {layerGuardHint}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <span className="text-[10px] uppercase tracking-[0.06em]" style={{ color: 'var(--text-muted)' }}>
+                Timeline Indicators
+              </span>
+              <div className="grid grid-cols-3 gap-1">
+                {AUDIO_TIMELINE_OPTIONS.map((opt) => {
+                  const selected = audioVisuals[opt.id];
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => handleToggleAudioTimelineOption(opt.id)}
+                      className="px-2 py-1.5 rounded text-[11px] font-medium border whitespace-nowrap transition-colors cursor-pointer"
+                      style={{
+                        backgroundColor: selected ? 'var(--accent-primary)' : 'var(--bg-surface)',
+                        borderColor: selected ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                        color: selected ? '#fff' : 'var(--text-secondary)',
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </Section>
+        )}
 
         {/* Post-Processing Pipeline */}
         {!isSourceTarget && !isGlsl && !isCsv && (

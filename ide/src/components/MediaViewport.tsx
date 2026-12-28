@@ -92,6 +92,15 @@ import {
   drawStftSpectrogram,
   updateAudioLiveRow,
 } from '../engine/audioSpectrum';
+import {
+  AUDIO_VIDEO_DEFAULT_HEIGHT,
+  AUDIO_VIDEO_DEFAULT_WIDTH,
+  AudioPreviewSnapshot,
+  AudioVideoBackdropCache,
+  MAX_AUDIO_VIDEO_DURATION_SEC,
+  createAudioVisualDefaultsFromPreview,
+  renderAudioVideoFrame,
+} from '../engine/audioVideoVisuals';
 import type { GlslKernelTextureSpec } from '@languages/core/glslPostCompiler';
 import { exportJobStore } from '../engine/exportJobs';
 import {
@@ -229,6 +238,7 @@ export interface MediaViewportHandle {
   toggleBake: () => void;
   toggleCompareSnapshot: () => void;
   toggleSpectrum: () => void;
+  getAudioPreviewSnapshot: () => AudioPreviewSnapshot | null;
 }
 
 interface MediaViewportProps {
@@ -2461,6 +2471,8 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
     const exportOptions: ExportOptionItem[] = useMemo(() => {
       if (domain === 'audio') {
         return [
+          { id: 'mp4', label: 'MP4', group: 'Video + Audio', note: `${srcFps} fps` },
+          { id: 'webm', label: 'WebM', group: 'Video + Audio', note: `${srcFps} fps` },
           { id: 'wav', label: 'WAV', group: 'Audio', note: 'Lossless 16-bit' },
           { id: 'mp3', label: 'MP3', group: 'Audio', note: '320 kbps' },
           { id: 'csv', label: 'CSV', group: 'Data', note: 'PCM samples' },
@@ -2615,8 +2627,14 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
         let offscreenCanvas2d: HTMLCanvasElement | null = null;
         // Reuse the live renderer's probed GPU texture limit instead of creating a throwaway WebGL2 context
         const maxGpuHint = gpuRef.current?.getMaxTextureSize() || (hasVisual ? 4096 : 8192);
-        const exportSrcW = Math.max(16, Math.min(8192, Math.round(renderConfig.width)));
-        const exportSrcH = Math.max(16, Math.min(8192, Math.round(renderConfig.height)));
+        const exportSrcW =
+          domain === 'audio'
+            ? AUDIO_VIDEO_DEFAULT_WIDTH
+            : Math.max(16, Math.min(8192, Math.round(renderConfig.width)));
+        const exportSrcH =
+          domain === 'audio'
+            ? AUDIO_VIDEO_DEFAULT_HEIGHT
+            : Math.max(16, Math.min(8192, Math.round(renderConfig.height)));
 
         const resolveDims = (forceEven = false) =>
           computeExportDimensions(exportSrcW, exportSrcH, override, maxGpuHint, forceEven);
@@ -2817,6 +2835,41 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
           const ctx = c2d.getContext('2d');
           offscreenCanvas2d = c2d;
           const applyCpuFx = applyVisualPost && isPostFxActive(postFxRef.current);
+          let audioExportCache: AudioVideoBackdropCache | null = null;
+          const audioExportTheme =
+            domain === 'audio'
+              ? {
+                  bgCol: readCssVar('--canvas-bg', '#090d14'),
+                  gridCol: readCssVar('--canvas-grid', '#162032'),
+                  axisCol: readCssVar('--canvas-axis', '#2a3952'),
+                  accentCol: readCssVar('--accent-primary', '#2f81f7'),
+                  textMuted: readCssVar('--text-muted', '#64748b'),
+                  textPrimary: readCssVar('--text-primary', '#e2e8f0'),
+                }
+              : undefined;
+          const audioExportOpts =
+            settings.audioVideoVisuals ?? createAudioVisualDefaultsFromPreview(showSpectrumRef.current);
+          const audioExportRawBuf = audioBufferRef.current;
+          const audioExportDryRaw = audioDryBufferRef.current;
+          const audioExportWetRaw = audioWetBufferRef.current;
+          const audioExportHasPost = Boolean(
+            executor.hasAudioPost &&
+              audioExportDryRaw &&
+              audioExportWetRaw &&
+              audioExportDryRaw.length === audioExportWetRaw.length
+          );
+          const audioExportBuf =
+            domain === 'audio' && audioExportRawBuf && seamCrossfade && srcSampleRate > 0
+              ? applySeamCrossfade(audioExportRawBuf, srcSampleRate, 20)
+              : audioExportRawBuf;
+          const audioExportDryBuf =
+            domain === 'audio' && audioExportDryRaw && seamCrossfade && srcSampleRate > 0
+              ? applySeamCrossfade(audioExportDryRaw, srcSampleRate, 20)
+              : audioExportDryRaw;
+          const audioExportWetBuf =
+            domain === 'audio' && audioExportWetRaw && seamCrossfade && srcSampleRate > 0
+              ? applySeamCrossfade(audioExportWetRaw, srcSampleRate, 20)
+              : audioExportWetRaw;
 
           const renderBase = (t: number): HTMLCanvasElement | null => {
             if (!ctx) return null;
@@ -2824,6 +2877,27 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
               const img = ctx.createImageData(renderW, renderH);
               executor.renderFieldBuffer(renderW, renderH, isStatic ? 0 : t, params, img.data, { skipPost: !applyVisualPost });
               ctx.putImageData(img, 0, 0);
+            } else if (domain === 'audio' && audioExportBuf && audioExportBuf.length > 0) {
+              audioExportCache = renderAudioVideoFrame(
+                ctx,
+                renderW,
+                renderH,
+                t,
+                {
+                  buf: audioExportBuf,
+                  dryBuf: audioExportDryBuf,
+                  wetBuf: audioExportWetBuf,
+                  sampleRate: srcSampleRate,
+                  duration: srcDuration,
+                  bpm: activeBpm,
+                  hasAudioPost: audioExportHasPost,
+                  ppEnabled: applyAudioPost,
+                  options: audioExportOpts,
+                  theme: audioExportTheme,
+                  cacheKeyPrefix: `export:${programName}:${renderW}x${renderH}`,
+                },
+                audioExportCache
+              );
             } else if (domain === 'curve') {
               if (settings.transparentBg) {
                 ctx.clearRect(0, 0, renderW, renderH);
@@ -3114,7 +3188,9 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
               scaleFilter,
               backgroundColor: effBgColor,
               audioBuffer: vidAudio?.buf ?? null,
+              audioRightBuffer: vidAudio?.right ?? null,
               sampleRate: vidAudio?.sr ?? effSampleRate,
+              maxDurationSec: domain === 'audio' ? MAX_AUDIO_VIDEO_DURATION_SEC : undefined,
               renderFrameAt: renderer.renderSync,
               asyncRenderFrameAt: renderer.renderAsync,
               signal: job.signal,
@@ -3229,6 +3305,8 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
         fbmslProgram?.render.exposure,
         fbmslProgram?.render.gamma,
         params,
+        activeBpm,
+        seamCrossfade,
       ]
     );
 
@@ -3247,8 +3325,48 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
         toggleBake: handleToggleBake,
         toggleCompareSnapshot: handleToggleCompareSnapshot,
         toggleSpectrum: () => setShowSpectrum((s) => !s),
+        getAudioPreviewSnapshot: () => {
+          const buf = audioBufferRef.current;
+          if (!buf || buf.length === 0) return null;
+          const dryBuf = audioDryBufferRef.current;
+          const wetBuf = audioWetBufferRef.current;
+          const hasAudioPost = Boolean(
+            executor?.hasAudioPost && dryBuf && wetBuf && dryBuf.length === wetBuf.length
+          );
+          const safeDur =
+            srcDuration > 0 && Number.isFinite(srcDuration)
+              ? srcDuration
+              : buf.length / Math.max(1, srcSampleRate);
+          return {
+            buf,
+            dryBuf,
+            wetBuf,
+            sampleRate: srcSampleRate,
+            duration: safeDur,
+            currentTime: timeRef.current,
+            bpm: activeBpm,
+            hasAudioPost,
+            ppEnabled: ppEnabledRef.current,
+            showSpectrum: showSpectrumRef.current,
+          };
+        },
       }),
-      [handleExportFormat, exportOptions, isStatic, executor, hasAudio, handleToggleAudio, handleResetTime, handleStepFrame, handleToggleBake, handleToggleCompareSnapshot, onToggleAnimate]
+      [
+        handleExportFormat,
+        exportOptions,
+        isStatic,
+        executor,
+        hasAudio,
+        handleToggleAudio,
+        handleResetTime,
+        handleStepFrame,
+        handleToggleBake,
+        handleToggleCompareSnapshot,
+        onToggleAnimate,
+        srcDuration,
+        srcSampleRate,
+        activeBpm,
+      ]
     );
 
     const cssTransformStyle: React.CSSProperties | undefined = useCssZoom

@@ -116,6 +116,12 @@ import {
   RenderDialogTarget,
   RenderPropertiesDialog,
 } from './components/RenderPropertiesDialog';
+import {
+  AUDIO_VIDEO_DEFAULT_HEIGHT,
+  AUDIO_VIDEO_DEFAULT_WIDTH,
+  AudioPreviewSnapshot,
+  createAudioVisualDefaultsFromPreview,
+} from './engine/audioVideoVisuals';
 
 const FILES_STORAGE_KEY = 'continuum-fbmsl-files-v2';
 const WORKSPACE_STORAGE_KEY = 'continuum-workspace-tree-v2';
@@ -303,6 +309,7 @@ export default function App() {
     kind: 'media',
     format: 'png',
   });
+  const [audioPreviewSnapshot, setAudioPreviewSnapshot] = useState<AudioPreviewSnapshot | null>(null);
   const exportOverride: ExportResolutionOverride = useMemo(
     () => ({
       preset: renderSettings.preset,
@@ -1994,13 +2001,41 @@ export default function App() {
   const handleOpenRenderDialog = (target: RenderDialogTarget) => {
     if (!activeProgram) return;
     const defaultBase = sanitizeBaseName(fbmslProgram?.name ?? activeProgram.name);
+    const snap = viewportDomain === 'audio' ? viewportRef.current?.getAudioPreviewSnapshot() ?? null : null;
+    setAudioPreviewSnapshot(snap);
     setRenderDialogTarget(target);
     setRenderSettings((prev) => ({
       ...prev,
       filenameBase: prev.filenameBase.trim() ? prev.filenameBase : defaultBase,
+      audioVideoVisuals:
+        viewportDomain === 'audio' && snap
+          ? createAudioVisualDefaultsFromPreview(snap.showSpectrum)
+          : prev.audioVideoVisuals,
     }));
     setRenderDialogOpen(true);
   };
+
+  useEffect(() => {
+    if (!renderDialogOpen || viewportDomain !== 'audio') return;
+    const syncSnapshot = () => {
+      const snap = viewportRef.current?.getAudioPreviewSnapshot() ?? null;
+      if (snap) {
+        setAudioPreviewSnapshot((prev) =>
+          prev &&
+          prev.buf === snap.buf &&
+          prev.duration === snap.duration &&
+          prev.bpm === snap.bpm &&
+          prev.currentTime === snap.currentTime &&
+          prev.ppEnabled === snap.ppEnabled
+            ? prev
+            : snap
+        );
+      }
+    };
+    syncSnapshot();
+    const id = window.setInterval(syncSnapshot, 250);
+    return () => window.clearInterval(id);
+  }, [renderDialogOpen, viewportDomain]);
 
   const handleExportMedia = (format: ExportFormatId) => {
     if (!activeProgram) return;
@@ -3233,8 +3268,12 @@ export default function App() {
         target={renderDialogTarget}
         settings={renderSettings}
         exportOptions={exportOptions}
-        sourceWidth={sourceRenderConfig.width}
-        sourceHeight={sourceRenderConfig.height}
+        sourceWidth={
+          viewportDomain === 'audio' ? AUDIO_VIDEO_DEFAULT_WIDTH : sourceRenderConfig.width
+        }
+        sourceHeight={
+          viewportDomain === 'audio' ? AUDIO_VIDEO_DEFAULT_HEIGHT : sourceRenderConfig.height
+        }
         sourceFps={sourceRenderConfig.fps}
         sourceDuration={sourceRenderConfig.duration}
         sourceSampleRate={sourceRenderConfig.sampleRate}
@@ -3248,7 +3287,13 @@ export default function App() {
         defaultFilenameBase={sanitizeBaseName(
           fbmslProgram?.name ?? activeProgram?.name ?? 'continuum-output'
         )}
-        onChangeTarget={setRenderDialogTarget}
+        audioPreview={viewportDomain === 'audio' ? audioPreviewSnapshot : null}
+        onChangeTarget={(next) => {
+          setRenderDialogTarget(next);
+          if (viewportDomain === 'audio') {
+            setAudioPreviewSnapshot(viewportRef.current?.getAudioPreviewSnapshot() ?? null);
+          }
+        }}
         onChangeSettings={setRenderSettings}
         onCancel={() => setRenderDialogOpen(false)}
         onExport={handleExecuteRenderDialog}
