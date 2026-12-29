@@ -3277,6 +3277,109 @@ render {
 }`,
   },
   {
+    id: 'preset-mslc-synthwave-fuji',
+    name: 'Synthwave Fuji Sunset',
+    filename: 'synthwave-fuji.mslc',
+    variant: 'mslc',
+    domain: 'visual',
+    isPreset: true,
+    updatedAt: 0,
+    code: `;; Retro synthwave sunset with perspective grid, Mt. Fuji, sun cuts, and drifting clouds
+@init
+#SynthwaveFujiSunset "Synthwave Fuji Sunset"
+cs=RGB fps=60 res=960x540 dur=16.0
+@battery=1.0[0.0..1.0:0.02]
+
+@process
+;; Scalar SDF helpers (single-expression, strictly ordered)
+dsq(vx, vy) = vx * vx + vy * vy
+sd_box2(px, py, bx, by) = hypot(max(abs(px) - bx, 0.0), max(abs(py) - by, 0.0)) + min(max(abs(px) - bx, abs(py) - by), 0.0)
+seg_h(px, py, ax, ay, bx, by) = clamp(dot2(px - ax, py - ay, bx - ax, by - ay) / max(dsq(bx - ax, by - ay), 1e-6), 0.0, 1.0)
+sd_line(px, py, ax, ay, bx, by) = hypot((px - ax) - (bx - ax) * seg_h(px, py, ax, ay, bx, by), (py - ay) - (by - ay) * seg_h(px, py, ax, ay, bx, by))
+trap_t(apx, py, r1, r2, he) = clamp(((r2 - apx) * (r2 - r1) + (he - py) * (2.0 * he)) / (dsq(r2 - r1, 2.0 * he)), 0.0, 1.0)
+trap_cax(apx, py, r1, r2) = apx - min(apx, py < 0.0 ? r1 : r2)
+trap_cay(py, he) = abs(py) - he
+trap_cbx(apx, py, r1, r2, he) = apx - r2 + (r2 - r1) * trap_t(apx, py, r1, r2, he)
+trap_cby(apx, py, r1, r2, he) = py - he + 2.0 * he * trap_t(apx, py, r1, r2, he)
+sd_trap(px, py, r1, r2, he) = ((trap_cbx(abs(px), py, r1, r2, he) < 0.0 && trap_cay(py, he) < 0.0) ? -1.0 : 1.0) * sqrt(min(dsq(trap_cax(abs(px), py, r1, r2), trap_cay(py, he)), dsq(trap_cbx(abs(px), py, r1, r2, he), trap_cby(abs(px), py, r1, r2, he))))
+cloud_cx(a1x, b1x, a2x, b2x, w) = 0.5 * (max(a1x + w * 1.5, a2x + w * 1.5) + min(b1x - w * 1.5, b2x - w * 1.5))
+cloud_cy(a1y, a2y) = 0.5 * (a1y + a2y)
+cloud_box(px, py, a1x, a1y, b1x, b1y, a2x, a2y, b2x, b2y, w) = sd_box2(px - cloud_cx(a1x, b1x, a2x, b2x, w), py - cloud_cy(a1y, a2y), 0.04, abs(a2y - a1y) * 0.5) + w
+sd_cloud(px, py, a1x, a1y, b1x, b1y, a2x, a2y, b2x, b2y, w) = min(smin(sd_line(px, py, a1x, a1y, b1x, b1y), cloud_box(px, py, a1x, a1y, b1x, b1y, a2x, a2y, b2x, b2y, w), 0.05), smin(sd_line(px, py, a2x, a2y, b2x, b2y), cloud_box(px, py, a1x, a1y, b1x, b1y, a2x, a2y, b2x, b2y, w), 0.05))
+sun_disc(sx, sy, bat) = clamp(smoothstep(0.3, 0.29, hypot(sx, sy)) * clamp(3.0 * sin((sy + t * 0.2 * (bat + 0.02)) * 100.0) + clamp(sy * 14.0 + 1.0, -6.0, 6.0), 0.0, 1.0), 0.0, 1.0) + smoothstep(0.7, 0.0, hypot(sx, sy)) * 0.6
+;; Horizon fog band
+fog = smoothstep(0.1, -0.02, abs(y + 0.2))
+fog3 = fog * fog * fog
+;; Lower half: perspective neon grid
+gy = 3.0 / (abs(y + 0.2) + 0.05)
+gx = x * gy
+sz_x = gy * 0.01
+sz_y = gy * gy * 0.002
+gux = abs(fract(gx) - 0.5)
+guy = abs(fract(gy + t * 4.0 * (battery + 0.05)) - 0.5)
+ln_x = smoothstep(sz_x, 0.0, gux) + smoothstep(sz_x * 5.0, 0.0, gux) * 0.4 * battery
+ln_y = smoothstep(sz_y, 0.0, guy) + smoothstep(sz_y * 5.0, 0.0, guy) * 0.4 * battery
+grid_val = clamp(ln_x + ln_y, 0.0, 3.0)
+gr_r = mix(0.0, 1.0, grid_val)
+gr_g = mix(0.1, 0.5, grid_val)
+gr_b = mix(0.2, 1.0, grid_val)
+;; Upper half: sky, sliced sun, Mt. Fuji silhouette + snow wave + outline, clouds
+fuji_d = min(y * 4.5 - 0.5, 1.0)
+uy = y - (battery * 1.1 - 0.51)
+sun_x = x + 0.75
+sun_y = uy + 0.2
+sun_val = sun_disc(sun_x, sun_y, battery)
+sun_mix = sun_y * 2.0 + 0.2
+s_r = mix(0.0, mix(1.0, 1.0, sun_mix), sun_val)
+s_g = mix(0.0, mix(0.2, 0.4, sun_mix), sun_val)
+s_b = mix(0.0, mix(1.0, 0.1, sun_mix), sun_val)
+;; Mt. Fuji trapezoid & animated snow line
+fuji_val = sd_trap(x - 0.75, uy + 0.5, 1.75 + pow(uy * uy, 2.1), 0.2, 0.5)
+in_fuji = step(fuji_val, 0.0)
+out_fuji = step(0.0, fuji_val)
+wave_val = uy + sin(x * 20.0 + t * 2.0) * 0.05 + 0.2
+wave_w = smoothstep(0.0, 0.01, wave_val)
+fuji_edge = 1.0 - smoothstep(0.0, 0.01, abs(fuji_val))
+f_r = mix(s_r, mix(0.0, 1.0, fuji_d), in_fuji)
+f_g = mix(s_g, mix(0.0, 0.0, fuji_d), in_fuji)
+f_b = mix(s_b, mix(0.25, 0.5, fuji_d), in_fuji)
+f_r = mix(f_r, 1.0, wave_w * in_fuji)
+f_g = mix(f_g, 0.5, wave_w * in_fuji)
+f_b = mix(f_b, 1.0, wave_w * in_fuji)
+f_r = mix(f_r, 1.0, fuji_edge)
+f_g = mix(f_g, 0.5, fuji_edge)
+f_b = mix(f_b, 1.0, fuji_edge)
+;; Horizon gradient additive pass (matches original shader blend)
+hz_t = clamp(uy * 3.5 + 3.0, 0.0, 1.0)
+h_r = f_r + mix(f_r, mix(1.0, 0.0, hz_t), out_fuji)
+h_g = f_g + mix(f_g, mix(0.12, 0.0, hz_t), out_fuji)
+h_b = f_b + mix(f_b, mix(0.8, 0.2, hz_t), out_fuji)
+;; Drifting neon-outlined clouds
+cloud_x = mod(x + t * 0.1, 4.0) - 2.0
+ct = t * 0.5
+cy1 = -0.5
+cloud1 = sd_cloud(cloud_x, uy, 0.1 + sin(ct + 140.5) * 0.1, cy1, 1.05 + cos(ct * 0.9 - 36.56) * 0.1, cy1, 0.2 + cos(ct * 0.867 + 387.165) * 0.1, 0.25 + cy1, 0.5 + cos(ct * 0.9675 - 15.162) * 0.09, 0.25 + cy1, 0.075)
+cy2 = -0.6
+cloud2 = sd_cloud(cloud_x, uy, -0.9 + cos(ct * 1.02 + 541.75) * 0.1, cy2, -0.5 + sin(ct * 0.9 - 316.56) * 0.1, cy2, -1.5 + cos(ct * 0.867 + 37.165) * 0.1, 0.25 + cy2, -0.6 + sin(ct * 0.9675 + 665.162) * 0.09, 0.25 + cy2, 0.075)
+cloud_val = min(cloud1, cloud2)
+cloud_fill = 1.0 - smoothstep(0.0749, 0.075, cloud_val)
+cloud_rim = 1.0 - smoothstep(0.0, 0.01, abs(cloud_val - 0.075))
+u_r = mix(h_r, 0.0, cloud_fill) + cloud_rim
+u_g = mix(h_g, 0.0, cloud_fill) + cloud_rim
+u_b = mix(h_b, 0.2, cloud_fill) + cloud_rim
+;; Split horizon at y = -0.2, add fog glow, apply battery desaturation
+is_grid = y < -0.2 ? 1.0 : 0.0
+c_r = mix(u_r, gr_r, is_grid) + fog3
+c_g = mix(u_g, gr_g, is_grid) + fog3
+c_b = mix(u_b, gr_b, is_grid) + fog3
+R = mix(c_r * 0.5, c_r, battery * 0.7)
+G = mix(c_r * 0.5, c_g, battery * 0.7)
+B = mix(c_r * 0.5, c_b, battery * 0.7)
+
+@render
+out=visual fmt=mp4 name="synthwave-fuji" clamp=on`,
+  },
+  {
     id: 'preset-msls-temporal-flow',
     name: 'Temporal Curl & History',
     filename: 'temporal-flow.msls',

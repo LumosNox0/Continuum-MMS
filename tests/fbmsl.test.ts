@@ -2841,7 +2841,7 @@ test('57. All 36 curated presets are sorted alphabetically, parse cleanly, compi
   assert.ok(PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-ascii-mask-lab'), 'Expected ASCII Luminance & Mask Lab');
   assert.ok(PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-declarative-audio'), 'Expected Declarative Audio Export');
   assert.ok(PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-layered-dictionary'), 'Expected Layered Scene Dictionary');
-  assert.ok(PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-twilight-shrine-fog'), 'Expected Twilight Shrine Fog');
+  assert.ok(PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-synthwave-fuji'), 'Expected Synthwave Fuji Sunset');
   assert.ok(PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-voronoi-noise'), 'Expected Voronoi & Warped Noise');
   // Assert alphabetical sorting by display name (case-insensitive)
   for (let i = 1; i < PRESET_PROGRAMS.length; i++) {
@@ -2884,7 +2884,7 @@ test('57. All 36 curated presets are sorted alphabetically, parse cleanly, compi
     const compiled = compileFbmsl(preset.code, preset.variant);
     const errors = compiled.diagnostics.filter((d) => d.severity === 'error');
     assert.equal(errors.length, 0, `${preset.id} errors: ${JSON.stringify(errors)}`);
-    const allowsOmittedPost = preset.id === 'preset-msls-voronoi-noise';
+    const allowsOmittedPost = preset.id === 'preset-msls-voronoi-noise' || preset.id === 'preset-mslc-synthwave-fuji';
     if (!allowsOmittedPost) {
       assert.ok(compiled.parseResult.program?.post?.present, `${preset.id} should include a post block`);
     } else {
@@ -5306,9 +5306,10 @@ render { mode: visual; }`;
   assert.ok(bigWarnCodes.has('FBMSL_POST_UNKNOWN_LAYER'), 'Expected FBMSL_POST_UNKNOWN_LAYER warning');
 });
 
-test('99. Twilight Shrine Fog keeps sky and upper shrine strictly static while animating only the rolling fog band', () => {
-  const preset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-twilight-shrine-fog');
-  assert.ok(preset, 'Expected preset-msls-twilight-shrine-fog');
+test('99. Synthwave Fuji Sunset (MSLC) parses cleanly, compiles to GLSL, and animates grid/sun/clouds', () => {
+  const preset = PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-synthwave-fuji');
+  assert.ok(preset, 'Expected preset-mslc-synthwave-fuji');
+  assert.equal(preset.variant, 'mslc');
   const compiled = compileFbmsl(preset.code, preset.variant);
   const errors = compiled.diagnostics.filter((d) => d.severity === 'error');
   assert.equal(errors.length, 0, `Errors: ${JSON.stringify(errors)}`);
@@ -5317,31 +5318,34 @@ test('99. Twilight Shrine Fog keeps sky and upper shrine strictly static while a
   const glsl = compileFbmslToGlsl(compiled.parseResult.program!);
   assert.ok(glsl.success && glsl.fragmentShader && glsl.fragmentShader.length > 200, `GLSL failed: ${glsl.error}`);
 
-  // Sample static points (sky zenith, roof apex, glowing lattice window, lantern) at t=0 vs t=4
   const a = new Float64Array(4);
   const b = new Float64Array(4);
-  const staticPts: Array<[number, number]> = [
-    [-0.5, 1.3],
-    [0.0, 0.72],
-    [0.0, 0.25],
-    [-0.43, 0.09],
-  ];
-  for (const [px, py] of staticPts) {
-    compiled.executor.evaluateField(px, py, 0.5, 0.5, 0.0, {}, a);
-    compiled.executor.evaluateField(px, py, 0.5, 0.5, 4.0, {}, b);
-    const diff = Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
-    assert.ok(diff < 1e-6, `Expected static pixel at (${px}, ${py}) to stay frozen, diff=${diff}`);
-  }
 
-  // Sample rolling fog band across multiple points at t=0 vs t=4 — must visibly change
-  let totalFogDiff = 0;
-  for (let i = -4; i <= 4; i++) {
-    const px = i * 0.2;
-    compiled.executor.evaluateField(px, -0.78, 0.5, 0.5, 0.0, {}, a);
-    compiled.executor.evaluateField(px, -0.78, 0.5, 0.5, 4.0, {}, b);
-    totalFogDiff += Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
+  // Lower perspective grid must animate with time
+  let gridDiff = 0;
+  for (let i = -3; i <= 3; i++) {
+    const px = i * 0.25;
+    compiled.executor.evaluateField(px, -0.55, 0.5, 0.5, 0.0, {}, a);
+    compiled.executor.evaluateField(px, -0.55, 0.5, 0.5, 1.3, {}, b);
+    gridDiff += Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
   }
-  assert.ok(totalFogDiff > 0.15, `Expected rolling fog band to animate across time, totalFogDiff=${totalFogDiff}`);
+  assert.ok(gridDiff > 0.1, `Expected perspective grid to animate across time, gridDiff=${gridDiff}`);
+
+  // Upper sky/sun/fuji/clouds must evaluate finite bounded colors
+  compiled.executor.evaluateField(-0.75, 0.4, 0.5, 0.5, 0.5, {}, a);
+  assert.ok(Number.isFinite(a[0]) && Number.isFinite(a[1]) && Number.isFinite(a[2]), 'Expected finite sun pixel');
+  compiled.executor.evaluateField(0.75, 0.15, 0.5, 0.5, 0.5, {}, b);
+  assert.ok(Number.isFinite(b[0]) && Number.isFinite(b[1]) && Number.isFinite(b[2]), 'Expected finite fuji pixel');
+
+  // Battery param defaults to 1.0 and reduces saturation/intensity when lowered
+  const hi = new Float64Array(4);
+  const lo = new Float64Array(4);
+  compiled.executor.evaluateField(0.1, -0.2, 0.5, 0.5, 0.0, { battery: 1.0 }, hi);
+  compiled.executor.evaluateField(0.1, -0.2, 0.5, 0.5, 0.0, { battery: 0.0 }, lo);
+  assert.ok(
+    Math.abs(hi[0] - lo[0]) + Math.abs(hi[1] - lo[1]) + Math.abs(hi[2] - lo[2]) > 0.05,
+    'Expected battery parameter to modulate image'
+  );
 });
 
 
