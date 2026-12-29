@@ -84,6 +84,8 @@ const FBMSL_KEYWORDS = new Set([
   'piecewise', 'pw', 'when', 'smooth', 'fade', 'default',
   'palette', 'gradient', 'end',
   'post', 'stage', 'mask', 'kernel', 'ch', 'isolate', 'blend', 'buffer',
+  'dictionary', 'object', 'obj', 'active', 'layer', 'layers', 'opacity', 'enabled',
+  'res_x', 'res_y', 'res_z', 'res_t', 'sr_x', 'sr_y', 'sr_z', 'sr_t', 'disp', 'codec', 'location',
 ]);
 
 const COLOR_SPACES = new Set(['RGB', 'RGBA', 'HSV', 'HSL', 'YUV', 'CMYK', 'HEX', 'GRAY']);
@@ -96,17 +98,6 @@ const AUDIO_UNIFORM_DOCS: Record<string, { sig: string; desc: string }> = {
 };
 
 const INTERACTIVE_UNIFORM_DOCS: Record<string, { sig: string; desc: string }> = {
-  mx: { sig: 'mx', desc: 'Interactive pointer X coordinate in isotropic viewport space.' },
-  my: { sig: 'my', desc: 'Interactive pointer Y coordinate in isotropic viewport space.' },
-  md: { sig: 'md', desc: 'Pointer button state (1.0 while pressed, 0.0 otherwise).' },
-  mvx: { sig: 'mvx', desc: 'Smoothed pointer horizontal velocity in isotropic units/sec.' },
-  mvy: { sig: 'mvy', desc: 'Smoothed pointer vertical velocity in isotropic units/sec.' },
-  click_x: { sig: 'click_x', desc: 'Isotropic X coordinate of the most recent pointer click.' },
-  click_y: { sig: 'click_y', desc: 'Isotropic Y coordinate of the most recent pointer click.' },
-  click_t: { sig: 'click_t', desc: 'Seconds elapsed since the most recent click (999 before first click).' },
-  hold_t: { sig: 'hold_t', desc: 'Seconds the pointer button has been held down (0 when released).' },
-  wheel: { sig: 'wheel', desc: 'Accumulated scroll-wheel offset for interactive zoom/morphing.' },
-  key_num: { sig: 'key_num', desc: 'Last pressed digit key 0–9 (-1 when none pressed).' },
   has_img: { sig: 'has_img', desc: '1.0 when a local image texture is loaded for sample_img(u, v), else 0.0.' },
 };
 
@@ -1572,7 +1563,7 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
                       title={diag?.message}
                       className={
                         diag
-                          ? 'text-[#f43f5e] font-semibold bg-[#f43f5e]/10 pr-1 -mr-2'
+                          ? 'text-[var(--status-danger)] font-semibold bg-[var(--status-danger-soft)] pr-1 -mr-2'
                           : isActive
                           ? 'font-medium'
                           : ''
@@ -1604,7 +1595,7 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
                           title={diag?.message}
                           className={
                             diag
-                              ? 'text-[#f43f5e] font-semibold bg-[#f43f5e]/10 pr-1 -mr-2'
+                              ? 'text-[var(--status-danger)] font-semibold bg-[var(--status-danger-soft)] pr-1 -mr-2'
                               : isActive
                               ? 'font-medium'
                               : ''
@@ -1741,7 +1732,7 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
                 paddingLeft: '16px',
                 paddingRight: '16px',
               }}
-              className={`continuum-code-input selection:text-transparent absolute inset-0 w-full h-full m-0 resize-none overflow-auto bg-transparent font-mono-code text-transparent focus:outline-none ${wrapClass}`}
+              className={`continuum-code-input continuum-scroll-gutter selection:text-transparent absolute inset-0 w-full h-full m-0 resize-none overflow-auto bg-transparent font-mono-code text-transparent focus:outline-none ${wrapClass}`}
             />
 
             {/* Floating Autocomplete Popover */}

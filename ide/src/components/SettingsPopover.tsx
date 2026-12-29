@@ -194,7 +194,7 @@ const ThemeDropdown: React.FC<ThemeDropdownProps> = ({ value, onSelect }) => {
                 setQuery(e.target.value);
                 setActiveIndex(0);
               }}
-              placeholder="Filter 28 themes..."
+              placeholder={`Filter ${THEME_PRESETS.length} themes...`}
               className="w-full bg-transparent text-[11px] outline-none"
               style={{ color: 'var(--text-primary)' }}
             />
@@ -511,7 +511,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
         <div
           role="dialog"
           aria-label="Workspace settings"
-          className="absolute right-0 mt-2 w-[328px] max-w-[calc(100vw-24px)] max-h-[84vh] overflow-y-auto rounded-lg border shadow-2xl z-50 continuum-popover-in"
+          className="absolute right-0 mt-2 w-[328px] max-w-[calc(100vw-24px)] max-h-[84vh] overflow-y-auto continuum-scroll-gutter rounded-lg border shadow-2xl z-50 continuum-popover-in"
           style={{
             backgroundColor: 'var(--bg-panel)',
             borderColor: 'var(--border-strong)',
@@ -601,7 +601,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
               </div>
             </section>
 
-            {/* Theme Selector Dropdown (28 full-character themes) */}
+            {/* Theme Selector Dropdown (36 full-character themes) */}
             <section className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
@@ -630,7 +630,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                   {ACCENT_PRESETS.find((a) => a.id === prefs.accent)?.label ?? 'Blue'}
                 </span>
               </div>
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center flex-wrap gap-2">
                 {ACCENT_PRESETS.map((a) => {
                   const active = prefs.accent === a.id;
                   return (

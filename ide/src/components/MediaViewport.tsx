@@ -322,7 +322,6 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       fragmentShader: string;
       paramNames: string[];
       usesFeedback: boolean;
-      usesPointer: boolean;
       usesAudioScope?: boolean;
       usesMultiPass: boolean;
       dryPassIndex?: number;
@@ -394,6 +393,13 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
     const [compareActive, setCompareActive] = useState<boolean>(false);
     const [compareSplit, setCompareSplit] = useState<number>(0.5);
     const [showSpectrum, setShowSpectrum] = useState<boolean>(false);
+    const dispKey = fbmslProgram?.render.disp ? fbmslProgram.render.disp.join(' ') : '';
+    useEffect(() => {
+      if (!dispKey) return;
+      const tokens = dispKey.split(' ').filter(Boolean);
+      const wantsSpec = !tokens.includes('none') && (tokens.includes('spectrogram') || tokens.includes('fft'));
+      setShowSpectrum(wantsSpec);
+    }, [fbmslProgram?.name, dispKey]);
     const [avViewMode, setAvViewMode] = useState<'visual' | 'audio'>('visual');
     const [fxOpen, setFxOpen] = useState<boolean>(false);
     const [postFx, setPostFx] = useState<PostFxSettings>(DEFAULT_POST_FX);
@@ -430,34 +436,6 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
     const micAnalyserRef = useRef<AnalyserNode | null>(null);
     const micFreqDataRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
     const micStreamRef = useRef<MediaStream | null>(null);
-    const pointerRef = useRef<{
-      mx: number;
-      my: number;
-      md: number;
-      mvx: number;
-      mvy: number;
-      clickX: number;
-      clickY: number;
-      clickAtMs: number;
-      downAtMs: number;
-      lastMoveMs: number;
-      wheel: number;
-      keyNum: number;
-    }>({
-      mx: 0,
-      my: 0,
-      md: 0,
-      mvx: 0,
-      mvy: 0,
-      clickX: 0,
-      clickY: 0,
-      clickAtMs: -1,
-      downAtMs: -1,
-      lastMoveMs: 0,
-      wheel: 0,
-      keyNum: -1,
-    });
-    const pulseRafRef = useRef<number>(0);
     const postFxRef = useRef<PostFxSettings>(DEFAULT_POST_FX);
     postFxRef.current = postFx;
     const ppEnabledRef = useRef<boolean>(true);
@@ -622,7 +600,6 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
           micCtxRef.current = null;
         }
         if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
-        if (pulseRafRef.current) cancelAnimationFrame(pulseRafRef.current);
       };
     }, [clearFrameCache]);
 
@@ -693,7 +670,6 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
         fragmentShader: compiled.fragmentShader,
         paramNames: compiled.paramNames,
         usesFeedback: fbFlag,
-        usesPointer: Boolean(compiled.usesPointer),
         usesAudioScope: Boolean(compiled.usesAudioScope),
         usesMultiPass: isMultiPass,
         dryPassIndex: compiled.dryPassIndex,
@@ -962,13 +938,6 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
         }
         setCompareActive(false);
         setAvViewMode('visual');
-        pointerRef.current.clickAtMs = -1;
-        pointerRef.current.downAtMs = -1;
-        pointerRef.current.md = 0;
-        pointerRef.current.mvx = 0;
-        pointerRef.current.mvy = 0;
-        pointerRef.current.wheel = 0;
-        pointerRef.current.keyNum = -1;
         audioScopeKeyRef.current = '';
         if (audioPlaying) {
           audioEngine.stop();
@@ -1368,26 +1337,6 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
         );
       };
 
-      const sampleInteraction = () => {
-        const p = pointerRef.current;
-        const now = performance.now();
-        const ageSinceMove = p.lastMoveMs > 0 ? (now - p.lastMoveMs) / 1000 : 1;
-        const decay = Math.exp(-ageSinceMove * 10);
-        return {
-          mx: p.mx,
-          my: p.my,
-          md: p.md,
-          mvx: p.mvx * decay,
-          mvy: p.mvy * decay,
-          clickX: p.clickX,
-          clickY: p.clickY,
-          clickT: p.clickAtMs >= 0 ? Math.max(0, (now - p.clickAtMs) / 1000) : 999,
-          holdT: p.md > 0.5 && p.downAtMs >= 0 ? Math.max(0, (now - p.downAtMs) / 1000) : 0,
-          wheel: p.wheel,
-          keyNum: p.keyNum,
-        };
-      };
-
       const syncAudioScopeToGpu = (gpu: WebGl2FieldRenderer, currentTime: number) => {
         if (!glslInfoRef.current?.usesAudioScope) return;
         const wetBuf = audioWetBufferRef.current ?? userAudioBufRef.current;
@@ -1431,7 +1380,6 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             !isZoomedCamera &&
             !usesFeedbackRef.current &&
             !executor.hasState &&
-            !glslInfoRef.current?.usesPointer &&
             !glslInfoRef.current?.usesAudioScope &&
             !micActive &&
             !userAudioBufRef.current;
@@ -1460,9 +1408,8 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
           showingCachedGpuRef.current = false;
           syncCanvasVisibility(true);
 
-          const inter = sampleInteraction();
           const frameKey = isStatic
-            ? `gpu:${ppEnabledRef.current ? 'pp1' : 'pp0'}:${srcWidth}x${srcHeight}:${camZoom.toFixed(4)}:${camCX.toFixed(4)}:${camCY.toFixed(4)}:${inter.mx.toFixed(3)}:${inter.my.toFixed(3)}:${inter.md}:${inter.clickT < 2 ? inter.clickT.toFixed(2) : 'idle'}:${inter.holdT.toFixed(2)}:${inter.wheel.toFixed(2)}:${inter.keyNum}:${userImageName ?? ''}:${JSON.stringify(params)}`
+            ? `gpu:${ppEnabledRef.current ? 'pp1' : 'pp0'}:${srcWidth}x${srcHeight}:${camZoom.toFixed(4)}:${camCX.toFixed(4)}:${camCY.toFixed(4)}:${userImageName ?? ''}:${JSON.stringify(params)}`
             : '';
           const skipDraw =
             isStatic &&
@@ -1473,7 +1420,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
             syncAudioScopeToGpu(gpuRef.current, currentTime);
             const stateVals =
               executor.hasState && executor.stepState
-                ? executor.stepState(currentTime, params, frameIdx, inter)
+                ? executor.stepState(currentTime, params, frameIdx)
                 : executor.getStateValues?.();
             gpuRef.current.draw({
               width: srcWidth,
@@ -1493,17 +1440,6 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
               bass: audioBands?.bass ?? 0,
               mid: audioBands?.mid ?? 0,
               high: audioBands?.high ?? 0,
-              mx: inter.mx,
-              my: inter.my,
-              md: inter.md,
-              mvx: inter.mvx,
-              mvy: inter.mvy,
-              clickX: inter.clickX,
-              clickY: inter.clickY,
-              clickT: inter.clickT,
-              holdT: inter.holdT,
-              wheel: inter.wheel,
-              keyNum: inter.keyNum,
               skipPost: !ppEnabledRef.current,
               states: stateVals,
               params,
@@ -2282,11 +2218,6 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
         } else if (e.key === 'ArrowRight' && !ks.isStatic) {
           e.preventDefault();
           ks.handleStepFrame(1);
-        } else if (/^[0-9]$/.test(e.key)) {
-          pointerRef.current.keyNum = Number(e.key);
-          if (!ks.isActivelyPlaying && ks.hasVisual && glslInfoRef.current?.usesPointer) {
-            renderFrameFnRef.current?.(ks.isStatic ? 0 : timeRef.current, false);
-          }
         }
       };
       window.addEventListener('keydown', onKey);
@@ -2331,17 +2262,9 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       }
     };
 
-    // Wheel zoom centered at pointer in fullscreen mode, or interactive u_wheel otherwise
+    // Wheel zoom centered at pointer in fullscreen mode
     const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
       if (!isFullscreen || e.shiftKey) {
-        if (hasVisual && glslInfoRef.current?.usesPointer) {
-          e.preventDefault();
-          const delta = Math.max(-2, Math.min(2, -e.deltaY * 0.004));
-          pointerRef.current.wheel = Math.max(-20, Math.min(20, pointerRef.current.wheel + delta));
-          if (!isActivelyPlaying) {
-            renderFrameFnRef.current?.(isStatic ? 0 : timeRef.current, false);
-          }
-        }
         return;
       }
       e.preventDefault();
@@ -2366,64 +2289,8 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       setViewZoom(nextZoom);
     };
 
-    const startPointerPulse = () => {
-      if (pulseRafRef.current) cancelAnimationFrame(pulseRafRef.current);
-      const loop = () => {
-        if (isActivelyPlaying || exportingRef.current || !glslInfoRef.current?.usesPointer) {
-          pulseRafRef.current = 0;
-          return;
-        }
-        const p = pointerRef.current;
-        const clickElapsed = p.clickAtMs >= 0 ? (performance.now() - p.clickAtMs) / 1000 : 999;
-        renderFrameFnRef.current?.(isStatic ? 0 : timeRef.current, false);
-        if (p.md > 0.5 || clickElapsed < 1.8) {
-          pulseRafRef.current = requestAnimationFrame(loop);
-        } else {
-          pulseRafRef.current = 0;
-        }
-      };
-      pulseRafRef.current = requestAnimationFrame(loop);
-    };
-
-    const updateInteractivePointer = (e: React.PointerEvent<HTMLDivElement>, mdValue?: number) => {
-      const canvasEl = effectiveHasVisual && useGpu ? glCanvasRef.current : canvasRef.current;
-      if (!canvasEl) return;
-      const rect = canvasEl.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-      const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      const ny = 1 - ((e.clientY - rect.top) / rect.height) * 2;
-      const nextMx = nx * scaleX;
-      const nextMy = ny * scaleY;
-      const p = pointerRef.current;
-      const now = performance.now();
-      if (p.lastMoveMs > 0) {
-        const dt = Math.max(0.008, Math.min(0.2, (now - p.lastMoveMs) / 1000));
-        const instVx = (nextMx - p.mx) / dt;
-        const instVy = (nextMy - p.my) / dt;
-        p.mvx = p.mvx * 0.6 + instVx * 0.4;
-        p.mvy = p.mvy * 0.6 + instVy * 0.4;
-      }
-      p.mx = nextMx;
-      p.my = nextMy;
-      p.lastMoveMs = now;
-      if (mdValue !== undefined) {
-        p.md = mdValue;
-        if (mdValue > 0.5) {
-          p.clickX = nextMx;
-          p.clickY = nextMy;
-          p.clickAtMs = now;
-          p.downAtMs = now;
-        }
-      }
-      if (!isActivelyPlaying && hasVisual && glslInfoRef.current?.usesPointer) {
-        renderFrameFnRef.current?.(isStatic ? 0 : timeRef.current, false);
-        if (mdValue !== undefined && mdValue > 0.5) startPointerPulse();
-      }
-    };
-
     const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
       if ((e.target as HTMLElement).closest('button, input')) return;
-      if (e.button === 0) updateInteractivePointer(e, 1);
       if (!isFullscreen || e.button !== 0) return;
       bumpControlsVisibility();
       dragRef.current = {
@@ -2438,7 +2305,6 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
     };
 
     const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-      updateInteractivePointer(e);
       if (isFullscreen) bumpControlsVisibility();
       if (!dragRef.current.active) return;
       const canvasEl = effectiveHasVisual && useGpu ? glCanvasRef.current : canvasRef.current;
@@ -2456,8 +2322,6 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
     };
 
     const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-      pointerRef.current.md = 0;
-      pointerRef.current.downAtMs = -1;
       if (!dragRef.current.active) return;
       dragRef.current.active = false;
       setIsDragging(false);
@@ -2748,17 +2612,6 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                     bass: bands?.bass ?? 0,
                     mid: bands?.mid ?? 0,
                     high: bands?.high ?? 0,
-                    mx: pointerRef.current.mx,
-                    my: pointerRef.current.my,
-                    md: 0,
-                    mvx: 0,
-                    mvy: 0,
-                    clickX: pointerRef.current.clickX,
-                    clickY: pointerRef.current.clickY,
-                    clickT: 999,
-                    holdT: 0,
-                    wheel: pointerRef.current.wheel,
-                    keyNum: pointerRef.current.keyNum,
                     skipPost: !applyVisualPost,
                     params,
                   };
@@ -3184,6 +3037,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
               startTime: vidStart,
               duration: vidDur,
               quality: settings.quality ?? 'high',
+              preferredCodec: settings.videoCodec,
               hardwareAcceleration: settings.hardwareAcceleration,
               scaleFilter,
               backgroundColor: effBgColor,
@@ -4144,7 +3998,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                 </button>
               </div>
             </div>
-            <div className="flex-1 min-h-0 overflow-y-auto">
+            <div className="flex-1 min-h-0 overflow-y-auto continuum-scroll-gutter">
               {fullscreenSidebarContent}
             </div>
           </aside>
@@ -4185,17 +4039,17 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                 style={{
                   backgroundColor: isActivelyPlaying
                     ? hasAudio
-                      ? 'rgba(16, 185, 129, 0.18)'
+                      ? 'var(--status-success-soft)'
                       : 'var(--accent-soft)'
                     : 'var(--bg-surface)',
                   borderColor: isActivelyPlaying
                     ? hasAudio
-                      ? 'rgba(16, 185, 129, 0.45)'
+                      ? 'var(--status-success)'
                       : 'var(--accent-primary)'
                     : 'var(--border-strong)',
                   color: isActivelyPlaying
                     ? hasAudio
-                      ? '#10b981'
+                      ? 'var(--status-success)'
                       : 'var(--accent-primary)'
                     : 'var(--text-primary)',
                 }}
@@ -4338,7 +4192,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                         style={{
                           left: `${(Math.min(loopRange.a, loopRange.b) / loopDuration) * 100}%`,
                           width: `${(Math.abs(loopRange.b - loopRange.a) / loopDuration) * 100}%`,
-                          backgroundColor: '#10b981',
+                          backgroundColor: 'var(--status-success)',
                           opacity: 0.55,
                         }}
                       />
@@ -4410,16 +4264,16 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                     }
                     className="relative flex items-center gap-1 px-1.5 h-6 rounded border font-mono-code text-[10px] font-medium cursor-pointer whitespace-nowrap transition-colors shrink-0"
                     style={{
-                      backgroundColor: seamCrossfade ? 'rgba(16, 185, 129, 0.16)' : 'var(--bg-surface)',
-                      borderColor: seamCrossfade ? 'rgba(16, 185, 129, 0.5)' : 'var(--border-strong)',
-                      color: seamCrossfade ? '#10b981' : 'var(--text-secondary)',
+                      backgroundColor: seamCrossfade ? 'var(--status-success-soft)' : 'var(--bg-surface)',
+                      borderColor: seamCrossfade ? 'var(--status-success)' : 'var(--border-strong)',
+                      color: seamCrossfade ? 'var(--status-success)' : 'var(--text-secondary)',
                     }}
                   >
                     <span>XF</span>
                     {Boolean((audioVerifierInfo?.loopInfo && !audioVerifierInfo.loopInfo.isBarAligned) || audioVerifierInfo?.unwrappedDelay) && (
                       <span
                         className="w-1.5 h-1.5 rounded-full"
-                        style={{ backgroundColor: '#f59e0b' }}
+                        style={{ backgroundColor: 'var(--status-warning)' }}
                       />
                     )}
                   </button>
@@ -4484,7 +4338,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                             key={item.id}
                             type="button"
                             onClick={() => void handleExportStem(item.id)}
-                            className="w-full text-left px-2.5 py-1.5 hover:bg-white/10 cursor-pointer whitespace-nowrap"
+                            className="w-full text-left px-2.5 py-1.5 hover:bg-[var(--hover-strong)] cursor-pointer whitespace-nowrap"
                           >
                             {item.label}
                           </button>

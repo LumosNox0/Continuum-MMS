@@ -120,6 +120,13 @@
   --canvas-bg: #090d14;
   --canvas-grid: #162032;
   --canvas-axis: #2a3952;
+  --status-danger: #f43f5e;
+  --status-danger-soft: rgba(244, 63, 94, 0.12);
+  --status-success: #10b981;
+  --status-success-soft: rgba(16, 185, 129, 0.16);
+  --status-warning: #f59e0b;
+  --hover-subtle: rgba(255, 255, 255, 0.055);
+  --hover-strong: rgba(255, 255, 255, 0.11);
   --ui-font-scale: 1;
   --editor-font-size: 13px;
   --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -134,12 +141,17 @@
   --ease-out-smooth: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-out-snappy: cubic-bezier(0.16, 1, 0.3, 1);
   color-scheme: dark;
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
 :root:not(.dark) {
   color-scheme: light;
+  --status-danger: #be123c;
+  --status-danger-soft: rgba(190, 18, 60, 0.10);
+  --status-success: #047857;
+  --status-success-soft: rgba(4, 120, 87, 0.12);
+  --status-warning: #b45309;
+  --hover-subtle: rgba(15, 23, 42, 0.055);
+  --hover-strong: rgba(15, 23, 42, 0.10);
 }
 
 /* Smooth accent color interpolation globally once initial paint completes */
@@ -475,6 +487,17 @@
 }
 
 /* Theme-aware hairline scrollbars */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+}
+
+.continuum-scroll-gutter {
+  scrollbar-gutter: stable;
+}
+
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
@@ -484,30 +507,46 @@
   background: transparent;
 }
 
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
 ::-webkit-scrollbar-thumb {
   background: var(--scrollbar-thumb);
-  border-radius: var(--radius-sm);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
   background: var(--scrollbar-thumb-hover);
+  border: 2px solid transparent;
+  background-clip: content-box;
 }
 
 /* Theme-aware range sliders */
 input[type="range"].continuum-slider {
   -webkit-appearance: none;
   appearance: none;
+  display: block;
   height: 16px;
   background: transparent;
   cursor: pointer;
   outline: none;
   margin: 0;
+  padding: 0;
+  vertical-align: middle;
+}
+
+input[type="range"].continuum-slider:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 input[type="range"].continuum-slider::-webkit-slider-runnable-track {
   height: 4px;
   background: var(--slider-track);
-  border-radius: var(--radius-sm);
+  border-radius: 9999px;
 }
 
 input[type="range"].continuum-slider.continuum-slider-cached::-webkit-slider-runnable-track {
@@ -517,6 +556,7 @@ input[type="range"].continuum-slider.continuum-slider-cached::-webkit-slider-run
 input[type="range"].continuum-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
+  box-sizing: border-box;
   width: 12px;
   height: 12px;
   margin-top: -4px;
@@ -524,18 +564,22 @@ input[type="range"].continuum-slider::-webkit-slider-thumb {
   background: var(--accent-primary);
   border: 2px solid var(--bg-canvas);
   cursor: pointer;
-  transition: transform 0.12s ease, background-color 0.12s ease;
+  transition: transform 0.12s ease, background-color 0.12s ease, box-shadow 0.12s ease;
 }
 
-input[type="range"].continuum-slider::-webkit-slider-thumb:hover {
+input[type="range"].continuum-slider:hover:not(:disabled)::-webkit-slider-thumb {
   transform: scale(1.15);
   background: var(--accent-hover);
+}
+
+input[type="range"].continuum-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 input[type="range"].continuum-slider::-moz-range-track {
   height: 4px;
   background: var(--slider-track);
-  border-radius: var(--radius-sm);
+  border-radius: 9999px;
 }
 
 input[type="range"].continuum-slider.continuum-slider-cached::-moz-range-track {
@@ -543,10 +587,21 @@ input[type="range"].continuum-slider.continuum-slider-cached::-moz-range-track {
 }
 
 input[type="range"].continuum-slider::-moz-range-thumb {
+  box-sizing: border-box;
   width: 12px;
   height: 12px;
   border-radius: 9999px;
   background: var(--accent-primary);
   border: 2px solid var(--bg-canvas);
   cursor: pointer;
+  transition: transform 0.12s ease, background-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+input[type="range"].continuum-slider:hover:not(:disabled)::-moz-range-thumb {
+  transform: scale(1.15);
+  background: var(--accent-hover);
+}
+
+input[type="range"].continuum-slider:focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }

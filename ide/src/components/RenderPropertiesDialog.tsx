@@ -536,7 +536,7 @@ export const RenderPropertiesDialog: React.FC<RenderPropertiesDialogProps> = ({
           type="button"
           onClick={onCancel}
           aria-label="Close Render Properties"
-          className="p-1 rounded transition-colors hover:bg-white/10 cursor-pointer shrink-0"
+          className="p-1 rounded transition-colors hover:bg-[var(--hover-strong)] cursor-pointer shrink-0"
           style={{ color: 'var(--text-secondary)' }}
         >
           <X className="w-3.5 h-3.5" />
@@ -544,7 +544,7 @@ export const RenderPropertiesDialog: React.FC<RenderPropertiesDialogProps> = ({
       </div>
 
       {/* Scrollable Blender-style property stack */}
-      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden continuum-scroll-gutter">
         {/* Output Format — always changeable */}
         <Section
           id="format"
@@ -627,7 +627,7 @@ export const RenderPropertiesDialog: React.FC<RenderPropertiesDialogProps> = ({
           >
             <div
               className="rounded overflow-hidden border"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: '#090d14' }}
+              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--canvas-bg)' }}
             >
               {audioPreview && audioPreview.buf.length > 0 ? (
                 <canvas
@@ -673,7 +673,7 @@ export const RenderPropertiesDialog: React.FC<RenderPropertiesDialogProps> = ({
                 })}
               </div>
               {layerGuardHint && (
-                <span className="text-[10.5px]" style={{ color: '#fbbf24' }}>
+                <span className="text-[10.5px]" style={{ color: 'var(--status-warning)' }}>
                   {layerGuardHint}
                 </span>
               )}
@@ -755,7 +755,7 @@ export const RenderPropertiesDialog: React.FC<RenderPropertiesDialogProps> = ({
                   type="checkbox"
                   checked={settings.applyAudioPost}
                   onChange={(e) => patch({ applyAudioPost: e.target.checked })}
-                  className="accent-[#2f81f7] w-3.5 h-3.5 cursor-pointer"
+                  className="accent-[var(--accent-primary)] w-3.5 h-3.5 cursor-pointer"
                 />
               </label>
             )}
@@ -895,7 +895,7 @@ export const RenderPropertiesDialog: React.FC<RenderPropertiesDialogProps> = ({
             </div>
 
             {dims.clampedByGpu && (
-              <div className="text-[10.5px] leading-snug" style={{ color: '#f59e0b' }}>
+              <div className="text-[10.5px] leading-snug" style={{ color: 'var(--status-warning)' }}>
                 Adjusted to fit GPU texture limit ({maxGpuDim} px).
               </div>
             )}
@@ -1067,6 +1067,38 @@ export const RenderPropertiesDialog: React.FC<RenderPropertiesDialogProps> = ({
                     })}
                   </div>
                 </div>
+                <div className="flex flex-col gap-1">
+                  <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Video Codec</span>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { id: 'auto', label: 'Auto' },
+                        { id: 'h264', label: 'H.264' },
+                        { id: 'hevc', label: 'HEVC' },
+                        { id: 'vp9', label: 'VP9' },
+                        { id: 'av1', label: 'AV1' },
+                        { id: 'vp8', label: 'VP8' },
+                      ] as const
+                    ).map((codec) => {
+                      const selected = (settings.videoCodec ?? 'auto') === codec.id;
+                      return (
+                        <button
+                          key={codec.id}
+                          type="button"
+                          onClick={() => patch({ videoCodec: codec.id })}
+                          className="px-2 py-1 rounded text-[11px] font-medium border whitespace-nowrap cursor-pointer"
+                          style={{
+                            backgroundColor: selected ? 'var(--accent-primary)' : 'var(--bg-surface)',
+                            borderColor: selected ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                            color: selected ? '#fff' : 'var(--text-secondary)',
+                          }}
+                        >
+                          {codec.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </>
             )}
 
@@ -1085,7 +1117,7 @@ export const RenderPropertiesDialog: React.FC<RenderPropertiesDialogProps> = ({
                   step={0.01}
                   value={settings.imageQuality}
                   onChange={(e) => patch({ imageQuality: parseFloat(e.target.value) })}
-                  className="w-full accent-[#2f81f7]"
+                  className="continuum-slider w-full"
                 />
               </label>
             )}
@@ -1106,7 +1138,7 @@ export const RenderPropertiesDialog: React.FC<RenderPropertiesDialogProps> = ({
                     step={0.05}
                     value={settings.exposure}
                     onChange={(e) => patch({ exposure: parseFloat(e.target.value) })}
-                    className="w-full accent-[#2f81f7]"
+                    className="continuum-slider w-full"
                   />
                 </label>
                 <label className="flex flex-col gap-1 text-[11px]">
@@ -1123,7 +1155,7 @@ export const RenderPropertiesDialog: React.FC<RenderPropertiesDialogProps> = ({
                     step={0.05}
                     value={settings.gamma}
                     onChange={(e) => patch({ gamma: parseFloat(e.target.value) })}
-                    className="w-full accent-[#2f81f7]"
+                    className="continuum-slider w-full"
                   />
                 </label>
               </>
@@ -1138,7 +1170,7 @@ export const RenderPropertiesDialog: React.FC<RenderPropertiesDialogProps> = ({
                       type="checkbox"
                       checked={settings.transparentBg}
                       onChange={(e) => patch({ transparentBg: e.target.checked })}
-                      className="accent-[#2f81f7] w-3.5 h-3.5 cursor-pointer"
+                      className="accent-[var(--accent-primary)] w-3.5 h-3.5 cursor-pointer"
                     />
                     <span className="text-[10.5px]">Alpha</span>
                   </label>
@@ -1174,7 +1206,7 @@ export const RenderPropertiesDialog: React.FC<RenderPropertiesDialogProps> = ({
                   type="checkbox"
                   checked={settings.includeAudio}
                   onChange={(e) => patch({ includeAudio: e.target.checked })}
-                  className="accent-[#2f81f7] w-3.5 h-3.5 cursor-pointer"
+                  className="accent-[var(--accent-primary)] w-3.5 h-3.5 cursor-pointer"
                 />
               </label>
             )}

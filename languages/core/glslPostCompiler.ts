@@ -52,7 +52,6 @@ export interface GlslPostPassSpec {
   inputBuffers: string[];
   usesFeedback: boolean;
   usesAudioReactive: boolean;
-  usesPointer: boolean;
   usesImageInput: boolean;
   postMeta: GlslPostPassMeta;
 }
@@ -726,7 +725,6 @@ export function compilePostGlslPasses(
     const usedAtlases = new Set<number>();
     const usedKernelTextures = new Set<number>();
     let readsOrig = false;
-    let usesPointer = false;
     let usesAudioReactive = false;
 
     const declaredScalars = new Set<string>();
@@ -785,15 +783,6 @@ export function compilePostGlslPasses(
           }
           const pUni = paramUniformMap.get(nm);
           if (pUni) return wantVec ? `vec4(vec3(${pUni}), 1.0)` : pUni;
-          if (
-            nm === 'mx' || nm === 'my' || nm === 'md' ||
-            nm === 'mvx' || nm === 'mvy' ||
-            nm === 'click_x' || nm === 'click_y' || nm === 'click_t' ||
-            nm === 'hold_t' || nm === 'wheel' || nm === 'key_num'
-          ) {
-            usesPointer = true;
-            return `u_${nm}`;
-          }
           if (nm === 'rms' || nm === 'bass' || nm === 'mid' || nm === 'high') {
             usesAudioReactive = true;
             return `u_${nm}`;
@@ -1300,7 +1289,6 @@ ${readsOrig ? 'uniform sampler2D u_post_orig;' : ''}
 ${maskUniformDecls.join('\n')}
 ${atlasUniformDecls.join('\n')}
 ${kernelUniformDecls.join('\n')}
-${usesPointer ? 'uniform float u_mx;\nuniform float u_my;\nuniform float u_md;\nuniform float u_mvx;\nuniform float u_mvy;\nuniform float u_click_x;\nuniform float u_click_y;\nuniform float u_click_t;\nuniform float u_hold_t;\nuniform float u_wheel;\nuniform float u_key_num;' : ''}
 ${usesAudioReactive ? 'uniform float u_rms;\nuniform float u_bass;\nuniform float u_mid;\nuniform float u_high;' : ''}
 ${paramNames.map((_, idx) => `uniform float u_p${idx};`).join('\n')}
 
@@ -1342,7 +1330,6 @@ ${bodyLines.join('\n')}
       inputBuffers: [],
       usesFeedback: false,
       usesAudioReactive,
-      usesPointer,
       usesImageInput: false,
       postMeta: {
         isPost: true,

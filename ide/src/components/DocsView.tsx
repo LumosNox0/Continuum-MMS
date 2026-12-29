@@ -31,7 +31,7 @@ const CopyCodeBlock: React.FC<{ title?: string; accent?: string; code: string }>
           onClick={handleCopy}
           className="flex items-center gap-1 text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
         >
-          {copied ? <Check className="w-3 h-3 text-[#34d399]" /> : <Copy className="w-3 h-3" />}
+          {copied ? <Check className="w-3 h-3 text-[var(--status-success)]" /> : <Copy className="w-3 h-3" />}
           {copied ? 'Copied' : 'Copy'}
         </button>
       </div>
@@ -156,8 +156,8 @@ const DIAGNOSTICS_REF = [
   },
   {
     code: 'MSLC_PARAGRAPH_ORDER',
-    cause: 'MSLC paragraphs appear out of the required @init -> @process -> @post -> @render order.',
-    fix: 'Reorder paragraphs strictly: @init, @process, optional @post, then @render.',
+    cause: 'MSLC paragraphs appear out of the required @init -> @dictionary -> @process -> @post -> @render order.',
+    fix: 'Reorder paragraphs strictly: @init, optional @dictionary, @process, optional @post, then @render.',
   },
   {
     code: 'MSLC_DUPLICATE_PARAGRAPH',
@@ -299,7 +299,7 @@ export const DocsView: React.FC<{ samplesAvailable?: boolean }> = ({ samplesAvai
   );
 
   return (
-    <div className="h-full overflow-auto bg-[var(--bg-canvas)] p-6 md:p-10">
+    <div className="h-full overflow-auto continuum-scroll-gutter bg-[var(--bg-canvas)] p-6 md:p-10">
       <div className="max-w-5xl mx-auto space-y-12">
         {!samplesAvailable && (
           <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs text-[var(--text-secondary)]">
@@ -354,7 +354,7 @@ export const DocsView: React.FC<{ samplesAvailable?: boolean }> = ({ samplesAvai
                 <tr>
                   <td className="py-2 px-4 font-sans text-[var(--text-secondary)]">Top-level layout</td>
                   <td className="py-2 px-4 text-[var(--syntax-keyword)]">init {'{...}'} · process {'{...}'} · post {'{...}'} · render {'{...}'}</td>
-                  <td className="py-2 px-4 text-[var(--syntax-directive)]">@init → @process → @post → @render (fixed order)</td>
+                  <td className="py-2 px-4 text-[var(--syntax-directive)]">@init → @dictionary → @process → @post → @render (fixed order)</td>
                 </tr>
                 <tr>
                   <td className="py-2 px-4 font-sans text-[var(--text-secondary)]">Program name</td>
@@ -402,14 +402,24 @@ export const DocsView: React.FC<{ samplesAvailable?: boolean }> = ({ samplesAvai
                   <td className="py-2 px-4 text-[var(--syntax-directive)]">f(x)=... (strictly ordered inline)</td>
                 </tr>
                 <tr>
-                  <td className="py-2 px-4 font-sans text-[var(--text-secondary)]">Buffers & masks</td>
+                  <td className="py-2 px-4 font-sans text-[var(--text-secondary)]">Dictionary objects</td>
+                  <td className="py-2 px-4 text-[var(--syntax-keyword)]">dictionary {'{ object sun { active: 0..10; pos: [0,0,0]; } }'}</td>
+                  <td className="py-2 px-4 text-[var(--syntax-directive)]">@dictionary · object sun{'{active:0..10; pos:[0,0,0]}'}</td>
+                </tr>
+                <tr>
+                  <td className="py-2 px-4 font-sans text-[var(--text-secondary)]">Layers &amp; masks</td>
+                  <td className="py-2 px-4 text-[var(--syntax-keyword)]">layer fg blend: add opacity: 0.9 mask: m {'{...}'}</td>
+                  <td className="py-2 px-4 text-[var(--syntax-directive)]">layer fg blend=add opacity=0.9 mask=m{'{...}'}</td>
+                </tr>
+                <tr>
+                  <td className="py-2 px-4 font-sans text-[var(--text-secondary)]">Buffers &amp; masks</td>
                   <td className="py-2 px-4 text-[var(--syntax-keyword)]">buffer trail {'{...}'} · mask m = expr;</td>
                   <td className="py-2 px-4 text-[var(--syntax-directive)]">buffer trail{'{...}'} · mask m=expr</td>
                 </tr>
                 <tr>
                   <td className="py-2 px-4 font-sans text-[var(--text-secondary)]">Post-processing</td>
-                  <td className="py-2 px-4 text-[var(--syntax-keyword)]">post {'{ stage s mask m channels R,G blend { out = ...; } }'}</td>
-                  <td className="py-2 px-4 text-[var(--syntax-directive)]">@post · stage s mask m ch=R,G blend {'{ out=... }'}</td>
+                  <td className="py-2 px-4 text-[var(--syntax-keyword)]">post {'{ layer fg { stage s { out = ...; } } }'}</td>
+                  <td className="py-2 px-4 text-[var(--syntax-directive)]">@post · stage s layer=fg blend {'{ out=... }'}</td>
                 </tr>
                 <tr>
                   <td className="py-2 px-4 font-sans text-[var(--text-secondary)]">Output statement</td>
@@ -418,8 +428,8 @@ export const DocsView: React.FC<{ samplesAvailable?: boolean }> = ({ samplesAvai
                 </tr>
                 <tr>
                   <td className="py-2 px-4 font-sans text-[var(--text-secondary)]">Render stage</td>
-                  <td className="py-2 px-4 text-[var(--syntax-keyword)]">render {'{ mode: visual; format: png; clamp: true; }'}</td>
-                  <td className="py-2 px-4 text-[var(--syntax-directive)]">out=visual fmt=png clamp=on</td>
+                  <td className="py-2 px-4 text-[var(--syntax-keyword)]">render {'{ mode: visual; format: png; disp: fft; }'}</td>
+                  <td className="py-2 px-4 text-[var(--syntax-directive)]">out=visual fmt=png clamp=on · disp: fft</td>
                 </tr>
                 <tr>
                   <td className="py-2 px-4 font-sans text-[var(--text-secondary)]">Hex colour literals</td>
@@ -545,11 +555,6 @@ out=visual fmt=png clamp=on`}
                     <td className="py-2 px-3 text-[var(--text-secondary)]">u ∈ [0, 1], s ∈ [0, 2π]</td>
                   </tr>
                   <tr>
-                    <td className="py-2 px-3 text-[var(--text-secondary)] whitespace-nowrap">Interactive</td>
-                    <td className="py-2 px-3 font-mono-code text-[var(--syntax-keyword)]">mx, my, md, mvx, mvy, click_x, click_y, click_t, hold_t, wheel, key_num</td>
-                    <td className="py-2 px-3 text-[var(--text-secondary)]">Live pointer, velocity, click/hold timers, wheel scroll, and last pressed key code</td>
-                  </tr>
-                  <tr>
                     <td className="py-2 px-3 text-[var(--text-secondary)] whitespace-nowrap">Audio-Reactive</td>
                     <td className="py-2 px-3 font-mono-code text-[var(--syntax-keyword)]">rms, bass, mid, high</td>
                     <td className="py-2 px-3 text-[var(--text-secondary)]">Live amplitude &amp; frequency band envelopes in [0, 1]</td>
@@ -627,23 +632,23 @@ out=visual fmt=png clamp=on`}
                 </thead>
                 <tbody className="font-mono-code divide-y divide-[var(--border-subtle)]">
                   <tr>
-                    <td className="py-1.5 px-3 text-[#fda4af]">2x</td>
+                    <td className="py-1.5 px-3 text-[var(--status-danger)]">2x</td>
                     <td className="py-1.5 px-3 text-[var(--syntax-builtin)]">2 * x</td>
                   </tr>
                   <tr>
-                    <td className="py-1.5 px-3 text-[#fda4af]">xy / xyt</td>
+                    <td className="py-1.5 px-3 text-[var(--status-danger)]">xy / xyt</td>
                     <td className="py-1.5 px-3 text-[var(--syntax-builtin)]">x * y / x * y * t</td>
                   </tr>
                   <tr>
-                    <td className="py-1.5 px-3 text-[#fda4af]">(x + y)t</td>
+                    <td className="py-1.5 px-3 text-[var(--status-danger)]">(x + y)t</td>
                     <td className="py-1.5 px-3 text-[var(--syntax-builtin)]">(x + y) * t</td>
                   </tr>
                   <tr>
-                    <td className="py-1.5 px-3 text-[#fda4af]">2(x + 1)</td>
+                    <td className="py-1.5 px-3 text-[var(--status-danger)]">2(x + 1)</td>
                     <td className="py-1.5 px-3 text-[var(--syntax-builtin)]">2 * (x + 1)</td>
                   </tr>
                   <tr>
-                    <td className="py-1.5 px-3 text-[#fda4af]">(x + 1)(y + 1)</td>
+                    <td className="py-1.5 px-3 text-[var(--status-danger)]">(x + 1)(y + 1)</td>
                     <td className="py-1.5 px-3 text-[var(--syntax-builtin)]">(x + 1) * (y + 1)</td>
                   </tr>
                 </tbody>
@@ -1098,7 +1103,7 @@ let mask = when {
               title="Multi-Pass Buffer, Feedback & Audio Scope"
               code={`process {
   buffer base {
-    let glow = exp(-hypot(x - mx, y - my) * 6.0);
+    let glow = exp(-hypot(x - sin(t * 0.7) * 0.4, y - cos(t * 0.5) * 0.3) * 6.0);
     output rgb(glow, glow * 0.5 + bass * 0.4, 0.2 + high * 0.5);
   }
   execute {
@@ -1131,11 +1136,6 @@ let mask = when {
                   <td className="py-1.5 px-3 text-[var(--text-secondary)] whitespace-nowrap">Frame feedback</td>
                   <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)]">prev_frame(x, y) · prev_frame_uv(u, v)</td>
                   <td className="py-1.5 px-3 text-[var(--text-secondary)]">Samples the previous rendered frame for persistent trails and reaction-diffusion.</td>
-                </tr>
-                <tr>
-                  <td className="py-1.5 px-3 text-[var(--text-secondary)] whitespace-nowrap">Pointer &amp; keys</td>
-                  <td className="py-1.5 px-3 font-mono-code text-[var(--syntax-keyword)]">mx, my, md, mvx, mvy, click_x, click_y, click_t, hold_t, wheel, key_num</td>
-                  <td className="py-1.5 px-3 text-[var(--text-secondary)]">Unused uniforms are dead-pruned; active ones disable static-frame freezing.</td>
                 </tr>
                 <tr>
                   <td className="py-1.5 px-3 text-[var(--text-secondary)] whitespace-nowrap">Audio-reactive</td>
@@ -1186,7 +1186,7 @@ let mask = when {
               <tbody className="divide-y divide-[var(--border-subtle)]">
                 {DIAGNOSTICS_REF.map((d) => (
                   <tr key={d.code} className="hover:bg-[var(--bg-panel)]/70">
-                    <td className="py-2 px-4 font-mono-code text-[11px] text-[#fda4af] whitespace-nowrap">
+                    <td className="py-2 px-4 font-mono-code text-[11px] text-[var(--status-danger)] whitespace-nowrap">
                       {d.code}
                     </td>
                     <td className="py-2 px-4 text-[var(--text-secondary)]">{d.cause}</td>

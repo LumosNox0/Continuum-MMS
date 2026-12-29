@@ -19,17 +19,6 @@ export interface GpuDrawUniforms {
   bass?: number;
   mid?: number;
   high?: number;
-  mx?: number;
-  my?: number;
-  md?: number;
-  mvx?: number;
-  mvy?: number;
-  clickX?: number;
-  clickY?: number;
-  clickT?: number;
-  holdT?: number;
-  wheel?: number;
-  keyNum?: number;
   skipPost?: boolean;
   states?: Record<string, [number, number, number, number]>;
   params: Record<string, number>;
@@ -56,17 +45,6 @@ interface UniformLocations {
   mid: WebGLUniformLocation | null;
   high: WebGLUniformLocation | null;
   prevFrame: WebGLUniformLocation | null;
-  mx: WebGLUniformLocation | null;
-  my: WebGLUniformLocation | null;
-  md: WebGLUniformLocation | null;
-  mvx: WebGLUniformLocation | null;
-  mvy: WebGLUniformLocation | null;
-  clickX: WebGLUniformLocation | null;
-  clickY: WebGLUniformLocation | null;
-  clickT: WebGLUniformLocation | null;
-  holdT: WebGLUniformLocation | null;
-  wheel: WebGLUniformLocation | null;
-  keyNum: WebGLUniformLocation | null;
   audioDataTex: WebGLUniformLocation | null;
   audioStftTex: WebGLUniformLocation | null;
   userTex: WebGLUniformLocation | null;
@@ -682,17 +660,6 @@ export class WebGl2FieldRenderer {
         mid: gl.getUniformLocation(prog, 'u_mid'),
         high: gl.getUniformLocation(prog, 'u_high'),
         prevFrame: gl.getUniformLocation(prog, 'u_prevFrame'),
-        mx: gl.getUniformLocation(prog, 'u_mx'),
-        my: gl.getUniformLocation(prog, 'u_my'),
-        md: gl.getUniformLocation(prog, 'u_md'),
-        mvx: gl.getUniformLocation(prog, 'u_mvx'),
-        mvy: gl.getUniformLocation(prog, 'u_mvy'),
-        clickX: gl.getUniformLocation(prog, 'u_click_x'),
-        clickY: gl.getUniformLocation(prog, 'u_click_y'),
-        clickT: gl.getUniformLocation(prog, 'u_click_t'),
-        holdT: gl.getUniformLocation(prog, 'u_hold_t'),
-        wheel: gl.getUniformLocation(prog, 'u_wheel'),
-        keyNum: gl.getUniformLocation(prog, 'u_key_num'),
         audioDataTex: gl.getUniformLocation(prog, 'u_audioDataTex'),
         audioStftTex: gl.getUniformLocation(prog, 'u_audioStftTex'),
         userTex: gl.getUniformLocation(prog, 'u_userTex'),
@@ -821,17 +788,6 @@ export class WebGl2FieldRenderer {
     if (locs.bass) gl.uniform1f(locs.bass, u.bass ?? 0.0);
     if (locs.mid) gl.uniform1f(locs.mid, u.mid ?? 0.0);
     if (locs.high) gl.uniform1f(locs.high, u.high ?? 0.0);
-    if (locs.mx) gl.uniform1f(locs.mx, u.mx ?? 0.0);
-    if (locs.my) gl.uniform1f(locs.my, u.my ?? 0.0);
-    if (locs.md) gl.uniform1f(locs.md, u.md ?? 0.0);
-    if (locs.mvx) gl.uniform1f(locs.mvx, u.mvx ?? 0.0);
-    if (locs.mvy) gl.uniform1f(locs.mvy, u.mvy ?? 0.0);
-    if (locs.clickX) gl.uniform1f(locs.clickX, u.clickX ?? 0.0);
-    if (locs.clickY) gl.uniform1f(locs.clickY, u.clickY ?? 0.0);
-    if (locs.clickT) gl.uniform1f(locs.clickT, u.clickT ?? 999.0);
-    if (locs.holdT) gl.uniform1f(locs.holdT, u.holdT ?? 0.0);
-    if (locs.wheel) gl.uniform1f(locs.wheel, u.wheel ?? 0.0);
-    if (locs.keyNum) gl.uniform1f(locs.keyNum, u.keyNum ?? -1.0);
     if (locs.hasUserTex) gl.uniform1f(locs.hasUserTex, this.hasUserImageFlag ? 1.0 : 0.0);
     if (locs.userTex) {
       gl.activeTexture(gl.TEXTURE1);

@@ -776,6 +776,48 @@ render {
 }`,
   },
   {
+    id: 'preset-mslc-declarative-audio',
+    name: 'Declarative Audio Export',
+    filename: 'declarative-audio.mslc',
+    variant: 'mslc',
+    domain: 'audio',
+    isPreset: true,
+    updatedAt: 0,
+    code: `@init
+#DeclarativeAudio "Declarative Audio Export"
+cs=RGB fps=60 res=1280x720 dur=6.0 sr=48000
+sr_t=48000
+@bpm=118[80..150:1]
+@cutoff=1400[400..4000:25] log(hz)
+@shimmer=0.35[0.0..0.9:0.05]
+
+@process
+beat=t*bpm/60
+bar_step=floor(beat*2)%8
+root_hz=220*pow(2,(bar_step==0?0:bar_step==2?3:bar_step==4?7:bar_step==5?5:bar_step==6?10:12)/12)
+env=exp(-fract(beat*2)*4.8)
+sub=sin(2*PI*root_hz*0.5*t)*exp(-fract(beat)*4.2)*0.52
+saw_a=(fract(root_hz*t)*2-1)*0.22
+saw_b=(fract((root_hz*1.006)*t)*2-1)*0.22
+lead=tanh((saw_a+saw_b)*(0.6+cutoff/1800))*env*0.58
+kick=sin(2*PI*(48+92*exp(-fract(beat)*16))*t)*exp(-fract(beat)*9.5)*0.68
+air=(rand(floor(t*12000),3.1)*2-1)*exp(-fract(beat*4)*22)*0.11*shimmer
+fade=smoothstep(0,0.06,t)*(1-smoothstep(dur-0.25,dur,t))
+=> clamp((sub+lead+kick+air)*fade,-1,1)
+
+@post
+stage warmth blend {
+  out=saturate(sig,0.22)
+}
+stage master blend {
+  out=limiter(sig,0.92)
+}
+
+@render
+out=audio fmt=mp4 name="continuum-synth" codec=h264 quality=high clamp=on
+disp: spectrogram fft beats`,
+  },
+  {
     id: 'preset-msls-autodiff-relief',
     name: 'Differentiable SDF Relief',
     filename: 'autodiff-relief.msls',
@@ -1612,6 +1654,128 @@ stage micro_bevel blend {
 out=visual fmt=png clamp=on`,
   },
   {
+    id: 'preset-msls-layered-dictionary',
+    name: 'Layered Scene Dictionary',
+    filename: 'layered-dictionary.msls',
+    variant: 'msls',
+    domain: 'visual',
+    isPreset: true,
+    updatedAt: 0,
+    code: `program LayeredDictionary "Layered Scene Dictionary"
+
+init {
+  identity {
+    colorspace: RGB;
+    fps: 60;
+    resolution: 960x540;
+    duration: 12.0;
+  }
+
+  define {
+    param orbit_speed = 0.65 in [0.1, 2.0] step 0.05;
+    param rim_glow = 0.72 in [0.0, 1.5] step 0.05;
+  }
+}
+
+// Declarative scene objects referenced across layers
+dictionary {
+  object sun {
+    active: 0..12;
+    pos: [sin(t * 0.35) * 0.08, cos(t * 0.25) * 0.05, 0];
+    radius: 0.24 + sin(t * 1.4) * 0.015;
+    tint: 0.96;
+  }
+
+  object moon {
+    active: 0..12;
+    pos: [cos(t * orbit_speed) * 0.58, sin(t * orbit_speed) * 0.30, 0];
+    radius: 0.095;
+  }
+
+  object ring_gate {
+    active: 0..12;
+    inner: 0.42;
+    outer: 0.52;
+  }
+}
+
+process {
+  // Mask layer shared by foreground layers and selective post
+  layer focus_mask mask {
+    let sx = x - sun.pos.x;
+    let sy = y - sun.pos.y;
+    let r = sqrt(sx * sx + sy * sy);
+    let vignette = 1.0 - smoothstep(0.35, 1.38, sqrt(x * x * 0.7 + y * y));
+    out = clamp(vignette * (0.72 + 0.28 * exp(-r * 2.2)), 0.0, 1.0);
+  }
+
+  // Deep nebula backdrop layer
+  layer backdrop {
+    let w = warp_noise(x * 1.8 + t * 0.08, y * 1.8 - t * 0.05, 0.55, 4);
+    let ridge = ridged(x * 2.5 - t * 0.06, y * 2.5 + w * 0.4, 4);
+    R = 0.04 + ridge * 0.14 + w * 0.08;
+    G = 0.07 + ridge * 0.20 + w * 0.15;
+    B = 0.16 + ridge * 0.38 + w * 0.28;
+  }
+
+  // Sun & orbiting moon layer with cross-layer read from backdrop.luma and mask gating
+  layer planets blend: add opacity: 0.96 mask: focus_mask {
+    let dx = x - sun.pos.x;
+    let dy = y - sun.pos.y;
+    let sd = sqrt(dx * dx + dy * dy);
+    let sun_core = 1.0 - smoothstep(sun.radius * 0.76, sun.radius * 1.06, sd);
+    let corona = exp(-max(sd - sun.radius * 0.7, 0.0) * 6.5) * 0.85;
+    let rays = 0.75 + 0.25 * sin(atan2(dy, dx) * 10.0 - t * 1.8);
+
+    let mx = x - moon.pos.x;
+    let my = y - moon.pos.y;
+    let md = sqrt(mx * mx + my * my);
+    let moon_disc = 1.0 - smoothstep(moon.radius * 0.85, moon.radius * 1.08, md);
+    let moon_halo = exp(-max(md - moon.radius, 0.0) * 12.0) * 0.45;
+
+    let bg_boost = 0.85 + backdrop.luma * 0.55;
+    R = (sun_core * sun.tint + corona * rays * 1.05 + moon_disc * 0.42 + moon_halo * 0.35) * bg_boost;
+    G = (sun_core * 0.66 + corona * rays * 0.52 + moon_disc * 0.68 + moon_halo * 0.72) * bg_boost;
+    B = (sun_core * 0.24 + corona * rays * 0.18 + moon_disc * 0.98 + moon_halo * 1.0) * bg_boost;
+  }
+
+  // Thin orbital ring accent reading both sun & backdrop
+  layer rim blend: screen opacity: 0.75 {
+    let dx = x - sun.pos.x;
+    let dy = (y - sun.pos.y) * 1.65;
+    let rd = sqrt(dx * dx + dy * dy);
+    let band = exp(-pow((rd - (ring_gate.inner + ring_gate.outer) * 0.5) * 28.0, 2.0));
+    let shimmer = 0.5 + 0.5 * sin(atan2(dy, dx) * 6.0 + t * 2.2);
+    let m = focus_mask.mask;
+    R = band * shimmer * rim_glow * (0.55 + backdrop.r * 0.8) * m;
+    G = band * shimmer * rim_glow * 0.78 * m;
+    B = band * (0.7 + 0.3 * shimmer) * rim_glow * m;
+  }
+}
+
+post {
+  // Selective post pass applied ONLY to the planets layer before compositing
+  layer planets {
+    stage solar_pop {
+      out = clamp(in * 1.12 + rgb(0.03, 0.015, 0.0), 0.0, 1.0);
+    }
+  }
+
+  // Global post pass acting upon the composited frame
+  stage final_grade blend {
+    let vig = 1.0 - smoothstep(0.65, 1.45, sqrt(x * x * 0.72 + y * y));
+    out = clamp(in * (0.86 + 0.2 * vig), 0.0, 1.0);
+  }
+}
+
+render {
+  mode: visual;
+  format: png;
+  name: "layered-dictionary";
+  clamp: true;
+}`,
+  },
+  {
     id: 'preset-msls-liquid-tank',
     name: 'Liquid Tank Simulation',
     filename: 'liquid-tank.msls',
@@ -1625,7 +1789,7 @@ out=visual fmt=png clamp=on`,
 //   PP OFF -> crisp, simplistic flat solid-colored silhouette (air / wall / liquid)
 //   PP ON  -> separable thickness field, refraction, Beer-Lambert depth shading,
 //             animated caustics, Fresnel rim, aerated foam crest, & glass glow
-//   Mouse  -> drag near top to aim faucet, drag in water to stir waves & splashes
+//   Motion -> deterministic oscillating faucet spout & harmonic surface slosh
 //   Audio  -> Minnaert bubble plinks + rising tank cavity pitch + splash turbulence
 
 init {
@@ -1669,18 +1833,11 @@ process {
     let fill_frac = clamp((0.05 + fill_t * 0.175 * clamp(flow, 0.25, 2.0)) * (1.0 - drain_env), 0.03, 0.92);
     let level_y = yB + fill_frac * 0.98;
 
-    // Pointer interaction: drag above water to aim faucet, drag inside pool to stir waves
-    let m_active = md > 0.5 ? 1.0 : 0.0;
-    let m_aim = (md > 0.5 && my > level_y + 0.18) ? 1.0 : 0.0;
-    let m_spd = clamp(hypot(mvx, mvy) * 0.85, 0.0, 2.0);
-    let base_spout = pour_x + sin(t * 2.0943951) * 0.08 * flow;
-    let spout_x = clamp(mix(base_spout, mx, m_aim), xL + 0.18, xR - 0.18);
+    // Deterministic oscillating spout and harmonic surface slosh
+    let spout_x = clamp(pour_x + sin(t * 2.0943951) * 0.14 * flow, xL + 0.18, xR - 0.18);
 
-    // 1. Rising liquid pool + impact crater + radiating capillary waves + wall slosh + mouse stir + meniscus
+    // 1. Rising liquid pool + impact crater + radiating capillary waves + wall slosh + meniscus
     let dx_imp = abs(x - spout_x);
-    let dx_m = abs(x - mx);
-    let stir_wave = m_active * (0.045 + 0.055 * m_spd) * sin(dx_m * 15.0 - t * 14.0) * exp(-dx_m * 2.2) * (1.0 - m_aim * 0.7);
-    let stir_dip = -m_active * (0.04 + 0.04 * m_spd) * exp(-(dx_m * dx_m) * 20.0) * (1.0 - m_aim);
     let crater = -0.075 * pour_active * flow * exp(-(dx_imp * dx_imp) * 28.0);
     let crown = 0.068 * pour_active * splash * flow * exp(-((dx_imp - 0.17) * (dx_imp - 0.17)) * 34.0);
     let ripples = 0.032 * pour_active * splash * sin(dx_imp * 16.0 - t * 11.5) * exp(-dx_imp * 1.15);
@@ -1688,7 +1845,7 @@ process {
     let slosh2 = 0.018 * cos((x - xL) * 3.878 - t * 4.18879);
     let menL = 0.058 * exp(-max(0.0, x - xL) * 10.5);
     let menR = 0.058 * exp(-max(0.0, xR - x) * 10.5);
-    let surf_y = level_y + crater + crown + ripples + slosh1 + slosh2 + stir_wave + stir_dip + menL + menR;
+    let surf_y = level_y + crater + crown + ripples + slosh1 + slosh2 + menL + menR;
     let d_pool = y - surf_y;
 
     // 2. Falling liquid stream (conservation of flux: accelerates & narrows under gravity)
@@ -2591,9 +2748,7 @@ render {
     code: `// Multi-scene A/V showcase narrated 100% by pure-math Rodet FOF speech.
 // Opens on the native audio_view(u, v, 2.0) waveform + STFT spectrogram, then
 // jump-cuts via piecewise(t) across Harmonic Field, Domain-Warped Nebula with
-// live pointer/click masks, 3D SDF Raymarching, and a Post-FX split-mask lab.
-// Controls: move mouse (mx/my), click for ripples (click_t), scroll (wheel),
-// and press keys 1-6 to jump-override the active visual scene live.
+// procedural ripple masks, 3D SDF Raymarching, and a Post-FX split-mask lab.
 program HelloContinuum "Showcase: Hello from Continuum."
 
 init {
@@ -2626,8 +2781,7 @@ process {
 
   execute {
     // ── Scene selector (piecewise(t) expression) ──
-    let t_scene = piecewise(t) { < 2.45: 0.0, < 5.15: 1.0, < 8.05: 2.0, < 10.85: 3.0, < 13.45: 4.0, else: 5.0 };
-    let scene = key_num >= 1.0 && key_num <= 6.0 ? key_num - 1.0 : t_scene;
+    let scene = piecewise(t) { < 2.45: 0.0, < 5.15: 1.0, < 8.05: 2.0, < 10.85: 3.0, < 13.45: 4.0, else: 5.0 };
 
     // ── Visual synthesis (renders only the active scene per pixel) ──
     let cr = 0.0;
@@ -2643,12 +2797,12 @@ process {
       cg = clamp((av.g + glow * 0.65) * vig, 0.0, 1.0);
       cb = clamp((av.b + glow * 1.0) * vig, 0.0, 1.0);
     } else if (scene < 1.5) {
-      // Scene 1: Harmonic Interference Field (sound + pointer reactive)
+      // Scene 1: Harmonic Interference Field (sound reactive)
       let lt = t - 2.45;
-      let px = x - mx * 0.28;
-      let py = y - my * 0.28;
+      let px = x - sin(lt * 0.8) * 0.14;
+      let py = y - cos(lt * 0.6) * 0.1;
       let pr = hypot(px, py);
-      let zoom_f = clamp(1.0 + wheel * 0.08, 0.45, 2.4);
+      let zoom_f = 1.0 + sin(lt * 0.7) * 0.18;
       let wave = sin(px * 9.5 * zoom_f + lt * 2.2) * cos(py * 9.5 * zoom_f - lt * 1.7);
       let rings = sin(pr * (16.0 + bass * 8.0) - lt * 4.2 + mid * 2.0);
       let field = 0.5 + 0.5 * (wave * 0.55 + rings * 0.45);
@@ -2658,16 +2812,18 @@ process {
       cg = clamp(0.10 + pow(field, 1.4) * 0.68 + core * 0.62 + halo * 0.58, 0.0, 1.0);
       cb = clamp(0.22 + pow(field, 0.9) * 0.78 + core * 0.95 + halo * 0.22, 0.0, 1.0);
     } else if (scene < 2.5) {
-      // Scene 2: Domain-Warped Nebula + Live Interactive Click-Ripple Mask
+      // Scene 2: Domain-Warped Nebula + Procedural Pulse Ripple Mask
       let lt = t - 5.15;
       let qx = fbm(x * 1.9 + lt * 0.22, y * 1.9 - lt * 0.14, 3);
       let qy = fbm(x * 1.9 - lt * 0.18 + 3.7, y * 1.9 + lt * 0.21 + 1.4, 3);
-      let neb = fbm(x * 2.6 + qx * 1.7 + mx * 0.35, y * 2.6 + qy * 1.7 + my * 0.35, 4);
-      let d_ptr = hypot(x - mx, y - my);
-      let ptr_mask = smoothstep(0.68 + rms * 0.25 + hold_t * 0.18, 0.08, d_ptr);
-      let d_clk = hypot(x - click_x, y - click_y);
-      let rip_r = click_t * 1.65;
-      let rip = click_t < 2.0 ? exp(-abs(d_clk - rip_r) * 18.0) * exp(-click_t * 1.35) : 0.0;
+      let neb = fbm(x * 2.6 + qx * 1.7 + sin(lt * 0.35) * 0.2, y * 2.6 + qy * 1.7 + cos(lt * 0.3) * 0.2, 4);
+      let focus_x = sin(lt * 0.9) * 0.45;
+      let focus_y = cos(lt * 0.65) * 0.24;
+      let d_ptr = hypot(x - focus_x, y - focus_y);
+      let ptr_mask = smoothstep(0.68 + rms * 0.25, 0.08, d_ptr);
+      let rip_t = mod(lt, 1.45);
+      let rip_r = rip_t * 1.35;
+      let rip = exp(-abs(d_ptr - rip_r) * 18.0) * exp(-rip_t * 1.35);
       let reveal = clamp(ptr_mask * 0.9 + rip * 1.2 + smoothstep(0.55, 0.86, neb) * 0.35, 0.0, 1.0);
       let nr = 0.07 + neb * 0.28 + qx * 0.16;
       let ng = 0.05 + neb * 0.14 + qy * 0.26;
@@ -2681,10 +2837,10 @@ process {
     } else if (scene < 3.5) {
       // Scene 3: Raymarched 3D SDF Sculpture (torus + orbiting sphere)
       let lt = t - 8.05;
-      let cam_ang = lt * 0.55 + mx * 1.35;
-      let cam_d = clamp(2.45 - wheel * 0.1, 1.55, 3.6);
+      let cam_ang = lt * 0.65;
+      let cam_d = 2.45 - sin(lt * 0.5) * 0.25;
       let rox = sin(cam_ang) * cam_d;
-      let roy = 0.58 + my * 0.7;
+      let roy = 0.58 + sin(lt * 0.75) * 0.22;
       let roz = cos(cam_ang) * cam_d;
       let rdx_b = -sin(cam_ang);
       let rdz_b = -cos(cam_ang);
@@ -2729,8 +2885,8 @@ process {
     } else if (scene < 4.5) {
       // Scene 4: Geometric Lattice base (post block sweeps LUT + chroma + dither mask!)
       let lt = t - 10.85;
-      let rot_x = rot2x(x, y, lt * 0.28 + mx * 0.4);
-      let rot_y = rot2y(x, y, lt * 0.28 + mx * 0.4);
+      let rot_x = rot2x(x, y, lt * 0.28);
+      let rot_y = rot2y(x, y, lt * 0.28);
       let cells = sin(rot_x * 11.0 + lt * 1.8) * sin(rot_y * 11.0 - lt * 1.4);
       let radial = sin(r * 18.0 - lt * 4.5);
       let bar = exp(-abs(r - 0.48 - bass * 0.12) * 16.0);
@@ -2755,6 +2911,7 @@ process {
     A = 1.0;
 
     // ── Pure-Math Narrated Speech Engine (analytic integrated prosody + Rodet FOF) ──
+    let t_scene = scene;
     let lt_s = piecewise(t) { < 2.45: t, < 5.15: t - 2.45, < 8.05: t - 5.15, < 10.85: t - 8.05, < 13.45: t - 10.85, else: t - 13.45 };
 
     // Expressive sentence-by-sentence intonation contour + EXACT antiderivative phase
@@ -2990,10 +3147,10 @@ process {
 }
 
 post {
-  // Real-time visual mask: sweeps across Scene 4 (or follows pointer when touched)
+  // Visual mask sweeping cleanly across Scene 4
   mask fx_split = piecewise(t) {
     < 10.85: 0.0,
-    < 13.45: smoothstep(-0.04, 0.04, x - (sin((t - 10.85) * 2.1) * 0.65 + mx * 0.45)),
+    < 13.45: smoothstep(-0.04, 0.04, x - sin((t - 10.85) * 2.1) * 0.65),
     else: 0.0
   };
 
@@ -3261,6 +3418,480 @@ stage lim blend {
 out=av fmt=png clamp=on`,
   },
   {
+    id: 'preset-msls-twilight-shrine-fog',
+    name: 'Twilight Shrine Fog',
+    filename: 'shrine-rolling-fog.msls',
+    variant: 'msls',
+    domain: 'visual',
+    isPreset: true,
+    updatedAt: 0,
+    code: `program TwilightShrineFog "Twilight Shrine Fog"
+
+init {
+  identity {
+    colorspace: RGB;
+    fps: 60;
+    resolution: 540x960;
+    duration: 16.0;
+  }
+
+  define {
+    param fog_density = 0.62 in [0.0, 1.0] step 0.02;
+    param fog_speed = 0.24 in [0.04, 0.80] step 0.02;
+    param fog_height = 0.0 in [-0.35, 0.30] step 0.02;
+  }
+}
+
+// Static scene anchors (no time terms: only the rolling fog moves)
+dictionary {
+  object shrine_core {
+    active: 0..16;
+    pos: [-0.01, 0.14, 0];
+    half_w: 0.35;
+    half_h: 0.25;
+  }
+
+  object lantern_l {
+    active: 0..16;
+    pos: [-0.69, -0.05, 0];
+    radius: 0.048;
+  }
+
+  object lantern_m {
+    active: 0..16;
+    pos: [-0.43, 0.09, 0];
+    radius: 0.058;
+  }
+
+  object lantern_r {
+    active: 0..16;
+    pos: [0.66, 0.01, 0];
+    radius: 0.048;
+  }
+}
+
+process {
+  // Static silhouette mask for the voxel pagoda, stilts, railings, and lanterns
+  layer shrine_mask mask {
+    let px = x + 0.01;
+    let abs_px = abs(px);
+
+    // Finial spire (3 stepped stone blocks)
+    let spire_top = step(abs_px, 0.052) * step(0.99, y) * step(y, 1.16);
+    let spire_mid = step(abs_px, 0.088) * step(0.90, y) * step(y, 1.02);
+    let spire_bot = step(abs_px, 0.125) * step(0.83, y) * step(y, 0.92);
+
+    // Upturned curved pagoda roof (stepped voxel profile)
+    let eave_curl = pow(clamp(abs_px / 0.78, 0.0, 1.0), 3.0) * 0.085;
+    let roof_bot_y = 0.455 + eave_curl;
+    let roof_top_y = max(0.855 - abs_px * 0.62, 0.575 + eave_curl * 0.85);
+    let roof_body = step(abs_px, 0.77) * step(roof_bot_y, y) * step(y, roof_top_y);
+    let roof_horn_l = step(-0.80, px) * step(px, -0.60) * step(0.51, y) * step(y, 0.61);
+    let roof_horn_r = step(0.60, px) * step(px, 0.80) * step(0.51, y) * step(y, 0.61);
+    let roof_m = clamp(spire_top + spire_mid + spire_bot + roof_body + roof_horn_l + roof_horn_r, 0.0, 1.0);
+
+    // Stepped cantilevered timber eaves under the roof
+    let eave_u = step(abs_px, 0.59) * step(0.39, y) * step(y, 0.475);
+    let eave_l = step(abs_px, 0.49) * step(0.33, y) * step(y, 0.405);
+
+    // Main crimson shrine walls + flanking spruce fence cages
+    let walls = step(abs_px, 0.355) * step(-0.17, y) * step(y, 0.34);
+    let cage_l = step(-0.47, px) * step(px, -0.22) * step(-0.17, y) * step(y, 0.32);
+    let cage_r = step(0.22, px) * step(px, 0.47) * step(-0.17, y) * step(y, 0.32);
+    let rail_bars = (1.0 - step(abs(y - 0.085), 0.018)) * (1.0 - step(abs(y - 0.175), 0.016)) * (1.0 - step(abs(y - 0.005), 0.016));
+    let cage_gap_l = step(-0.41, px) * step(px, -0.27) * step(-0.08, y) * step(y, 0.25) * rail_bars;
+    let cage_gap_r = step(0.27, px) * step(px, 0.41) * step(-0.08, y) * step(y, 0.25) * rail_bars;
+    let cages = clamp((cage_l - cage_gap_l) + (cage_r - cage_gap_r), 0.0, 1.0);
+
+    // Timber platform deck & support stilts descending into hilltop
+    let deck = step(-0.80, px) * step(px, 0.77) * step(-0.34, y) * step(y, -0.16);
+    let stilt_1 = step(abs(px + 0.68), 0.045) * step(-0.74, y) * step(y, -0.33);
+    let stilt_2 = step(abs(px + 0.42), 0.045) * step(-0.74, y) * step(y, -0.33);
+    let stilt_3 = step(abs(px - 0.42), 0.045) * step(-0.74, y) * step(y, -0.33);
+    let stilt_4 = step(abs(px - 0.65), 0.045) * step(-0.74, y) * step(y, -0.33);
+    let stilts = clamp(stilt_1 + stilt_2 + stilt_3 + stilt_4, 0.0, 1.0);
+
+    // Three lantern posts and lantern housings
+    let post_l = step(abs(x - lantern_l.pos.x), 0.024) * step(-0.17, y) * step(y, lantern_l.pos.y - 0.01);
+    let post_m = step(abs(x - lantern_m.pos.x), 0.028) * step(-0.17, y) * step(y, lantern_m.pos.y - 0.01);
+    let post_r = step(abs(x - lantern_r.pos.x), 0.024) * step(-0.17, y) * step(y, lantern_r.pos.y - 0.01);
+    let lant_l = step(abs(x - lantern_l.pos.x), 0.040) * step(abs(y - lantern_l.pos.y), 0.052);
+    let lant_m = step(abs(x - lantern_m.pos.x), 0.048) * step(abs(y - lantern_m.pos.y), 0.062);
+    let lant_r = step(abs(x - lantern_r.pos.x), 0.040) * step(abs(y - lantern_r.pos.y), 0.052);
+    let lanterns = clamp(post_l + post_m + post_r + lant_l + lant_m + lant_r, 0.0, 1.0);
+
+    out = clamp(roof_m + eave_u + eave_l + walls + cages + deck + stilts + lanterns, 0.0, 1.0);
+  }
+
+  // Static silhouette mask for stepped voxel hill, wooden stairs, bamboo & grass tufts
+  layer hill_mask mask {
+    let step_idx = floor((x + 1.0) * 5.2);
+    let hill_wave = 0.08 * sin(step_idx * 1.9 + 0.7) + 0.05 * cos(step_idx * 3.1);
+    let ridge_y = -0.62 + hill_wave - step(0.45, x) * 0.07 + step(x, -0.58) * 0.14;
+    let base_hill = step(y, ridge_y);
+
+    let t_step_1 = step(x, -0.18) * step(y, -0.84 + floor((x + 1.0) * 4.5) * 0.025 * sin(floor((x + 1.0) * 4.5) * 2.7));
+    let t_step_2 = step(x, 0.22) * step(y, -1.16);
+    let t_step_3 = step(y, -1.46);
+    let hill_solid = clamp(base_hill + t_step_1 + t_step_2 + t_step_3, 0.0, 1.0);
+
+    // Foreground diagonal wooden staircase descending from front deck to bottom-right
+    let stair_prog = clamp((-0.16 - y) / 1.62, 0.0, 1.0);
+    let stair_cx = 0.25 + stair_prog * 0.44;
+    let stair_hw = 0.155 + stair_prog * 0.042;
+    let stair_m = step(abs(x - stair_cx), stair_hw) * step(-1.78, y) * step(y, -0.15);
+
+    // Static segmented bamboo stalks framing left cliff, mid-left, and right terrace
+    let b1 = step(abs(x + 0.88), 0.022) * step(-1.78, y) * step(y, -0.34);
+    let b2 = step(abs(x + 0.81), 0.017) * step(-1.45, y) * step(y, -0.38);
+    let b3 = step(abs(x + 0.69), 0.022) * step(-1.78, y) * step(y, -0.52);
+    let b4 = step(abs(x + 0.56), 0.016) * step(-1.28, y) * step(y, -0.58);
+    let b5 = step(abs(x + 0.27), 0.020) * step(-1.12, y) * step(y, -0.44);
+    let b6 = step(abs(x + 0.21), 0.014) * step(-0.98, y) * step(y, -0.52);
+    let b7 = step(abs(x - 0.62), 0.016) * step(-0.88, y) * step(y, -0.38);
+    let b8 = step(abs(x + 0.42), 0.019) * step(-1.78, y) * step(y, -1.04);
+    let b9 = step(abs(x + 0.74), 0.020) * step(-1.78, y) * step(y, -1.10);
+    let bamboo_m = clamp(b1 + b2 + b3 + b4 + b5 + b6 + b7 + b8 + b9, 0.0, 1.0);
+
+    // Small bamboo leaf canopy tufts at top of stalks
+    let l1 = step(abs(x + 0.86), 0.085) * step(abs(y + 0.36), 0.055) * step(0.42, noise(x * 38.0, y * 28.0));
+    let l2 = step(abs(x + 0.26), 0.075) * step(abs(y + 0.45), 0.045) * step(0.40, noise(x * 42.0, y * 30.0));
+    let l3 = step(abs(x - 0.62), 0.068) * step(abs(y + 0.40), 0.042) * step(0.42, noise(x * 40.0, y * 30.0));
+    let l4 = step(abs(x + 0.66), 0.090) * step(abs(y + 1.08), 0.050) * step(0.40, noise(x * 36.0, y * 26.0));
+    let tuft_edge = step(ridge_y - 0.02, y) * step(y, ridge_y + 0.11) * step(0.56, noise(floor(x * 36.0) * 0.65, floor(y * 36.0) * 0.45)) * (1.0 - step(abs(x - 0.25), 0.15));
+
+    out = clamp(hill_solid + stair_m + bamboo_m + l1 + l2 + l3 + l4 + tuft_edge, 0.0, 1.0);
+  }
+
+  // Strictly static twilight sky with crimson-coral sunset clouds & high stars
+  layer sky {
+    let h = clamp((y + 0.82) / 2.58, 0.0, 1.0);
+
+    let c0_r = 1.0;
+    let c0_g = 0.94;
+    let c0_b = 0.90;
+    let c1_r = 0.94;
+    let c1_g = 0.56;
+    let c1_b = 0.60;
+    let c2_r = 0.46;
+    let c2_g = 0.19;
+    let c2_b = 0.48;
+    let c3_r = 0.05;
+    let c3_g = 0.05;
+    let c3_b = 0.23;
+
+    let t1 = smoothstep(0.0, 0.22, h);
+    let t2 = smoothstep(0.18, 0.50, h);
+    let t3 = smoothstep(0.46, 0.96, h);
+
+    let grad_r = mix(mix(mix(c0_r, c1_r, t1), c2_r, t2), c3_r, t3);
+    let grad_g = mix(mix(mix(c0_g, c1_g, t1), c2_g, t2), c3_g, t3);
+    let grad_b = mix(mix(mix(c0_b, c1_b, t1), c2_b, t2), c3_b, t3);
+
+    // Dramatic static cumulus clouds backlit bright coral-crimson from the low sun
+    let cw = warp_noise(x * 1.65 + 0.4, y * 1.25 - 0.15, 0.55, 4);
+    let cd = fbm(x * 2.1 + cw * 0.45 + 1.2, y * 1.9 - cw * 0.35 + 0.6, 5);
+    let cd_lit = fbm(x * 2.1 + cw * 0.45 + 1.2, y * 1.9 - cw * 0.35 + 0.50, 4);
+    let cloud_mask = smoothstep(0.44, 0.72, cd) * smoothstep(-0.35, 0.18, y) * (1.0 - smoothstep(1.38, 1.78, y) * 0.45);
+    let cloud_rim = clamp((cd - cd_lit) * 3.8 + 0.35, 0.0, 1.0) * (1.0 - smoothstep(0.32, 1.48, y) * 0.42);
+    let cloud_r = mix(0.14, 0.98, cloud_rim);
+    let cloud_g = mix(0.08, 0.36 + (1.0 - h) * 0.28, cloud_rim);
+    let cloud_b = mix(0.30, 0.48 + (1.0 - h) * 0.12, cloud_rim);
+
+    // Lower horizon haze glow peeking right behind the shrine terrace
+    let sg_dy = (y + 0.58) * 3.6;
+    let sun_glow = exp(-(sg_dy * sg_dy)) * (0.68 + 0.32 * exp(-x * x * 1.1));
+
+    // Subtle crisp static stars near the midnight zenith
+    let s_cell_x = floor(x * 46.0);
+    let s_cell_y = floor(y * 46.0);
+    let s_seed = noise(s_cell_x * 1.37 + 9.2, s_cell_y * 1.91 - 4.7);
+    let s_dx = fract(x * 46.0) - 0.5;
+    let s_dy = fract(y * 46.0) - 0.5;
+    let s_dot = step(0.955, s_seed) * (1.0 - smoothstep(0.04, 0.18, sqrt(s_dx * s_dx + s_dy * s_dy))) * smoothstep(1.05, 1.48, y) * (1.0 - cloud_mask * 0.85);
+
+    R = clamp(mix(grad_r, cloud_r, cloud_mask * 0.90) + sun_glow * 0.32 + s_dot * 0.92, 0.0, 1.0);
+    G = clamp(mix(grad_g, cloud_g, cloud_mask * 0.88) + sun_glow * 0.28 + s_dot * 0.94, 0.0, 1.0);
+    B = clamp(mix(grad_b, cloud_b, cloud_mask * 0.88) + sun_glow * 0.22 + s_dot * 1.0, 0.0, 1.0);
+  }
+
+  // Animated Layer 1: Soft backlit valley fog rolling behind the shrine stilts
+  layer fog_back blend: normal opacity: 1.0 {
+    let drift_a = t * fog_speed;
+    let drift_b = t * fog_speed * 0.62;
+    let band_y = y - fog_height;
+    let height_env = (1.0 - smoothstep(-0.34, -0.02, band_y)) * smoothstep(-1.18, -0.62, band_y);
+    let w_back = warp_noise(x * 1.45 - drift_a, band_y * 2.8 + 0.3, 0.65, 4);
+    let plume = fbm(x * 2.15 - drift_b * 1.15 + w_back * 0.55, band_y * 3.8 + w_back * 0.35, 4);
+    let wisp = smoothstep(0.28, 0.78, plume);
+    let alpha_b = clamp(height_env * wisp * fog_density * 0.85, 0.0, 0.85);
+
+    let tint_r = 0.94;
+    let tint_g = 0.76;
+    let tint_b = 0.82;
+    R = mix(sky.r, tint_r, alpha_b);
+    G = mix(sky.g, tint_g, alpha_b);
+    B = mix(sky.b, tint_b, alpha_b);
+  }
+
+  // Strictly static voxel shrine, deepslate roof, lattice windows, and glowing lanterns
+  layer shrine blend: normal mask: shrine_mask {
+    let px = x + 0.01;
+    let abs_px = abs(px);
+
+    // Block-quantized Minecraft UV grid
+    let bx = floor(px * 26.0);
+    let by = floor(y * 26.0);
+    let fx = fract(px * 26.0);
+    let fy = fract(y * 26.0);
+    let block_var = noise(bx * 0.83 + 3.1, by * 1.17 - 2.4) * 0.14 - 0.07;
+
+    // 1. Roof & finial stone-brick material (deepslate charcoal + indigo sky rim)
+    let eave_curl = pow(clamp(abs_px / 0.78, 0.0, 1.0), 3.0) * 0.085;
+    let is_roof = step(0.45 + eave_curl * 0.9, y);
+    let row_shift = mod(by, 2.0) * 0.5;
+    let brick_fx = fract(px * 19.0 + row_shift);
+    let brick_fy = fract(y * 22.0);
+    let mortar = clamp(step(0.90, brick_fx) + step(brick_fx, 0.07) + step(0.88, brick_fy) + step(brick_fy, 0.08), 0.0, 1.0);
+    let roof_shade = 0.23 + 0.18 * smoothstep(0.48, 0.98, y) + block_var;
+    let roof_side_cool = 1.0 - step(0.0, px) * 0.22;
+    let roof_eave_ao = smoothstep(0.46 + eave_curl, 0.56 + eave_curl, y) * 0.52 + 0.48;
+    let roof_col_r = (roof_shade * roof_side_cool * 0.92 + (1.0 - mortar) * 0.06) * roof_eave_ao + 0.04;
+    let roof_col_g = (roof_shade * roof_side_cool * 0.98 + (1.0 - mortar) * 0.07) * roof_eave_ao + 0.05;
+    let roof_col_b = (roof_shade * roof_side_cool * 1.24 + (1.0 - mortar) * 0.09) * roof_eave_ao + 0.09;
+
+    // 2. Timber eaves, corbels, deck & railings (warm spruce/oak planks)
+    let wood_grain = sin(px * 140.0 + block_var * 8.0) * 0.03 + noise(px * 52.0, floor(y * 42.0) * 0.7) * 0.08;
+    let plank_seam = step(0.89, fy) + step(0.92, fx);
+    let under_eave_ao = smoothstep(0.32, 0.48, y);
+    let wood_base_r = clamp(0.46 + wood_grain - plank_seam * 0.12 - under_eave_ao * 0.10, 0.12, 0.75);
+    let wood_base_g = clamp(0.30 + wood_grain * 0.75 - plank_seam * 0.09 - under_eave_ao * 0.08, 0.08, 0.55);
+    let wood_base_b = clamp(0.15 + wood_grain * 0.45 - plank_seam * 0.05 - under_eave_ao * 0.05, 0.04, 0.34);
+
+    // Darker deck fascia & balusters along front ledge
+    let is_deck = step(y, -0.16);
+    let baluster = step(0.42, fract(px * 16.0)) * step(-0.30, y) * step(y, -0.18);
+    let deck_r = wood_base_r * (0.72 + baluster * 0.34) * smoothstep(-0.74, -0.26, y);
+    let deck_g = wood_base_g * (0.70 + baluster * 0.32) * smoothstep(-0.74, -0.26, y);
+    let deck_b = wood_base_b * (0.68 + baluster * 0.28) * smoothstep(-0.74, -0.26, y);
+
+    // 3. Crimson shrine walls (rich dark red painted wood)
+    let is_wall = step(abs_px, 0.24) * step(-0.17, y) * step(y, 0.34);
+    let wall_seam = step(0.90, fract(y * 28.0)) * 0.10;
+    let wall_r = clamp(0.56 + block_var - wall_seam, 0.22, 0.78);
+    let wall_g = clamp(0.13 + block_var * 0.35 - wall_seam * 0.5, 0.04, 0.28);
+    let wall_b = clamp(0.11 + block_var * 0.30 - wall_seam * 0.5, 0.04, 0.24);
+
+    // Front shrine door / red altar box below windows
+    let is_door = step(abs(px - 0.01), 0.075) * step(-0.16, y) * step(y, 0.005);
+    let door_frame = clamp(step(0.058, abs(px - 0.01)) + step(-0.018, y), 0.0, 1.0);
+    let door_r = mix(0.42, 0.58, door_frame);
+    let door_g = mix(0.09, 0.14, door_frame);
+    let door_b = mix(0.08, 0.11, door_frame);
+
+    // 4. Stacked glowing warm lattice windows (oak 4-pane grid)
+    let win_x = step(abs(px - 0.01), 0.078);
+    let win_lo = win_x * step(0.025, y) * step(y, 0.170);
+    let win_hi = win_x * step(0.188, y) * step(y, 0.328);
+    let in_win = clamp(win_lo + win_hi, 0.0, 1.0);
+    let wy_lo = (y - 0.097) / 0.073;
+    let wy_hi = (y - 0.258) / 0.070;
+    let wy_rel = win_lo * wy_lo + win_hi * wy_hi;
+    let wx_rel = (px - 0.01) / 0.078;
+    let bar_v = step(abs(wx_rel), 0.14);
+    let bar_h = step(abs(wy_rel), 0.16);
+    let bar_edge = clamp(step(0.76, abs(wx_rel)) + step(0.76, abs(wy_rel)), 0.0, 1.0);
+    let win_bar = clamp(bar_v + bar_h + bar_edge, 0.0, 1.0);
+    let win_glow_r = mix(1.0, 0.62, win_bar);
+    let win_glow_g = mix(0.95, 0.42, win_bar);
+    let win_glow_b = mix(0.74, 0.21, win_bar);
+
+    // 5. Fence cages (lighter warm spruce posts flanking crimson wall)
+    let is_cage = step(0.23, abs_px) * step(abs_px, 0.48) * step(-0.17, y) * step(y, 0.34);
+    let cage_r = clamp(0.74 + wood_grain - plank_seam * 0.10, 0.38, 0.90);
+    let cage_g = clamp(0.51 + wood_grain * 0.72 - plank_seam * 0.08, 0.25, 0.68);
+    let cage_b = clamp(0.28 + wood_grain * 0.42 - plank_seam * 0.05, 0.12, 0.42);
+
+    // Combine base architectural materials
+    let body_r = mix(mix(wood_base_r, wall_r, is_wall), cage_r, is_cage);
+    let body_g = mix(mix(wood_base_g, wall_g, is_wall), cage_g, is_cage);
+    let body_b = mix(mix(wood_base_b, wall_b, is_wall), cage_b, is_cage);
+
+    let body2_r = mix(body_r, door_r, is_door);
+    let body2_g = mix(body_g, door_g, is_door);
+    let body2_b = mix(body_b, door_b, is_door);
+
+    let body3_r = mix(body2_r, win_glow_r, in_win);
+    let body3_g = mix(body2_g, win_glow_g, in_win);
+    let body3_b = mix(body2_b, win_glow_b, in_win);
+
+    let arch_r = mix(mix(body3_r, deck_r, is_deck), roof_col_r, is_roof);
+    let arch_g = mix(mix(body3_g, deck_g, is_deck), roof_col_g, is_roof);
+    let arch_b = mix(mix(body3_b, deck_b, is_deck), roof_col_b, is_roof);
+
+    // 6. Three glowing lanterns (static bright amber-white cores + dark iron caps)
+    let dl_lx = x - lantern_l.pos.x;
+    let dl_ly = y - lantern_l.pos.y;
+    let dl_l = sqrt(dl_lx * dl_lx + dl_ly * dl_ly);
+    let dl_mx = x - lantern_m.pos.x;
+    let dl_my = y - lantern_m.pos.y;
+    let dl_m = sqrt(dl_mx * dl_mx + dl_my * dl_my);
+    let dl_rx = x - lantern_r.pos.x;
+    let dl_ry = y - lantern_r.pos.y;
+    let dl_r = sqrt(dl_rx * dl_rx + dl_ry * dl_ry);
+
+    let cap_l = step(abs(x - lantern_l.pos.x), 0.042) * step(abs(y - (lantern_l.pos.y + 0.040)), 0.015);
+    let cap_m = step(abs(x - lantern_m.pos.x), 0.050) * step(abs(y - (lantern_m.pos.y + 0.048)), 0.017);
+    let cap_r = step(abs(x - lantern_r.pos.x), 0.042) * step(abs(y - (lantern_r.pos.y + 0.040)), 0.015);
+    let is_cap = clamp(cap_l + cap_m + cap_r, 0.0, 1.0);
+
+    let core_l = step(abs(x - lantern_l.pos.x), 0.032) * step(abs(y - lantern_l.pos.y), 0.030);
+    let core_m = step(abs(x - lantern_m.pos.x), 0.040) * step(abs(y - lantern_m.pos.y), 0.038);
+    let core_r = step(abs(x - lantern_r.pos.x), 0.032) * step(abs(y - lantern_r.pos.y), 0.030);
+    let is_core = clamp(core_l + core_m + core_r, 0.0, 1.0);
+
+    // Warm golden light spill bounced from lanterns & windows onto nearby wood & walls
+    let dw_x = px - 0.01;
+    let dw_y = y - 0.17;
+    let spill = exp(-dl_l * 7.5) * 0.42 + exp(-dl_m * 6.0) * 0.65 + exp(-dl_r * 7.5) * 0.42 + exp(-sqrt(dw_x * dw_x + dw_y * dw_y) * 5.2) * 0.30;
+
+    let lit_r = clamp(arch_r + spill * 0.62, 0.0, 1.0);
+    let lit_g = clamp(arch_g + spill * 0.36, 0.0, 1.0);
+    let lit_b = clamp(arch_b + spill * 0.10, 0.0, 1.0);
+
+    let fin_r = mix(mix(lit_r, 0.18, is_cap), 1.0, is_core);
+    let fin_g = mix(mix(lit_g, 0.19, is_cap), 0.94, is_core);
+    let fin_b = mix(mix(lit_b, 0.23, is_cap), 0.62, is_core);
+
+    R = fin_r;
+    G = fin_g;
+    B = fin_b;
+  }
+
+  // Strictly static voxel hill, dirt ledges, grassy caps, wooden staircase & bamboo
+  layer terrain blend: normal mask: hill_mask {
+    let px_x = floor(x * 34.0);
+    let px_y = floor(y * 34.0);
+    let dirt_n = noise(px_x * 0.72 + 1.4, px_y * 0.88 - 3.2);
+    let pebble = step(0.76, noise(px_x * 1.9 + 5.7, px_y * 1.7 + 2.3));
+    let dirt_r = clamp(0.42 + dirt_n * 0.22 - pebble * 0.14, 0.16, 0.64);
+    let dirt_g = clamp(0.24 + dirt_n * 0.14 - pebble * 0.09, 0.09, 0.42);
+    let dirt_b = clamp(0.13 + dirt_n * 0.08 - pebble * 0.05, 0.05, 0.24);
+
+    let step_idx = floor((x + 1.0) * 5.2);
+    let ridge_y = -0.62 + 0.08 * sin(step_idx * 1.9 + 0.7) + 0.05 * cos(step_idx * 3.1) - step(0.45, x) * 0.07 + step(x, -0.58) * 0.14;
+    let lip_0 = step(ridge_y - 0.085, y) * step(y, ridge_y + 0.11);
+    let lip_1 = step(-0.92, y) * step(y, -0.80) * step(x, -0.18);
+    let lip_2 = step(-1.24, y) * step(y, -1.12) * step(x, 0.22);
+    let lip_3 = step(-1.54, y) * step(y, -1.42);
+    let grass_m = clamp(lip_0 + lip_1 + lip_2 + lip_3, 0.0, 1.0);
+
+    let g_noise = noise(px_x * 0.95 - 2.1, px_y * 0.95 + 4.3);
+    let grass_r = clamp(0.25 + g_noise * 0.20, 0.12, 0.50);
+    let grass_g = clamp(0.48 + g_noise * 0.28, 0.24, 0.78);
+    let grass_b = clamp(0.14 + g_noise * 0.10, 0.07, 0.28);
+
+    let ao_band = clamp(exp(-abs(y - (ridge_y - 0.095)) * 22.0) * 0.40 + exp(-abs(y + 0.93) * 24.0) * 0.35 * step(x, -0.18) + exp(-abs(y + 1.25) * 24.0) * 0.35 * step(x, 0.22) + exp(-abs(y + 1.55) * 24.0) * 0.35, 0.0, 0.55);
+    let hill_r = mix(dirt_r, grass_r, grass_m) * (1.0 - ao_band);
+    let hill_g = mix(dirt_g, grass_g, grass_m) * (1.0 - ao_band);
+    let hill_b = mix(dirt_b, grass_b, grass_m) * (1.0 - ao_band);
+
+    // Foreground diagonal wooden staircase (15 crisp alternating plank steps)
+    let stair_prog = clamp((-0.16 - y) / 1.62, 0.0, 1.0);
+    let stair_cx = 0.25 + stair_prog * 0.44;
+    let stair_hw = 0.155 + stair_prog * 0.042;
+    let is_stair = step(abs(x - stair_cx), stair_hw) * step(-1.78, y) * step(y, -0.15);
+    let step_phase = fract(stair_prog * 14.5);
+    let is_tread = step(0.38, step_phase);
+    let edge_shadow = step(0.92, abs(x - stair_cx) / max(stair_hw, 0.001));
+    let st_grain = sin((x - stair_cx) * 120.0 + floor(stair_prog * 14.5) * 3.1) * 0.03;
+    let st_r = clamp((mix(0.30, 0.56, is_tread) + st_grain) * (1.0 - edge_shadow * 0.28), 0.12, 0.72);
+    let st_g = clamp((mix(0.19, 0.38, is_tread) + st_grain * 0.7) * (1.0 - edge_shadow * 0.28), 0.08, 0.50);
+    let st_b = clamp((mix(0.09, 0.19, is_tread) + st_grain * 0.4) * (1.0 - edge_shadow * 0.28), 0.04, 0.28);
+
+    let stair_sh = step(-1.78, y) * step(y, -0.16) * exp(-max((stair_cx - stair_hw) - x, 0.0) * 14.0) * step(x, stair_cx - stair_hw) * 0.38;
+
+    // Segmented green bamboo culms with crisp dark horizontal nodes
+    let b1 = step(abs(x + 0.88), 0.022) * step(-1.78, y) * step(y, -0.34);
+    let b2 = step(abs(x + 0.81), 0.017) * step(-1.45, y) * step(y, -0.38);
+    let b3 = step(abs(x + 0.69), 0.022) * step(-1.78, y) * step(y, -0.52);
+    let b4 = step(abs(x + 0.56), 0.016) * step(-1.28, y) * step(y, -0.58);
+    let b5 = step(abs(x + 0.27), 0.020) * step(-1.12, y) * step(y, -0.44);
+    let b6 = step(abs(x + 0.21), 0.014) * step(-0.98, y) * step(y, -0.52);
+    let b7 = step(abs(x - 0.62), 0.016) * step(-0.88, y) * step(y, -0.38);
+    let b8 = step(abs(x + 0.42), 0.019) * step(-1.78, y) * step(y, -1.04);
+    let b9 = step(abs(x + 0.74), 0.020) * step(-1.78, y) * step(y, -1.10);
+    let is_bamboo = clamp(b1 + b2 + b3 + b4 + b5 + b6 + b7 + b8 + b9, 0.0, 1.0);
+    let b_joint = step(0.86, fract(y * 7.8));
+    let b_shade = 0.72 + 0.28 * sin(x * 165.0);
+    let bm_r = mix(0.28, 0.14, b_joint) * b_shade;
+    let bm_g = mix(0.60, 0.34, b_joint) * b_shade;
+    let bm_b = mix(0.14, 0.07, b_joint) * b_shade;
+
+    let h_r = mix(hill_r * (1.0 - stair_sh), st_r, is_stair);
+    let h_g = mix(hill_g * (1.0 - stair_sh), st_g, is_stair);
+    let h_b = mix(hill_b * (1.0 - stair_sh), st_b, is_stair);
+
+    R = mix(h_r, bm_r, is_bamboo);
+    G = mix(h_g, bm_g, is_bamboo);
+    B = mix(h_b, bm_b, is_bamboo);
+  }
+
+  // Animated Layer 2: Rolling foreground twilight fog drifting over hill & lower stairs
+  layer fog_front blend: screen opacity: 0.92 {
+    let f_drift1 = t * fog_speed;
+    let f_drift2 = t * fog_speed * 1.48;
+    let band_y = y - fog_height;
+
+    // Strictly 0.0 everywhere above y = -0.08 + fog_height so sky, roof, windows & lanterns stay crisp & frozen
+    let top_cut = 1.0 - smoothstep(-0.56, -0.08, band_y);
+    let low_boost = smoothstep(-0.18, -1.45, band_y) * 0.55 + 0.45;
+
+    let warp_f = warp_noise(x * 1.25 - f_drift1, band_y * 2.15 + 1.7, 0.72, 4);
+    let billow_a = fbm(x * 1.75 - f_drift1 * 1.25 + warp_f * 0.65, band_y * 2.95 + warp_f * 0.30, 5);
+    let billow_b = fbm(x * 2.85 - f_drift2 * 0.90 - warp_f * 0.40 + 4.3, band_y * 3.60 - 0.5, 4);
+
+    let mist_shape = smoothstep(0.26, 0.76, billow_a * 0.64 + billow_b * 0.36);
+    let mist_amt = clamp(top_cut * low_boost * mist_shape * fog_density, 0.0, 0.85);
+
+    // Warm golden glow tinted into fog passing beneath the lanterns, lavender-rose elsewhere
+    let wl_x = x - lantern_l.pos.x;
+    let wl_y = y - (lantern_l.pos.y - 0.22);
+    let wm_x = x - lantern_m.pos.x;
+    let wm_y = y - (lantern_m.pos.y - 0.25);
+    let wr_x = x - lantern_r.pos.x;
+    let wr_y = y - (lantern_r.pos.y - 0.22);
+    let lant_l_warm = exp(-sqrt(wl_x * wl_x + wl_y * wl_y) * 2.8);
+    let lant_m_warm = exp(-sqrt(wm_x * wm_x + wm_y * wm_y) * 2.6);
+    let lant_r_warm = exp(-sqrt(wr_x * wr_x + wr_y * wr_y) * 2.8);
+    let warm_tint = clamp(lant_l_warm + lant_m_warm * 1.15 + lant_r_warm, 0.0, 1.0);
+
+    let fog_r = mix(0.68, 0.98, warm_tint);
+    let fog_g = mix(0.58, 0.76, warm_tint);
+    let fog_b = mix(0.76, 0.54, warm_tint);
+
+    R = fog_r * mist_amt;
+    G = fog_g * mist_amt;
+    B = fog_b * mist_amt;
+  }
+}
+
+post {
+  // Subtle static twilight vignette framing the shrine
+  stage shrine_vignette blend {
+    let vig = 1.0 - smoothstep(0.78, 1.95, sqrt(x * x * 0.92 + y * y * 0.55));
+    out = clamp(in * (0.86 + 0.14 * vig), 0.0, 1.0);
+  }
+}
+
+render {
+  mode: visual;
+  format: mp4;
+  name: "shrine-rolling-fog";
+  clamp: true;
+}`,
+  },
+  {
     id: 'preset-mslc-art-harmonograph',
     name: 'Victorian Harmonograph (Audio)',
     filename: 'victorian-harmonograph.mslc',
@@ -3307,5 +3938,71 @@ stage soft_lim blend {
 
 @render
 out=curve fmt=svg clamp=off`,
+  },
+  {
+    id: 'preset-msls-voronoi-noise',
+    name: 'Voronoi & Warped Noise',
+    filename: 'voronoi-noise.msls',
+    variant: 'msls',
+    domain: 'visual',
+    isPreset: true,
+    updatedAt: 0,
+    code: `program VoronoiNoise "Voronoi & Warped Noise"
+
+init {
+  identity {
+    colorspace: RGB;
+    fps: 60;
+    resolution: 1024x576;
+    duration: 10.0;
+  }
+
+  define {
+    param scale = 4.2 in [1.5, 10.0] step 0.1;
+    param warp_amt = 0.65 in [0.0, 1.6] step 0.05;
+    param jitter = 0.92 in [0.0, 1.0] step 0.02;
+  }
+}
+
+// Note: post block is intentionally omitted here to demonstrate that post is optional.
+process {
+  res_x: 1024;
+  res_y: 576;
+
+  execute {
+    let drift_x = t * 0.18;
+    let drift_y = t * 0.11;
+
+    let qx = perlin(x * 1.4 + drift_x, y * 1.4 - drift_y);
+    let qy = simplex(x * 1.4 - drift_y, y * 1.4 + drift_x);
+
+    let px = x * scale + qx * warp_amt;
+    let py = y * scale + qy * warp_amt;
+
+    let cell_f1 = voronoi(px, py, jitter);
+    let cell_edge = voronoi_edge(px, py, jitter);
+    let cell_id = voronoi_id(px, py, jitter);
+
+    let vein = 1.0 - smoothstep(0.02, 0.14, cell_edge);
+    let ridge = ridged(px * 0.45, py * 0.45, 4);
+    let turb = turbulence(px * 0.35 + t * 0.1, py * 0.35, 3);
+    let warp = warp_noise(x * 2.2 + qx * 0.25, y * 2.2 + qy * 0.25, warp_amt, 3);
+    let grain = rand_range(-0.02, 0.02, x * 240.0, y * 240.0, 7.0);
+
+    let base_hue = cell_id * 0.55 + warp * 0.32 + t * 0.03;
+    let shade = (1.0 - smoothstep(0.05, 0.95, cell_f1)) * 0.72 + turb * 0.28;
+
+    R = clamp(0.10 + shade * (0.35 + 0.55 * sin(base_hue * 6.283)) + vein * (0.65 + ridge * 0.35) + grain, 0.0, 1.0);
+    G = clamp(0.14 + shade * (0.45 + 0.40 * sin(base_hue * 6.283 + 2.1)) + vein * 0.88 + grain, 0.0, 1.0);
+    B = clamp(0.24 + shade * (0.58 + 0.35 * sin(base_hue * 6.283 + 4.2)) + vein * (0.95 + ridge * 0.2) + grain, 0.0, 1.0);
+  }
+}
+
+render {
+  mode: visual;
+  format: png;
+  name: "voronoi-noise";
+  clamp: true;
+}`,
   },
 ];

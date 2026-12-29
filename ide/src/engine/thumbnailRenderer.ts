@@ -355,9 +355,6 @@ export function renderPresetThumbnail(
                       bass: 0.42,
                       mid: 0.3,
                       high: 0.25,
-                      mx: 0,
-                      my: 0,
-                      md: 0,
                       params,
                     });
                   }

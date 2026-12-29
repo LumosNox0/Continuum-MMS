@@ -108,7 +108,7 @@ export const ContinuumLogoMark: React.FC<ContinuumLogoProps> = ({ className = ''
  * Larger standalone stylized SVG wordmark for "Continuum" (icon intentionally
  * omitted and reserved for the app icon). Features a gradient open precision C,
  * a faceted accent diamond dot on the i, and a flowing sine-wave ligature
- * beneath the continuous double-u pair. Adapts seamlessly to all 28 themes.
+ * beneath the continuous double-u pair. Adapts seamlessly to all 36 themes.
  */
 export const ContinuumWordmark: React.FC<{ size?: number }> = ({ size = 32 }) => {
   const uid = useId().replace(/:/g, '');

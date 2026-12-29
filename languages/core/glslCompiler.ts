@@ -7,6 +7,7 @@ import {
   type GlslPostPassMeta,
 } from './glslPostCompiler';
 import { FbmslExpr, FbmslFunctionDecl, FbmslOperation, FbmslProgram } from './types';
+import { lowerDictionaryAndLayers } from './layersDict';
 
 export interface GlslPassSpec {
   name: string;
@@ -16,7 +17,6 @@ export interface GlslPassSpec {
   inputBuffers: string[];
   usesFeedback: boolean;
   usesAudioReactive: boolean;
-  usesPointer: boolean;
   usesImageInput: boolean;
   usesAudioScope?: boolean;
   usesHistory?: boolean;
@@ -29,7 +29,6 @@ export interface GlslCompileResult {
   paramNames: string[];
   usesFeedback?: boolean;
   usesAudioReactive?: boolean;
-  usesPointer?: boolean;
   usesImageInput?: boolean;
   usesAudioScope?: boolean;
   usesMultiPass?: boolean;
@@ -185,6 +184,229 @@ const GLSL_HELPER_DEFS: Record<string, HelperDef> = {
     amp *= 0.5;
   }
   return norm > 0.0 ? value / norm : 0.0;
+}`,
+  },
+  fb_hash3: {
+    code: 'float fb_hash3(float x, float y, float z) { return fract(sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453123); }',
+  },
+  fb_rand: {
+    deps: ['fb_hash3'],
+    code: 'float fb_rand(float x, float y, float seed) { return fb_hash3(x + seed * 17.3, y - seed * 29.1, seed * 43.7); }',
+  },
+  fb_rand_range: {
+    deps: ['fb_rand'],
+    code: 'float fb_rand_range(float lo, float hi, float x, float y, float seed) { return lo + (hi - lo) * fb_rand(x, y, seed); }',
+  },
+  fb_noise3: {
+    deps: ['fb_hash3'],
+    code: `float fb_noise3(float x, float y, float z) {
+  float ix = floor(x), iy = floor(y), iz = floor(z);
+  float fx = x - ix, fy = y - iy, fz = z - iz;
+  float ux = fx * fx * (3.0 - 2.0 * fx);
+  float uy = fy * fy * (3.0 - 2.0 * fy);
+  float uz = fz * fz * (3.0 - 2.0 * fz);
+  float n000 = fb_hash3(ix, iy, iz);
+  float n100 = fb_hash3(ix + 1.0, iy, iz);
+  float n010 = fb_hash3(ix, iy + 1.0, iz);
+  float n110 = fb_hash3(ix + 1.0, iy + 1.0, iz);
+  float n001 = fb_hash3(ix, iy, iz + 1.0);
+  float n101 = fb_hash3(ix + 1.0, iy, iz + 1.0);
+  float n011 = fb_hash3(ix, iy + 1.0, iz + 1.0);
+  float n111 = fb_hash3(ix + 1.0, iy + 1.0, iz + 1.0);
+  float x00 = mix(n000, n100, ux);
+  float x10 = mix(n010, n110, ux);
+  float x01 = mix(n001, n101, ux);
+  float x11 = mix(n011, n111, ux);
+  return mix(mix(x00, x10, uy), mix(x01, x11, uy), uz);
+}`,
+  },
+  fb_graddot2: {
+    deps: ['fb_hash2', 'FB_TAU'],
+    code: `float fb_graddot2(float ix, float iy, float dx, float dy) {
+  float a = fb_hash2(ix, iy) * FB_TAU;
+  return cos(a) * dx + sin(a) * dy;
+}`,
+  },
+  fb_graddot3: {
+    deps: ['fb_hash3'],
+    code: `float fb_graddot3(float ix, float iy, float iz, float dx, float dy, float dz) {
+  vec3 g = vec3(
+    fb_hash3(ix, iy, iz) * 2.0 - 1.0,
+    fb_hash3(ix + 13.7, iy + 29.3, iz + 53.1) * 2.0 - 1.0,
+    fb_hash3(ix - 41.2, iy + 7.9, iz - 19.4) * 2.0 - 1.0
+  );
+  float len = max(1e-6, length(g));
+  return dot(g / len, vec3(dx, dy, dz));
+}`,
+  },
+  fb_perlin: {
+    deps: ['fb_graddot2'],
+    code: `float fb_perlin(float x, float y) {
+  float ix = floor(x), iy = floor(y);
+  float fx = x - ix, fy = y - iy;
+  float ux = fx * fx * fx * (fx * (fx * 6.0 - 15.0) + 10.0);
+  float uy = fy * fy * fy * (fy * (fy * 6.0 - 15.0) + 10.0);
+  float n00 = fb_graddot2(ix, iy, fx, fy);
+  float n10 = fb_graddot2(ix + 1.0, iy, fx - 1.0, fy);
+  float n01 = fb_graddot2(ix, iy + 1.0, fx, fy - 1.0);
+  float n11 = fb_graddot2(ix + 1.0, iy + 1.0, fx - 1.0, fy - 1.0);
+  return clamp(mix(mix(n00, n10, ux), mix(n01, n11, ux), uy) * 1.4142, -1.0, 1.0);
+}`,
+  },
+  fb_perlin3: {
+    deps: ['fb_graddot3'],
+    code: `float fb_perlin3(float x, float y, float z) {
+  float ix = floor(x), iy = floor(y), iz = floor(z);
+  float fx = x - ix, fy = y - iy, fz = z - iz;
+  float ux = fx * fx * fx * (fx * (fx * 6.0 - 15.0) + 10.0);
+  float uy = fy * fy * fy * (fy * (fy * 6.0 - 15.0) + 10.0);
+  float uz = fz * fz * fz * (fz * (fz * 6.0 - 15.0) + 10.0);
+  float c000 = fb_graddot3(ix, iy, iz, fx, fy, fz);
+  float c100 = fb_graddot3(ix + 1.0, iy, iz, fx - 1.0, fy, fz);
+  float c010 = fb_graddot3(ix, iy + 1.0, iz, fx, fy - 1.0, fz);
+  float c110 = fb_graddot3(ix + 1.0, iy + 1.0, iz, fx - 1.0, fy - 1.0, fz);
+  float c001 = fb_graddot3(ix, iy, iz + 1.0, fx, fy, fz - 1.0);
+  float c101 = fb_graddot3(ix + 1.0, iy, iz + 1.0, fx - 1.0, fy, fz - 1.0);
+  float c011 = fb_graddot3(ix, iy + 1.0, iz + 1.0, fx, fy - 1.0, fz - 1.0);
+  float c111 = fb_graddot3(ix + 1.0, iy + 1.0, iz + 1.0, fx - 1.0, fy - 1.0, fz - 1.0);
+  float y0 = mix(mix(c000, c100, ux), mix(c010, c110, ux), uy);
+  float y1 = mix(mix(c001, c101, ux), mix(c011, c111, ux), uy);
+  return clamp(mix(y0, y1, uz) * 1.15, -1.0, 1.0);
+}`,
+  },
+  fb_simplex: {
+    deps: ['fb_graddot2'],
+    code: `float fb_simplex(float x, float y) {
+  float K1 = 0.366025404;
+  float K2 = 0.211324865;
+  float s = (x + y) * K1;
+  float ix = floor(x + s), iy = floor(y + s);
+  float t = (ix + iy) * K2;
+  float ax = x - ix + t, ay = y - iy + t;
+  float ox = ax > ay ? 1.0 : 0.0;
+  float oy = 1.0 - ox;
+  float bx = ax - ox + K2, by = ay - oy + K2;
+  float cx = ax - 1.0 + 2.0 * K2, cy = ay - 1.0 + 2.0 * K2;
+  float m0 = max(0.5 - ax * ax - ay * ay, 0.0);
+  float m1 = max(0.5 - bx * bx - by * by, 0.0);
+  float m2 = max(0.5 - cx * cx - cy * cy, 0.0);
+  float v = m0*m0*m0*m0 * fb_graddot2(ix, iy, ax, ay)
+          + m1*m1*m1*m1 * fb_graddot2(ix + ox, iy + oy, bx, by)
+          + m2*m2*m2*m2 * fb_graddot2(ix + 1.0, iy + 1.0, cx, cy);
+  return clamp(70.0 * v, -1.0, 1.0);
+}`,
+  },
+  fb_simplex3: {
+    deps: ['fb_graddot3'],
+    code: `float fb_simplex3(float x, float y, float z) {
+  float F3 = 1.0 / 3.0;
+  float G3 = 1.0 / 6.0;
+  float s = (x + y + z) * F3;
+  float ix = floor(x + s), iy = floor(y + s), iz = floor(z + s);
+  float t = (ix + iy + iz) * G3;
+  float x0 = x - ix + t, y0 = y - iy + t, z0 = z - iz + t;
+  float i1 = 0.0, j1 = 0.0, k1 = 0.0, i2 = 0.0, j2 = 0.0, k2 = 0.0;
+  if (x0 >= y0) {
+    if (y0 >= z0) { i1 = 1.0; i2 = 1.0; j2 = 1.0; }
+    else if (x0 >= z0) { i1 = 1.0; i2 = 1.0; k2 = 1.0; }
+    else { k1 = 1.0; i2 = 1.0; k2 = 1.0; }
+  } else {
+    if (y0 < z0) { k1 = 1.0; j2 = 1.0; k2 = 1.0; }
+    else if (x0 < z0) { j1 = 1.0; j2 = 1.0; k2 = 1.0; }
+    else { j1 = 1.0; i2 = 1.0; j2 = 1.0; }
+  }
+  float x1 = x0 - i1 + G3, y1 = y0 - j1 + G3, z1 = z0 - k1 + G3;
+  float x2 = x0 - i2 + 2.0 * G3, y2 = y0 - j2 + 2.0 * G3, z2 = z0 - k2 + 2.0 * G3;
+  float x3 = x0 - 0.5, y3 = y0 - 0.5, z3 = z0 - 0.5;
+  float m0 = max(0.6 - x0*x0 - y0*y0 - z0*z0, 0.0);
+  float m1 = max(0.6 - x1*x1 - y1*y1 - z1*z1, 0.0);
+  float m2 = max(0.6 - x2*x2 - y2*y2 - z2*z2, 0.0);
+  float m3 = max(0.6 - x3*x3 - y3*y3 - z3*z3, 0.0);
+  float v = m0*m0*m0*m0 * fb_graddot3(ix, iy, iz, x0, y0, z0)
+          + m1*m1*m1*m1 * fb_graddot3(ix + i1, iy + j1, iz + k1, x1, y1, z1)
+          + m2*m2*m2*m2 * fb_graddot3(ix + i2, iy + j2, iz + k2, x2, y2, z2)
+          + m3*m3*m3*m3 * fb_graddot3(ix + 1.0, iy + 1.0, iz + 1.0, x3, y3, z3);
+  return clamp(32.0 * v, -1.0, 1.0);
+}`,
+  },
+  fb_fbm3: {
+    deps: ['fb_noise3'],
+    code: `float fb_fbm3(float x, float y, float z, float octaves) {
+  int count = int(clamp(floor(octaves + 0.5), 1.0, 8.0));
+  float value = 0.0, amp = 0.5, freq = 1.0, norm = 0.0;
+  for (int i = 0; i < 8; i++) {
+    if (i >= count) break;
+    value += amp * fb_noise3(x * freq, y * freq, z * freq);
+    norm += amp;
+    freq *= 2.02;
+    amp *= 0.5;
+  }
+  return norm > 0.0 ? value / norm : 0.0;
+}`,
+  },
+  fb_ridged: {
+    deps: ['fb_perlin'],
+    code: `float fb_ridged(float x, float y, float octaves) {
+  int count = int(clamp(floor(octaves + 0.5), 1.0, 8.0));
+  float value = 0.0, amp = 0.5, freq = 1.0, norm = 0.0;
+  for (int i = 0; i < 8; i++) {
+    if (i >= count) break;
+    float n = 1.0 - abs(fb_perlin(x * freq, y * freq));
+    value += amp * n * n;
+    norm += amp;
+    freq *= 2.05;
+    amp *= 0.5;
+  }
+  return norm > 0.0 ? value / norm : 0.0;
+}`,
+  },
+  fb_turbulence: {
+    deps: ['fb_perlin'],
+    code: `float fb_turbulence(float x, float y, float octaves) {
+  int count = int(clamp(floor(octaves + 0.5), 1.0, 8.0));
+  float value = 0.0, amp = 0.5, freq = 1.0, norm = 0.0;
+  for (int i = 0; i < 8; i++) {
+    if (i >= count) break;
+    value += amp * abs(fb_perlin(x * freq, y * freq));
+    norm += amp;
+    freq *= 2.02;
+    amp *= 0.5;
+  }
+  return norm > 0.0 ? value / norm : 0.0;
+}`,
+  },
+  fb_voronoi_core: {
+    deps: ['fb_hash2'],
+    code: `vec3 fb_voronoi_core(float x, float y, float jitter) {
+  float j = clamp(jitter, 0.0, 1.0);
+  float ix = floor(x), iy = floor(y);
+  float fx = x - ix, fy = y - iy;
+  float f1 = 8.0, f2 = 8.0, id = 0.0;
+  for (int oy = -1; oy <= 1; oy++) {
+    for (int ox = -1; ox <= 1; ox++) {
+      float cx = ix + float(ox);
+      float cy = iy + float(oy);
+      float px = float(ox) + 0.5 + (fb_hash2(cx, cy) - 0.5) * j;
+      float py = float(oy) + 0.5 + (fb_hash2(cx + 17.3, cy - 31.7) - 0.5) * j;
+      float d = length(vec2(px - fx, py - fy));
+      if (d < f1) {
+        f2 = f1;
+        f1 = d;
+        id = fb_hash2(cx - 11.1, cy + 43.9);
+      } else if (d < f2) {
+        f2 = d;
+      }
+    }
+  }
+  return vec3(f1, f2, id);
+}`,
+  },
+  fb_warp_noise: {
+    deps: ['fb_fbm'],
+    code: `float fb_warp_noise(float x, float y, float strength, float octaves) {
+  float qx = fb_fbm(x + 1.7, y + 9.2, octaves);
+  float qy = fb_fbm(x + 8.3, y + 2.8, octaves);
+  return fb_fbm(x + qx * strength, y + qy * strength, octaves);
 }`,
   },
   fb_tri: {
@@ -681,9 +903,10 @@ function getExactEarlyExitGuard(op: FbmslOperation): {
  * fragment shader with dead-helper elimination, strength reduction, and loop early exits.
  */
 export function compileFbmslToGlsl(
-  rawProgram: FbmslProgram,
+  inputProgram: FbmslProgram,
   options: GlslCompileOptions = {}
 ): GlslCompileResult {
+  const rawProgram = lowerDictionaryAndLayers(inputProgram);
   const program = options.skipOptimize ? rawProgram : optimizeFbmslProgram(rawProgram).program;
 
   if (program.render.mode !== 'visual' && program.render.mode !== 'av') {
@@ -759,10 +982,6 @@ export function compileFbmslToGlsl(
   const declaredBufferSet = new Set(declaredBuffers.map((b) => b.name));
 
   const AUDIO_REACTIVE_UNIFORMS = new Set(['rms', 'bass', 'mid', 'high']);
-  const POINTER_UNIFORMS = new Set([
-    'mx', 'my', 'md', 'mvx', 'mvy',
-    'click_x', 'click_y', 'click_t', 'hold_t', 'wheel', 'key_num',
-  ]);
   const VEC_CALL_NAMES = new Set([
     'vec2', 'vec3', 'vec4', 'rgb', 'rgba', 'hsv', 'hsl', 'yuv', 'cmyk', 'hex', 'gray',
     'spectrum', 'thin_film', 'palette', 'gradient', 'prev_frame', 'prev_frame_uv',
@@ -786,7 +1005,6 @@ export function compileFbmslToGlsl(
     let usesFeedback = false;
     let usesHistoryLocal = false;
     let usesAudioReactive = false;
-    let usesPointer = false;
     let usesImageInput = false;
     let usesAudioScope = false;
     const usedBuffers: string[] = [];
@@ -980,10 +1198,6 @@ export function compileFbmslToGlsl(
         }
         if (AUDIO_REACTIVE_UNIFORMS.has(expr.name)) {
           usesAudioReactive = true;
-          return `u_${expr.name}`;
-        }
-        if (POINTER_UNIFORMS.has(expr.name)) {
-          usesPointer = true;
           return `u_${expr.name}`;
         }
         if (expr.name === 'has_img') {
@@ -1316,8 +1530,30 @@ export function compileFbmslToGlsl(
             return `fb_env(${args[0]}, ${args[1] ?? '0.02'}, ${args[2] ?? '0.2'}, ${args[3] ?? '0.5'}, ${args[4] ?? '0.4'}, ${args[5] ?? '2.0'})`;
           case 'hash':
             return args.length >= 2 ? `fb_hash2(${args[0]}, ${args[1]})` : `fb_hash1(${args[0]})`;
+          case 'hash3': return `fb_hash3(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'})`;
+          case 'rand': return `fb_rand(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'})`;
+          case 'rand_range': return `fb_rand_range(${args[0] ?? '0.0'}, ${args[1] ?? '1.0'}, ${args[2] ?? '0.0'}, ${args[3] ?? '0.0'}, ${args[4] ?? '0.0'})`;
           case 'noise': return `fb_noise(${args[0]}, ${args[1]})`;
+          case 'noise3': return `fb_noise3(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'})`;
+          case 'perlin': return `fb_perlin(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'})`;
+          case 'perlin3': return `fb_perlin3(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'})`;
+          case 'simplex': return `fb_simplex(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'})`;
+          case 'simplex3': return `fb_simplex3(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'})`;
           case 'fbm': return `fb_fbm(${args[0]}, ${args[1]}, ${args[2] ?? '4.0'})`;
+          case 'fbm3': return `fb_fbm3(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}, ${args[3] ?? '4.0'})`;
+          case 'ridged': return `fb_ridged(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '4.0'})`;
+          case 'turbulence': return `fb_turbulence(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '4.0'})`;
+          case 'voronoi':
+          case 'worley':
+            return `fb_voronoi_core(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '1.0'}).x`;
+          case 'voronoi_edge': {
+            const vExpr = `fb_voronoi_core(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '1.0'})`;
+            return `((${vExpr}).y - (${vExpr}).x)`;
+          }
+          case 'voronoi_id':
+            return `fb_voronoi_core(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '1.0'}).z`;
+          case 'warp_noise':
+            return `fb_warp_noise(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '1.2'}, ${args[3] ?? '4.0'})`;
           case 'sd_sphere': return `fb_sd_sphere(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}, ${args[3] ?? '0.5'})`;
           case 'sd_box': return `fb_sd_box(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}, ${args[3] ?? '0.5'}, ${args[4] ?? '0.5'}, ${args[5] ?? '0.5'})`;
           case 'sd_round_box': return `fb_sd_round_box(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}, ${args[3] ?? '0.5'}, ${args[4] ?? '0.5'}, ${args[5] ?? '0.5'}, ${args[6] ?? '0.1'})`;
@@ -1391,7 +1627,7 @@ export function compileFbmslToGlsl(
       const elems = expr.elements.map((el) => emitExpr(el, emptyBindings, scopeDeclared));
       flushPreTo(indent);
       const existing = varArrayMeta.get(targetName);
-      if (existing && existing.length === n) {
+      if (existing && existing.length === n && scopeDeclared.has(targetName)) {
         elems.forEach((el, idx) => {
           bodyLines.push(`${indent}${existing.glslName}[${idx}] = ${el};`);
         });
@@ -1413,7 +1649,7 @@ export function compileFbmslToGlsl(
     if (vecInfo) {
       flushPreTo(indent);
       const existing = varVecMeta.get(targetName);
-      if (existing) {
+      if (existing && scopeDeclared.has(targetName)) {
         bodyLines.push(`${indent}${existing.glslName} = ${vecInfo.code};`);
         existing.dim = vecInfo.dim;
       } else {
@@ -1819,15 +2055,6 @@ export function compileFbmslToGlsl(
     }
   }
   const hasAudioUniforms = audioUniformLines.length > 0;
-  const pointerUniformLines: string[] = [];
-  if (usesPointer) {
-    for (const u of ['mx', 'my', 'md', 'mvx', 'mvy', 'click_x', 'click_y', 'click_t', 'hold_t', 'wheel', 'key_num']) {
-      if (new RegExp(`\\bu_${u}\\b`).test(fullRefText)) {
-        pointerUniformLines.push(`uniform float u_${u};`);
-      }
-    }
-  }
-  const hasPointerUniforms = pointerUniformLines.length > 0;
   const feedbackUsed = usesFeedback && /\bfb_prev_frame(?:_uv)?\(/.test(fullRefText);
   const feedbackHeader = feedbackUsed
     ? `uniform sampler2D u_prevFrame;
@@ -1970,7 +2197,6 @@ vec4 fb_audio_view(float u, float v, float style) {
   );
   const uniformDecls = [
     ...audioUniformLines,
-    ...pointerUniformLines,
     ...bufferUniformLines,
     ...stateUniformLines,
     ...paramNames.map((_, idx) => `uniform float u_p${idx};`),
@@ -2045,7 +2271,6 @@ ${bodyBlock}
       inputBuffers: usedBuffers,
       usesFeedback: feedbackUsed,
       usesAudioReactive: hasAudioUniforms,
-      usesPointer: hasPointerUniforms,
       usesImageInput: imageInputUsed,
       usesAudioScope: audioScopeUsed,
       usesHistory: usesHistoryLocal,
@@ -2066,7 +2291,6 @@ ${bodyBlock}
 
   const anyFeedback = allPasses.some((p) => p.usesFeedback);
   const anyAudio = allPasses.some((p) => p.usesAudioReactive);
-  const anyPointer = allPasses.some((p) => p.usesPointer);
   const anyImage = allPasses.some((p) => p.usesImageInput);
   const anyAudioScope = allPasses.some((p) => p.usesAudioScope);
   const anyHistory = allPasses.some((p) => p.usesHistory);
@@ -2079,7 +2303,6 @@ ${bodyBlock}
     paramNames,
     usesFeedback: anyFeedback,
     usesAudioReactive: anyAudio,
-    usesPointer: anyPointer,
     usesImageInput: anyImage,
     usesAudioScope: anyAudioScope,
     usesMultiPass: hasMultiPass,

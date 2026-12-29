@@ -501,13 +501,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className="flex-1 min-w-0 h-5 px-1.5 rounded border text-[11px] font-mono-code focus:outline-none"
           style={{
             backgroundColor: 'var(--bg-canvas)',
-            borderColor: draftError ? '#f43f5e' : 'var(--accent-primary)',
+            borderColor: draftError ? 'var(--status-danger)' : 'var(--accent-primary)',
             color: 'var(--text-primary)',
           }}
         />
       </div>
       {draftError && (
-        <div className="text-[10px] pl-5 pt-0.5 text-[#f43f5e] leading-tight">{draftError}</div>
+        <div className="text-[10px] pl-5 pt-0.5 text-[var(--status-danger)] leading-tight">{draftError}</div>
       )}
     </div>
   );
@@ -625,7 +625,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       e.stopPropagation();
                       startCreate('create-file', folder.id);
                     }}
-                    className="p-0.5 rounded hover:bg-white/10 cursor-pointer"
+                    className="p-0.5 rounded hover:bg-[var(--hover-strong)] cursor-pointer"
                     style={{ color: 'var(--text-muted)' }}
                   >
                     <FilePlus className="w-3 h-3" />
@@ -637,7 +637,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       e.stopPropagation();
                       startCreate('create-folder', folder.id);
                     }}
-                    className="p-0.5 rounded hover:bg-white/10 cursor-pointer"
+                    className="p-0.5 rounded hover:bg-[var(--hover-strong)] cursor-pointer"
                     style={{ color: 'var(--text-muted)' }}
                   >
                     <FolderPlus className="w-3 h-3" />
@@ -649,7 +649,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       e.stopPropagation();
                       startRename('folder', folder.id);
                     }}
-                    className="p-0.5 rounded hover:bg-white/10 cursor-pointer"
+                    className="p-0.5 rounded hover:bg-[var(--hover-strong)] cursor-pointer"
                     style={{ color: 'var(--text-muted)' }}
                   >
                     <Pencil className="w-2.5 h-2.5" />
@@ -661,7 +661,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       e.stopPropagation();
                       handleRequestDeleteFolder(folder.id);
                     }}
-                    className="p-0.5 rounded hover:text-[#f43f5e] cursor-pointer"
+                    className="p-0.5 rounded hover:text-[var(--status-danger)] cursor-pointer"
                     style={{ color: 'var(--text-muted)' }}
                   >
                     <Trash2 className="w-3 h-3" />
@@ -674,7 +674,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   className="mx-1.5 my-1 px-2 py-1.5 rounded border text-[10px] space-y-1.5"
                   style={{
                     backgroundColor: 'var(--bg-surface)',
-                    borderColor: '#f43f5e',
+                    borderColor: 'var(--status-danger)',
                     color: 'var(--text-secondary)',
                   }}
                 >
@@ -694,7 +694,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         setConfirmDeleteFolderId(null);
                         if (selectedFolderId === folder.id) setSelectedFolderId(null);
                       }}
-                      className="px-2 py-0.5 rounded text-[10px] font-medium bg-[#f43f5e] text-white cursor-pointer"
+                      className="px-2 py-0.5 rounded text-[10px] font-medium bg-[var(--status-danger)] text-white cursor-pointer"
                     >
                       Delete
                     </button>
@@ -773,7 +773,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 />
               )}
               {packMissing ? (
-                <AlertTriangle className="w-3 h-3 shrink-0 text-[#f59e0b]" />
+                <AlertTriangle className="w-3 h-3 shrink-0 text-[var(--status-warning)]" />
               ) : (
                 <FileCode2
                   className="w-3 h-3 shrink-0"
@@ -785,7 +785,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <span
                   title="Unsaved changes"
                   className="w-1.5 h-1.5 rounded-full shrink-0 group-hover:hidden"
-                  style={{ backgroundColor: '#f59e0b' }}
+                  style={{ backgroundColor: 'var(--status-warning)' }}
                 />
               )}
               <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
@@ -796,7 +796,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     e.stopPropagation();
                     startRename('file', file.id);
                   }}
-                  className="p-0.5 rounded hover:bg-white/10 cursor-pointer"
+                  className="p-0.5 rounded hover:bg-[var(--hover-strong)] cursor-pointer"
                   style={{ color: 'var(--text-muted)' }}
                 >
                   <Pencil className="w-2.5 h-2.5" />
@@ -808,7 +808,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     e.stopPropagation();
                     onDuplicateFile(file.id, file.parentId ?? null);
                   }}
-                  className="p-0.5 rounded hover:bg-white/10 cursor-pointer"
+                  className="p-0.5 rounded hover:bg-[var(--hover-strong)] cursor-pointer"
                   style={{ color: 'var(--text-muted)' }}
                 >
                   <Copy className="w-2.5 h-2.5" />
@@ -820,7 +820,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     e.stopPropagation();
                     onDeleteFile(file.id);
                   }}
-                  className="p-0.5 rounded hover:text-[#f43f5e] cursor-pointer"
+                  className="p-0.5 rounded hover:text-[var(--status-danger)] cursor-pointer"
                   style={{ color: 'var(--text-muted)' }}
                 >
                   <Trash2 className="w-3 h-3" />
@@ -936,13 +936,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className="flex-1 min-w-0 h-5 px-1.5 rounded border text-[11px] font-mono-code focus:outline-none"
           style={{
             backgroundColor: 'var(--bg-canvas)',
-            borderColor: diskDraftError ? '#f43f5e' : 'var(--accent-primary)',
+            borderColor: diskDraftError ? 'var(--status-danger)' : 'var(--accent-primary)',
             color: 'var(--text-primary)',
           }}
         />
       </div>
       {diskDraftError && (
-        <div className="text-[10px] pl-5 pt-0.5 text-[#f43f5e] leading-tight">{diskDraftError}</div>
+        <div className="text-[10px] pl-5 pt-0.5 text-[var(--status-danger)] leading-tight">{diskDraftError}</div>
       )}
     </div>
   );
@@ -1042,7 +1042,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   onContextMenu={(e) =>
                     openContextMenu(e, 'disk-dir', entry.relativePath, parentPath, entry.name)
                   }
-                  className="group relative flex items-center gap-1 pr-1 h-[25px] rounded text-[11.5px] cursor-pointer hover:bg-white/5 transition-colors"
+                  className="group relative flex items-center gap-1 pr-1 h-[25px] rounded text-[11.5px] cursor-pointer hover:bg-[var(--hover-subtle)] transition-colors"
                   style={{
                     paddingLeft: `${padLeft}px`,
                     backgroundColor: isDropHere
@@ -1081,7 +1081,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           e.stopPropagation();
                           startDiskCreate('create-file', entry.relativePath);
                         }}
-                        className="p-0.5 rounded hover:bg-white/10 cursor-pointer"
+                        className="p-0.5 rounded hover:bg-[var(--hover-strong)] cursor-pointer"
                         style={{ color: 'var(--text-muted)' }}
                       >
                         <FilePlus className="w-3 h-3" />
@@ -1095,7 +1095,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           e.stopPropagation();
                           startDiskCreate('create-folder', entry.relativePath);
                         }}
-                        className="p-0.5 rounded hover:bg-white/10 cursor-pointer"
+                        className="p-0.5 rounded hover:bg-[var(--hover-strong)] cursor-pointer"
                         style={{ color: 'var(--text-muted)' }}
                       >
                         <FolderPlus className="w-3 h-3" />
@@ -1114,7 +1114,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             value: entry.name,
                           });
                         }}
-                        className="p-0.5 rounded hover:bg-white/10 cursor-pointer"
+                        className="p-0.5 rounded hover:bg-[var(--hover-strong)] cursor-pointer"
                         style={{ color: 'var(--text-muted)' }}
                       >
                         <Pencil className="w-2.5 h-2.5" />
@@ -1128,7 +1128,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           e.stopPropagation();
                           setConfirmDeleteDiskPath(entry.relativePath);
                         }}
-                        className="p-0.5 rounded hover:text-[#f43f5e] cursor-pointer"
+                        className="p-0.5 rounded hover:text-[var(--status-danger)] cursor-pointer"
                         style={{ color: 'var(--text-muted)' }}
                       >
                         <Trash2 className="w-3 h-3" />
@@ -1141,7 +1141,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     className="mx-1.5 my-1 px-2 py-1.5 rounded border text-[10px] space-y-1.5"
                     style={{
                       backgroundColor: 'var(--bg-surface)',
-                      borderColor: '#f43f5e',
+                      borderColor: 'var(--status-danger)',
                       color: 'var(--text-secondary)',
                     }}
                   >
@@ -1156,7 +1156,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           if (selectedDiskDir === entry.relativePath) setSelectedDiskDir('');
                           setConfirmDeleteDiskPath(null);
                         }}
-                        className="px-2 py-0.5 rounded text-[10px] font-medium bg-[#f43f5e] text-white cursor-pointer"
+                        className="px-2 py-0.5 rounded text-[10px] font-medium bg-[var(--status-danger)] text-white cursor-pointer"
                       >
                         Delete
                       </button>
@@ -1228,7 +1228,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }
               title={isFbmsl ? `Open ${entry.relativePath}` : entry.relativePath}
               className={`group relative flex items-center gap-1.5 pr-1.5 h-[24px] rounded text-[11.5px] transition-colors ${
-                isFbmsl ? 'cursor-pointer hover:bg-white/5' : 'opacity-60 cursor-default'
+                isFbmsl ? 'cursor-pointer hover:bg-[var(--hover-subtle)]' : 'opacity-60 cursor-default'
               }`}
               style={{
                 paddingLeft: `${padLeft + 14}px`,
@@ -1261,7 +1261,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <span
                   title="Unsaved changes"
                   className="w-1.5 h-1.5 rounded-full shrink-0 group-hover:hidden"
-                  style={{ backgroundColor: '#f59e0b' }}
+                  style={{ backgroundColor: 'var(--status-warning)' }}
                 />
               )}
               <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
@@ -1273,7 +1273,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       e.stopPropagation();
                       void onDuplicateDiskFile(entry.relativePath);
                     }}
-                    className="p-0.5 rounded hover:bg-white/10 cursor-pointer"
+                    className="p-0.5 rounded hover:bg-[var(--hover-strong)] cursor-pointer"
                     style={{ color: 'var(--text-muted)' }}
                   >
                     <Copy className="w-2.5 h-2.5" />
@@ -1292,7 +1292,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         value: entry.name,
                       });
                     }}
-                    className="p-0.5 rounded hover:bg-white/10 cursor-pointer"
+                    className="p-0.5 rounded hover:bg-[var(--hover-strong)] cursor-pointer"
                     style={{ color: 'var(--text-muted)' }}
                   >
                     <Pencil className="w-2.5 h-2.5" />
@@ -1306,7 +1306,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       e.stopPropagation();
                       void onDeleteDiskEntry(entry.relativePath, 'file');
                     }}
-                    className="p-0.5 rounded hover:text-[#f43f5e] cursor-pointer"
+                    className="p-0.5 rounded hover:text-[var(--status-danger)] cursor-pointer"
                     style={{ color: 'var(--text-muted)' }}
                   >
                     <Trash2 className="w-3 h-3" />
@@ -1474,12 +1474,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             </span>
                           )}
                           {diskSaveState === 'saved' && (
-                            <span className="text-[9.5px] font-medium text-[#10b981]">
+                            <span className="text-[9.5px] font-medium text-[var(--status-success)]">
                               Saved
                             </span>
                           )}
                           {diskSaveState === 'error' && (
-                            <span className="text-[9.5px] font-medium text-[#f43f5e]">
+                            <span className="text-[9.5px] font-medium text-[var(--status-danger)]">
                               Error
                             </span>
                           )}
@@ -1517,7 +1517,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           onClick={onSaveAll}
                           title="Save all modified files to disk (Ctrl/Cmd+Shift+S)"
                           aria-label="Save all to folder"
-                          className="p-1 rounded hover:bg-white/10 cursor-pointer"
+                          className="p-1 rounded hover:bg-[var(--hover-strong)] cursor-pointer"
                           style={{ color: 'var(--accent-primary)' }}
                         >
                           <Save className="w-3 h-3" />
@@ -1529,7 +1529,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           onClick={onRefreshFolder}
                           title="Refresh folder contents"
                           aria-label="Refresh folder contents"
-                          className="p-1 rounded hover:bg-white/10 cursor-pointer"
+                          className="p-1 rounded hover:bg-[var(--hover-strong)] cursor-pointer"
                           style={{ color: 'var(--text-secondary)' }}
                         >
                           <RefreshCw className="w-3 h-3" />
@@ -1541,7 +1541,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           onClick={onCloseFolder}
                           title="Close linked folder"
                           aria-label="Close linked folder"
-                          className="p-1 rounded hover:bg-white/10 cursor-pointer"
+                          className="p-1 rounded hover:bg-[var(--hover-strong)] cursor-pointer"
                           style={{ color: 'var(--text-secondary)' }}
                         >
                           <X className="w-3 h-3" />
@@ -1572,7 +1572,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         onClick={onForgetPendingFolder}
                         title="Forget saved folder"
                         aria-label="Forget saved folder"
-                        className="p-1.5 rounded border hover:bg-white/10 cursor-pointer shrink-0"
+                        className="p-1.5 rounded border hover:bg-[var(--hover-strong)] cursor-pointer shrink-0"
                         style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
                       >
                         <X className="w-3 h-3" />
@@ -1619,7 +1619,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   style={{
                     backgroundColor: 'rgba(245, 158, 11, 0.1)',
                     borderColor: 'rgba(245, 158, 11, 0.35)',
-                    color: '#f59e0b',
+                    color: 'var(--status-warning)',
                   }}
                 >
                   <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
@@ -1679,7 +1679,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               style={{
                 backgroundColor: 'rgba(245, 158, 11, 0.1)',
                 borderColor: 'rgba(245, 158, 11, 0.35)',
-                color: '#f59e0b',
+                color: 'var(--status-warning)',
               }}
             >
               {moveHint}
@@ -1688,7 +1688,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           {/* Scrollable Unified Tree View */}
           <div
-            className="flex-1 overflow-y-auto py-1.5 px-1.5 space-y-2"
+            className="flex-1 overflow-y-auto py-1.5 px-1.5 space-y-2 continuum-scroll-gutter"
             onDragOver={(e) => {
               if (openedFolder && diskDragItem && onMoveDiskEntry) {
                 e.preventDefault();
@@ -1790,7 +1790,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             onSelect(file.id);
                           }}
                           title={`${file.filename} (not yet saved to a folder)`}
-                          className="group flex items-center gap-1.5 pl-2.5 pr-1.5 h-[24px] rounded text-[11.5px] cursor-pointer hover:bg-white/5 transition-colors"
+                          className="group flex items-center gap-1.5 pl-2.5 pr-1.5 h-[24px] rounded text-[11.5px] cursor-pointer hover:bg-[var(--hover-subtle)] transition-colors"
                           style={{
                             backgroundColor: isActive ? 'var(--bg-elevated)' : 'transparent',
                             color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)',
@@ -1805,7 +1805,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           <span
                             title="Not saved to folder"
                             className="w-1.5 h-1.5 rounded-full shrink-0 group-hover:hidden"
-                            style={{ backgroundColor: '#f59e0b' }}
+                            style={{ backgroundColor: 'var(--status-warning)' }}
                           />
                           <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
                             {onSaveScratchFile && (
@@ -1816,7 +1816,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                   e.stopPropagation();
                                   onSaveScratchFile(file.id);
                                 }}
-                                className="p-0.5 rounded hover:bg-white/10 cursor-pointer"
+                                className="p-0.5 rounded hover:bg-[var(--hover-strong)] cursor-pointer"
                                 style={{ color: 'var(--accent-primary)' }}
                               >
                                 <Save className="w-3 h-3" />
@@ -1829,7 +1829,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                 e.stopPropagation();
                                 onDeleteFile(file.id);
                               }}
-                              className="p-0.5 rounded hover:text-[#f43f5e] cursor-pointer"
+                              className="p-0.5 rounded hover:text-[var(--status-danger)] cursor-pointer"
                               style={{ color: 'var(--text-muted)' }}
                             >
                               <Trash2 className="w-3 h-3" />
@@ -1954,7 +1954,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                       style={{ left: '22px', backgroundColor: 'var(--border-subtle)' }}
                                     />
                                     {packMissing ? (
-                                      <AlertTriangle className="w-3 h-3 shrink-0 text-[#f59e0b]" />
+                                      <AlertTriangle className="w-3 h-3 shrink-0 text-[var(--status-warning)]" />
                                     ) : (
                                       <FileCode2
                                         className="w-3 h-3 shrink-0"
@@ -1971,7 +1971,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                         e.stopPropagation();
                                         onDuplicateFile(prog.id, defaultCreateParent());
                                       }}
-                                      className="hidden group-hover:flex p-0.5 rounded hover:bg-white/10 cursor-pointer shrink-0"
+                                      className="hidden group-hover:flex p-0.5 rounded hover:bg-[var(--hover-strong)] cursor-pointer shrink-0"
                                       style={{ color: 'var(--text-muted)' }}
                                     >
                                       <Copy className="w-2.5 h-2.5" />
@@ -2030,7 +2030,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               />
             </div>
           </div>
-          <div className="flex-1 overflow-y-auto py-2 px-2 space-y-2">
+          <div className="flex-1 overflow-y-auto py-2 px-2 space-y-2 continuum-scroll-gutter">
             {fnCategories.map((cat) => {
               const items = filteredFunctions.filter((f) => f.category === cat);
               if (items.length === 0) return null;
@@ -2096,7 +2096,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                   Returns: {fn.returnType}
                                 </div>
                                 {fn.constraints && (
-                                  <div className="text-[#f59e0b] text-[10px]">{fn.constraints}</div>
+                                  <div className="text-[var(--status-warning)] text-[10px]">{fn.constraints}</div>
                                 )}
                                 <button
                                   type="button"
@@ -2174,7 +2174,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </button>
               <button
                 type="button"
-                className="w-full flex items-center gap-2 px-3 py-1.5 text-left continuum-menu-item text-[#f43f5e] cursor-pointer"
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left continuum-menu-item text-[var(--status-danger)] cursor-pointer"
                 onClick={() => handleRequestDeleteFolder(contextMenu.id!)}
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -2207,7 +2207,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
               <button
                 type="button"
-                className="w-full flex items-center gap-2 px-3 py-1.5 text-left continuum-menu-item text-[#f43f5e] cursor-pointer"
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left continuum-menu-item text-[var(--status-danger)] cursor-pointer"
                 onClick={() => {
                   onDeleteFile(contextMenu.id!);
                   setContextMenu(null);
@@ -2284,7 +2284,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {onDeleteDiskEntry && (
                 <button
                   type="button"
-                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left continuum-menu-item text-[#f43f5e] cursor-pointer"
+                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left continuum-menu-item text-[var(--status-danger)] cursor-pointer"
                   onClick={() => {
                     const rel = contextMenu.id!;
                     setContextMenu(null);
@@ -2335,7 +2335,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
                   <button
                     type="button"
-                    className="w-full flex items-center gap-2 px-3 py-1.5 text-left continuum-menu-item text-[#f43f5e] cursor-pointer"
+                    className="w-full flex items-center gap-2 px-3 py-1.5 text-left continuum-menu-item text-[var(--status-danger)] cursor-pointer"
                     onClick={() => {
                       const rel = contextMenu.id!;
                       setContextMenu(null);

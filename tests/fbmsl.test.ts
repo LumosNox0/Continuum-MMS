@@ -1650,9 +1650,9 @@ out=visual`;
   const mslcRt = parseMslc(serializeMslc(mslcRes.parseResult.program!));
   assert.equal(mslcRt.diagnostics.filter((d) => d.severity === 'error').length, 0, JSON.stringify(mslcRt.diagnostics));
 
-  // 4) Validate all 28 full-character themes & font registries
-  assert.ok(THEME_PRESETS.length >= 25, `Expected >= 25 themes, got ${THEME_PRESETS.length}`);
-  assert.equal(THEME_PRESETS.length, 28);
+  // 4) Validate all 36 full-character themes & font registries
+  assert.ok(THEME_PRESETS.length >= 30, `Expected >= 30 themes, got ${THEME_PRESETS.length}`);
+  assert.equal(THEME_PRESETS.length, 36);
   const ids = new Set<string>();
   const requiredTokens = [
     '--bg-canvas', '--bg-panel', '--bg-editor', '--border-subtle', '--border-strong',
@@ -1990,55 +1990,52 @@ test('35. encodeAnimatedGifBytes produces valid GIF89a header, NETSCAPE2.0 loop,
   assert.equal(bytes[bytes.length - 1], 0x3b, 'Expected GIF trailer byte 0x3b');
 });
 
-test('36. Interactive pointer (mx/my/md) and image input (sample_img/has_img) dead-prune cleanly and respect shadowing', () => {
-  // Plain shader emits neither pointer nor image texture uniforms
+test('36. Interactive pointer/key globals are stripped while image input (sample_img/has_img) still dead-prunes cleanly', () => {
+  // Plain shader emits no image texture uniforms
   const plain = compileFbmsl(`process { execute { R = u; G = v; B = 0.3; } } render { mode: visual; }`, 'msls');
   assert.equal(plain.success, true);
   const plainGlsl = compileFbmslToGlsl(plain.parseResult.program!);
   assert.equal(plainGlsl.success, true);
-  assert.ok(!plainGlsl.usesPointer);
   assert.ok(!plainGlsl.usesImageInput);
-  assert.ok(!plainGlsl.fragmentShader!.includes('uniform float u_mx;'));
   assert.ok(!plainGlsl.fragmentShader!.includes('uniform sampler2D u_userTex;'));
 
-  // Shader using mx/my/md + has_img + sample_img emits uniforms and flags
-  const interactive = compileFbmsl(
+  // Stripped interactive input globals now fail semantic validation
+  const stripped = compileFbmsl(
+    `init { identity { duration: 2.0; } }
+    process { execute { R = clamp(mx + my + md, 0, 1); G = 0; B = 0; } }
+    render { mode: visual; }`,
+    'msls'
+  );
+  assert.equal(stripped.success, false, 'Stripped pointer globals must not compile');
+  assert.ok(stripped.diagnostics.some((d) => d.code === 'FBMSL_UNDEFINED_IDENT' || d.severity === 'error'));
+
+  // Image input (has_img + sample_img) still emits uniforms cleanly
+  const imgProg = compileFbmsl(
     `init { identity { duration: 2.0; } }
     process { execute {
-      let d = hypot(x - mx, y - my);
       let tex = sample_img(u, v);
-      R = clamp(has_img > 0.5 ? tex.r : (1.0 - d), 0, 1);
-      G = clamp(tex.g + md * 0.5, 0, 1);
+      R = clamp(has_img > 0.5 ? tex.r : u, 0, 1);
+      G = clamp(tex.g, 0, 1);
       B = clamp(tex.b, 0, 1);
     } } render { mode: visual; }`,
     'msls'
   );
-  assert.equal(interactive.success, true, JSON.stringify(interactive.diagnostics));
-  const interGlsl = compileFbmslToGlsl(interactive.parseResult.program!);
-  assert.equal(interGlsl.success, true, interGlsl.error);
-  assert.equal(interGlsl.usesPointer, true);
-  assert.equal(interGlsl.usesImageInput, true);
-  assert.ok(interGlsl.fragmentShader!.includes('uniform float u_mx;'));
-  assert.ok(interGlsl.fragmentShader!.includes('uniform float u_my;'));
-  assert.ok(interGlsl.fragmentShader!.includes('uniform float u_md;'));
-  assert.ok(interGlsl.fragmentShader!.includes('uniform sampler2D u_userTex;'));
-  assert.ok(interGlsl.fragmentShader!.includes('uniform float u_hasUserTex;'));
-  assert.ok(interGlsl.fragmentShader!.includes('fb_sample_img('));
+  assert.equal(imgProg.success, true, JSON.stringify(imgProg.diagnostics));
+  const imgGlsl = compileFbmslToGlsl(imgProg.parseResult.program!);
+  assert.equal(imgGlsl.success, true, imgGlsl.error);
+  assert.equal(imgGlsl.usesImageInput, true);
+  assert.ok(imgGlsl.fragmentShader!.includes('uniform sampler2D u_userTex;'));
+  assert.ok(imgGlsl.fragmentShader!.includes('uniform float u_hasUserTex;'));
+  assert.ok(imgGlsl.fragmentShader!.includes('fb_sample_img('));
 
-  // CPU fallback evaluates safely with finite values
-  const out = new Float64Array(3);
-  interactive.executor!.evaluateField(0, 0, 0.5, 0.5, 0.1, {}, out);
-  assert.ok(Number.isFinite(out[0]) && Number.isFinite(out[1]) && Number.isFinite(out[2]));
-
-  // Local variable named mx/has_img shadows built-in uniform
+  // Local variable named has_img shadows built-in uniform
   const shadow = compileFbmsl(
-    `process { execute { let mx = 0.25; let has_img = 0.0; R = mx; G = has_img; B = 0.5; } } render { mode: visual; }`,
+    `process { execute { let has_img = 0.0; R = has_img; G = 0.25; B = 0.5; } } render { mode: visual; }`,
     'msls'
   );
   assert.equal(shadow.success, true, JSON.stringify(shadow.diagnostics));
   const shadowGlsl = compileFbmslToGlsl(shadow.parseResult.program!);
   assert.equal(shadowGlsl.success, true);
-  assert.ok(!shadowGlsl.usesPointer, 'shadowed local mx must not trigger u_mx');
   assert.ok(!shadowGlsl.usesImageInput, 'shadowed local has_img must not trigger u_userTex');
 });
 
@@ -2129,10 +2126,10 @@ out=visual`;
   assert.equal(compileFbmsl(formattedMslc, 'mslc').success, true);
 });
 
-test('40. Interactive/reactive presets & inline feedback/pointer programs compile, round-trip, expose expected uniforms, and render non-blank output', () => {
+test('40. Reactive presets & inline feedback programs compile, round-trip, expose expected uniforms, and render non-blank output', () => {
   const expected: Array<{
     id: string;
-    flag: 'usesFeedback' | 'usesAudioReactive' | 'usesPointer' | 'usesImageInput';
+    flag: 'usesFeedback' | 'usesAudioReactive' | 'usesImageInput';
     inline?: { code: string; variant: 'mslc' | 'msls' };
   }> = [
     {
@@ -2153,23 +2150,6 @@ out=visual fmt=png clamp=on`,
       },
     },
     { id: 'preset-mslc-audio-reactor', flag: 'usesAudioReactive' },
-    {
-      id: 'inline-pointer',
-      flag: 'usesPointer',
-      inline: {
-        variant: 'mslc',
-        code: `@init
-#PtrCheck "Pointer Check"
-cs=RGB res=64x64 dur=2.0
-@process
-d=hypot(x-mx,y-my)
-R=clamp(exp(-d*4.0)+md*0.4,0.0,1.0)
-G=0.5
-B=0.8
-@render
-out=visual fmt=png clamp=on`,
-      },
-    },
     { id: 'preset-mslc-image-prism', flag: 'usesImageInput' },
   ];
 
@@ -2856,9 +2836,13 @@ out=audio fmt=wav clamp=on`;
   assert.ok(maxWet <= 1.0, `Expected bounded limited output, got ${maxWet}`);
 });
 
-test('57. All 32 curated presets are sorted alphabetically, parse cleanly, compile to GLSL where visual/av, and include post blocks', () => {
-  assert.equal(PRESET_PROGRAMS.length, 32);
+test('57. All 36 curated presets are sorted alphabetically, parse cleanly, compile to GLSL where visual/av, and showcase new features', () => {
+  assert.equal(PRESET_PROGRAMS.length, 36);
   assert.ok(PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-ascii-mask-lab'), 'Expected ASCII Luminance & Mask Lab');
+  assert.ok(PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-declarative-audio'), 'Expected Declarative Audio Export');
+  assert.ok(PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-layered-dictionary'), 'Expected Layered Scene Dictionary');
+  assert.ok(PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-twilight-shrine-fog'), 'Expected Twilight Shrine Fog');
+  assert.ok(PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-voronoi-noise'), 'Expected Voronoi & Warped Noise');
   // Assert alphabetical sorting by display name (case-insensitive)
   for (let i = 1; i < PRESET_PROGRAMS.length; i++) {
     const prev = PRESET_PROGRAMS[i - 1].name;
@@ -2900,13 +2884,20 @@ test('57. All 32 curated presets are sorted alphabetically, parse cleanly, compi
     const compiled = compileFbmsl(preset.code, preset.variant);
     const errors = compiled.diagnostics.filter((d) => d.severity === 'error');
     assert.equal(errors.length, 0, `${preset.id} errors: ${JSON.stringify(errors)}`);
-    assert.ok(compiled.parseResult.program?.post?.present, `${preset.id} should include a post block`);
+    const allowsOmittedPost = preset.id === 'preset-msls-voronoi-noise';
+    if (!allowsOmittedPost) {
+      assert.ok(compiled.parseResult.program?.post?.present, `${preset.id} should include a post block`);
+    } else {
+      assert.equal(compiled.parseResult.program?.post?.present ?? false, false, `${preset.id} intentionally omits post`);
+    }
     if (preset.domain === 'visual' || preset.domain === 'av') {
       const glsl = compileFbmslToGlsl(compiled.parseResult.program!);
       assert.equal(glsl.success, true, `${preset.id} GLSL error: ${glsl.error}`);
-      assert.equal(glsl.hasVisualPost, true, `${preset.id} should compile visual post passes`);
-      assert.ok((glsl.passes?.length ?? 0) >= 2, `${preset.id} should emit dry + post passes`);
-      assert.equal(typeof glsl.dryPassIndex, 'number');
+      if (!allowsOmittedPost) {
+        assert.equal(glsl.hasVisualPost, true, `${preset.id} should compile visual post passes`);
+        assert.ok((glsl.passes?.length ?? 0) >= 2, `${preset.id} should emit dry + post passes`);
+        assert.equal(typeof glsl.dryPassIndex, 'number');
+      }
     }
   }
   const asciiGlsl = compileFbmslToGlsl(compileFbmsl(asciiAvPreset!.code, asciiAvPreset!.variant).parseResult.program!);
@@ -3038,11 +3029,10 @@ test('60. A/V Showcase "Hello from Continuum." narrates 6 scenes with pure-math 
   assert.equal(compiled.parseResult.program!.render.mode, 'av');
   assert.equal(compiled.executor!.hasAudioPost, true);
 
-  // Verify GLSL compiles cleanly with both audio scope textures & pointer/audio-reactive uniforms
+  // Verify GLSL compiles cleanly with audio scope textures & audio-reactive uniforms (no pointer uniforms)
   const glsl = compileFbmslToGlsl(compiled.parseResult.program!);
   assert.equal(glsl.success, true, glsl.error);
   assert.equal(glsl.usesAudioScope, true, 'Expected usesAudioScope=true for audio_view(u, v, 2.0)');
-  assert.equal(glsl.usesPointer, true, 'Expected usesPointer=true for live interactive masks');
   assert.equal(glsl.usesAudioReactive, true, 'Expected usesAudioReactive=true for rms/bass/mid/high');
   assert.equal(glsl.hasVisualPost, true, 'Expected visual post pass stack for Scene 4 split mask');
   assert.ok(glsl.fragmentShader!.includes('u_audioDataTex'), 'Missing u_audioDataTex');
@@ -3145,37 +3135,20 @@ render { mode: visual; }`;
   assert.ok(Math.abs(out[0] - 0.6) < 1e-5);
 });
 
-test('62. Extended interaction uniforms (mvx..key_num) compile in shaders & post masks and disable static freeze', () => {
-  const src = `
-program InteractTest "Interact"
-init { identity { colorspace: RGB; res: 64x64; dur: 4.0; } }
-process {
-  execute {
-    R = clamp(0.5 + mvx * 0.1 + mvy * 0.1, 0.0, 1.0);
-    G = clamp(exp(-hypot(x - click_x, y - click_y) * 3.0) * exp(-click_t), 0.0, 1.0);
-    B = clamp(hold_t * 0.2 + wheel * 0.05 + (key_num >= 0 ? key_num * 0.1 : 0.0), 0.0, 1.0);
-  }
-}
-post {
-  mask live_m = smoothstep(0.6, 0.1, hypot(x - mx, y - my)) * (1.0 + md * 0.2);
-  stage tint mask live_m blend {
-    out = mix(in, rgb(1.0, 0.8, 0.3), clamp(click_t < 1.0 ? 1.0 : 0.2, 0.0, 1.0));
-  }
-}
+test('62. All 11 stripped interactive globals (mx..key_num) are rejected as undefined identifiers', () => {
+  const strippedGlobals = [
+    'mx', 'my', 'md', 'mvx', 'mvy',
+    'click_x', 'click_y', 'click_t', 'hold_t', 'wheel', 'key_num',
+  ];
+  for (const name of strippedGlobals) {
+    const src = `
+program Reject_${name} "Reject"
+init { identity { colorspace: RGB; res: 64x64; dur: 2.0; } }
+process { execute { R = clamp(${name}, 0.0, 1.0); G = 0.0; B = 0.0; } }
 render { mode: visual; }`;
-  const compiled = compileFbmsl(src, 'msls');
-  assert.equal(compiled.success, true, JSON.stringify(compiled.diagnostics));
-  assert.equal(isFbmslProgramStatic(compiled.parseResult.program!), false, 'Interactive program must not be marked static');
-  const glsl = compileFbmslToGlsl(compiled.parseResult.program!);
-  assert.equal(glsl.success, true, glsl.error);
-  assert.equal(glsl.usesPointer, true);
-  for (const u of ['u_mvx', 'u_mvy', 'u_click_x', 'u_click_y', 'u_click_t', 'u_hold_t', 'u_wheel', 'u_key_num']) {
-    assert.ok(glsl.fragmentShader!.includes(`uniform float ${u};`), `Missing ${u} in main fragment shader`);
+    const compiled = compileFbmsl(src, 'msls');
+    assert.equal(compiled.success, false, `Expected stripped global '${name}' to fail compilation`);
   }
-  const maskPass = glsl.passes!.find((p) => p.postMeta?.passKind === 'mask');
-  assert.ok(maskPass && maskPass.usesPointer, 'Expected post mask pass to report usesPointer=true');
-  const stagePass = glsl.passes!.find((p) => p.name === 'tint');
-  assert.ok(stagePass?.fragmentShader.includes('uniform float u_click_t;'), 'Expected u_click_t in post stage pass');
 });
 
 test('63. A/V audio_view and audio_* built-ins compile to valid GLSL with usesAudioScope=true', () => {
@@ -4610,7 +4583,7 @@ init {
   state acc = 1.0;
 }
 process {
-  next pos = vec2(pos.x + (md > 0.5 ? mx * 0.25 : 0.1), pos.y + 0.05);
+  next pos = vec2(pos.x + 0.2, pos.y + 0.05);
   next acc = acc + 0.5;
   execute {
     R = clamp(abs(pos.x), 0.0, 1.0);
@@ -4627,8 +4600,8 @@ render { mode: visual; }`;
   assert.equal(typeof stExec.stepState, 'function');
   const s0 = stExec.getStateValues!();
   assert.ok(Math.abs(s0.pos[0] - 0.0) < 1e-5 && Math.abs(s0.acc[0] - 1.0) < 1e-5);
-  const s1 = stExec.stepState!(0.1, {}, 1, { mx: 0.8, my: 0, md: 1 });
-  assert.ok(Math.abs(s1.pos[0] - 0.2) < 1e-5, `Expected pos.x=0.2 after interactive step, got ${s1.pos[0]}`);
+  const s1 = stExec.stepState!(0.1, {}, 1);
+  assert.ok(Math.abs(s1.pos[0] - 0.2) < 1e-5, `Expected pos.x=0.2 after deterministic step, got ${s1.pos[0]}`);
   assert.ok(Math.abs(s1.acc[0] - 1.5) < 1e-5, `Expected acc=1.5 after step, got ${s1.acc[0]}`);
   stExec.resetState?.();
   const sr = stExec.getStateValues!();
@@ -4953,5 +4926,424 @@ render {
     'Expected VERIFY_POST_DELAY_UNWRAPPED diagnostic'
   );
 });
+
+test('91. Declarative render/@render block, disp shorthand, MSLS<->MSLC round-trip, and plain Render readiness', async () => {
+  const { hasDeclarativeRenderSpec, resolveDeclarativeExportFormat, resolveRenderSettingsFromProgram } =
+    await import('../ide/src/engine/renderResolve');
+  const { dispTokensToAudioVisuals, audioVisualsToDispTokens } =
+    await import('../ide/src/engine/audioVideoVisuals');
+
+  // Program with NO explicit export target keeps Render button disabled
+  const minimal = compileFbmsl(
+    `process { execute { R = u; G = v; B = 0.2; } } render { mode: visual; }`,
+    'msls'
+  );
+  assert.equal(minimal.success, true);
+  assert.equal(hasDeclarativeRenderSpec(minimal.parseResult.program), false);
+
+  // Full declarative audio render block with CSS-shorthand disp:
+  const mslsSrc = `
+program FullRenderSpec "Full Spec"
+init {
+  identity {
+    colorspace: RGB;
+    resolution: 1280x720;
+    fps: 30;
+    duration: 4.0;
+    sample_rate: 48000;
+    depth: 32;
+    sr_x: 1.5;
+    sr_y: 2.0;
+    sr_z: 0.5;
+    sr_t: 60;
+  }
+}
+process {
+  execute {
+    output sin(t * TAU * 220.0) * 0.4;
+  }
+}
+render {
+  mode: audio;
+  format: mp4;
+  name: "synth_demo";
+  location: "./exports";
+  codec: h264;
+  quality: ultra;
+  bitrate: 256;
+  supersample: 2;
+  scale: high;
+  bg: #101820;
+  audio: true;
+  post: separate;
+  audio_post: true;
+  range: 0.5..3.5;
+  hw: prefer-software;
+  sprite_frames: 24;
+  disp: spectrogram fft beats;
+}
+`;
+  const parsed = compileFbmsl(mslsSrc, 'msls');
+  assert.equal(parsed.success, true, JSON.stringify(parsed.diagnostics));
+  const prog = parsed.parseResult.program!;
+  assert.equal(hasDeclarativeRenderSpec(prog), true);
+  assert.equal(resolveDeclarativeExportFormat(prog), 'mp4');
+  assert.equal(prog.render.filename, 'synth_demo');
+  assert.equal(prog.render.location, './exports');
+  assert.equal(prog.render.codec, 'h264');
+  assert.equal(prog.render.quality, 'ultra');
+  assert.equal(prog.render.mp3Bitrate, 256);
+  assert.equal(prog.render.supersample, 2);
+  assert.equal(prog.render.scaleFilter, 'high');
+  assert.equal(prog.render.background, '#101820');
+  assert.equal(prog.render.postMode, 'separate');
+  assert.equal(prog.render.rangeStart, 0.5);
+  assert.equal(prog.render.rangeEnd, 3.5);
+  assert.equal(prog.render.hardwareAcceleration, 'prefer-software');
+  assert.equal(prog.render.spriteFrames, 24);
+  assert.deepEqual(prog.render.disp, ['spectrogram', 'fft', 'beats']);
+  assert.equal(prog.init.identity.depth, 32);
+  assert.equal(prog.init.identity.srX, 1.5);
+  assert.equal(prog.init.identity.srY, 2.0);
+  assert.equal(prog.init.identity.srZ, 0.5);
+  assert.equal(prog.init.identity.srT, 60);
+
+  // Round-trip MSLS -> MSLC -> parse
+  const conv = convertFbmsl(mslsSrc, 'msls', 'mslc');
+  assert.equal(conv.success, true, JSON.stringify(conv.diagnostics));
+  assert.ok(conv.output!.includes('disp: spectrogram fft beats'), `Expected disp shorthand in MSLC:\n${conv.output}`);
+  const back = compileFbmsl(conv.output!, 'mslc');
+  assert.equal(back.success, true, JSON.stringify(back.diagnostics));
+  assert.equal(back.parseResult.program!.render.format, 'mp4');
+  assert.equal(back.parseResult.program!.render.codec, 'h264');
+  assert.equal(back.parseResult.program!.render.filename, 'synth_demo');
+  assert.equal(back.parseResult.program!.render.location, './exports');
+  assert.deepEqual(back.parseResult.program!.render.disp, ['spectrogram', 'fft', 'beats']);
+  assert.equal(back.parseResult.program!.init.identity.depth, 32);
+
+  // resolveRenderSettingsFromProgram applies all declarative settings
+  const resolved = resolveRenderSettingsFromProgram(prog);
+  assert.equal(resolved.filenameBase, 'synth_demo');
+  assert.equal(resolved.videoCodec, 'h264');
+  assert.equal(resolved.quality, 'master');
+  assert.equal(resolved.mp3Bitrate, 256);
+  assert.equal(resolved.supersample, 2);
+  assert.equal(resolved.scaleFilter, 'high');
+  assert.equal(resolved.backgroundColor, '#101820');
+  assert.equal(resolved.postProcessMode, 'after');
+  assert.equal(resolved.rangeStart, 0.5);
+  assert.equal(resolved.rangeEnd, 3.5);
+  assert.equal(resolved.audioVideoVisuals.spectrogram, true);
+  assert.equal(resolved.audioVideoVisuals.fftSpectrum, true);
+  assert.equal(resolved.audioVideoVisuals.barRuler, true);
+  assert.equal(resolved.audioVideoVisuals.waveform, false);
+
+  // disp: none disables every visual overlay cleanly
+  const noneVis = dispTokensToAudioVisuals(['none']);
+  assert.equal(noneVis.waveform, false);
+  assert.equal(noneVis.spectrogram, false);
+  assert.equal(noneVis.fftSpectrum, false);
+  assert.equal(noneVis.playhead, false);
+  assert.equal(noneVis.barRuler, false);
+  assert.equal(noneVis.labels, false);
+  assert.deepEqual(audioVisualsToDispTokens(noneVis), ['none']);
+
+  // Order-insensitive disp: beats spectrogram parses identically in effect
+  const reordered = dispTokensToAudioVisuals(['beats', 'spectrogram']);
+  assert.equal(reordered.spectrogram, true);
+  assert.equal(reordered.barRuler, true);
+  assert.equal(reordered.waveform, false);
+});
+
+test('92. process block accepts separate and combined resolution & axis sample-rate parameters', () => {
+  const msls = compileFbmsl(
+    `process {
+      res_x: 640;
+      res_y: 360;
+      res_z: 16;
+      res_t: 120;
+      sr_x: 2.0;
+      sr_y: 0.5;
+      execute { R = u; G = v; B = 0.5; }
+    } render { mode: visual; }`,
+    'msls'
+  );
+  assert.equal(msls.success, true, JSON.stringify(msls.diagnostics));
+  const id = msls.parseResult.program!.init.identity;
+  assert.equal(id.width, 640);
+  assert.equal(id.height, 360);
+  assert.equal(id.depth, 16);
+  assert.equal(id.resT, 120);
+  assert.equal(id.srX, 2.0);
+  assert.equal(id.srY, 0.5);
+
+  const combined = compileFbmsl(
+    `process {
+      resolution: 512x256;
+      execute { R = u; G = v; B = 0.5; }
+    } render { mode: visual; }`,
+    'msls'
+  );
+  assert.equal(combined.success, true, JSON.stringify(combined.diagnostics));
+  assert.equal(combined.parseResult.program!.init.identity.width, 512);
+  assert.equal(combined.parseResult.program!.init.identity.height, 256);
+});
+
+test('93. post block is strictly optional (omitted or empty produces zero errors/warnings)', () => {
+  const omitted = compileFbmsl(
+    `init { identity { res: 32x32; } } process { execute { R = u; G = v; B = 0.4; } } render { mode: visual; }`,
+    'msls'
+  );
+  assert.equal(omitted.success, true);
+  assert.equal(omitted.diagnostics.filter((d) => d.severity === 'error' || d.severity === 'warning').length, 0);
+
+  const emptyPost = compileFbmsl(
+    `init { identity { res: 32x32; } } process { execute { R = u; G = v; B = 0.4; } } post {} render { mode: visual; }`,
+    'msls'
+  );
+  assert.equal(emptyPost.success, true);
+  assert.equal(emptyPost.diagnostics.filter((d) => d.severity === 'error' || d.severity === 'warning').length, 0);
+});
+
+test('94. Deterministic randomness, noise families, and Voronoi/cellular functions run on CPU & emit GLSL', () => {
+  const src = `
+program NoiseLab "Noise Lab"
+init { identity { colorspace: RGB; res: 32x32; dur: 2.0; } }
+process {
+  execute {
+    let h = hash3(x, y, t);
+    let rn = rand(x, y, 7.0);
+    let rr = rand_range(0.2, 0.8, x, y, 3.0);
+    let n3 = noise3(x * 3.0, y * 3.0, t);
+    let p2 = perlin(x * 4.0, y * 4.0);
+    let p3 = perlin3(x * 2.0, y * 2.0, t);
+    let s2 = simplex(x * 3.0, y * 3.0);
+    let s3 = simplex3(x * 2.0, y * 2.0, t);
+    let f3 = fbm3(x * 2.0, y * 2.0, t, 3);
+    let rg = ridged(x * 3.0, y * 3.0, 3);
+    let tb = turbulence(x * 3.0, y * 3.0, 3);
+    let v1 = voronoi(x * 4.0, y * 4.0, 1.0);
+    let w1 = worley(x * 4.0, y * 4.0, 0.8);
+    let ve = voronoi_edge(x * 4.0, y * 4.0, 1.0);
+    let vi = voronoi_id(x * 4.0, y * 4.0, 1.0);
+    let wp = warp_noise(x * 2.0, y * 2.0, 1.1, 3);
+    R = clamp((h + rn + rr + n3 + f3 + rg) / 6.0, 0.0, 1.0);
+    G = clamp((p2 * 0.5 + 0.5 + p3 * 0.5 + 0.5 + s2 * 0.5 + 0.5 + s3 * 0.5 + 0.5 + tb) / 5.0, 0.0, 1.0);
+    B = clamp((v1 + w1 + ve + vi + wp) / 5.0, 0.0, 1.0);
+  }
+}
+render { mode: visual; }`;
+  const compiled = compileFbmsl(src, 'msls');
+  assert.equal(compiled.success, true, JSON.stringify(compiled.diagnostics));
+
+  const outA = new Float64Array(3);
+  const outB = new Float64Array(3);
+  compiled.executor!.evaluateField(0.35, -0.22, 0.67, 0.39, 0.5, {}, outA);
+  compiled.executor!.evaluateField(0.35, -0.22, 0.67, 0.39, 0.5, {}, outB);
+  assert.ok(Number.isFinite(outA[0]) && Number.isFinite(outA[1]) && Number.isFinite(outA[2]));
+  assert.equal(outA[0], outB[0], 'Noise evaluation must be deterministic');
+  assert.equal(outA[1], outB[1]);
+  assert.equal(outA[2], outB[2]);
+
+  const glsl = compileFbmslToGlsl(compiled.parseResult.program!);
+  assert.equal(glsl.success, true, glsl.error);
+  for (const fn of ['fb_hash3(', 'fb_rand(', 'fb_rand_range(', 'fb_noise3(', 'fb_perlin(', 'fb_perlin3(', 'fb_simplex(', 'fb_simplex3(', 'fb_fbm3(', 'fb_ridged(', 'fb_turbulence(', 'fb_voronoi_core(', 'fb_warp_noise(']) {
+    assert.ok(glsl.fragmentShader!.includes(fn), `Missing GLSL helper ${fn}`);
+  }
+});
+
+test('96. Dictionary objects, active windows, vector components, and MSLS <-> MSLC round-trip', () => {
+  const msls = `program DictTest "Dictionary Test"
+init {
+  identity { colorspace: RGB; res: 32x32; dur: 4.0; }
+}
+dictionary {
+  object hero {
+    active: 1..3;
+    pos: [0.5, 0.25, 0];
+    radius: 0.2;
+  }
+}
+process {
+  execute {
+    let px = hero.pos.x;
+    let active_mul = hero.active;
+    R = clamp(px * active_mul, 0, 1);
+    G = clamp(hero.radius * active_mul, 0, 1);
+    B = clamp(hero.pos.y * active_mul, 0, 1);
+  }
+}
+render { mode: visual; format: png; }`;
+
+  const compiled = compileFbmsl(msls, 'msls');
+  assert.equal(compiled.success, true, JSON.stringify(compiled.diagnostics));
+  assert.equal(compiled.parseResult.program?.dictionary?.objects.length, 1);
+
+  const outOff = new Float64Array(3);
+  compiled.executor!.evaluateField(0, 0, 0.5, 0.5, 0.5, {}, outOff);
+  assert.ok(Math.abs(outOff[0]) < 1e-6, 'hero should be inactive at t=0.5');
+
+  const outOn = new Float64Array(3);
+  compiled.executor!.evaluateField(0, 0, 0.5, 0.5, 2.0, {}, outOn);
+  assert.ok(Math.abs(outOn[0] - 0.5) < 1e-4, `Expected R=0.5 at t=2.0, got ${outOn[0]}`);
+  assert.ok(Math.abs(outOn[1] - 0.2) < 1e-4, `Expected G=0.2 at t=2.0, got ${outOn[1]}`);
+  assert.ok(Math.abs(outOn[2] - 0.25) < 1e-4, `Expected B=0.25 at t=2.0, got ${outOn[2]}`);
+
+  const glsl = compileFbmslToGlsl(compiled.parseResult.program!);
+  assert.equal(glsl.success, true, glsl.error);
+
+  const mslcText = convertFbmsl(msls, 'msls', 'mslc').output;
+  assert.ok(mslcText.includes('@dictionary'), 'Expected @dictionary paragraph in MSLC output');
+  const mslcParsed = compileFbmsl(mslcText, 'mslc');
+  assert.equal(mslcParsed.success, true, JSON.stringify(mslcParsed.diagnostics));
+  assert.equal(mslcParsed.parseResult.program?.dictionary?.objects.length, 1);
+});
+
+test('97. Layers, mask layers, cross-layer reads, compositing blends, and selective vs global post', () => {
+  const msls = `program LayerTest "Layer Test"
+init {
+  identity { colorspace: RGB; res: 32x32; dur: 2.0; }
+}
+process {
+  layer base {
+    R = 0.2;
+    G = 0.4;
+    B = 0.6;
+  }
+  layer m mask {
+    out = 0.5;
+  }
+  layer fg blend: add opacity: 1.0 mask: m {
+    R = 0.4;
+    G = base.luma;
+    B = m.mask * 0.2;
+  }
+}
+post {
+  layer fg {
+    stage boost {
+      out = clamp(in + rgb(0.2, 0.0, 0.0), 0.0, 1.0);
+    }
+  }
+  stage global_tint layer all {
+    out = clamp(in * 1.0, 0.0, 1.0);
+  }
+}
+render { mode: visual; format: png; }`;
+
+  const compiled = compileFbmsl(msls, 'msls');
+  assert.equal(compiled.success, true, JSON.stringify(compiled.diagnostics));
+  assert.equal(compiled.parseResult.program?.process.layers?.length, 3);
+
+  const out = new Float64Array(3);
+  compiled.executor!.evaluateField(0, 0, 0.5, 0.5, 0.5, {}, out);
+  // base.r=0.2; fg pre-post r=0.4, selective boost -> 0.6; masked by m=0.5 add -> 0.2 + 0.5*0.6 = 0.5
+  assert.ok(Math.abs(out[0] - 0.5) < 1e-3, `Expected R≈0.5 after selective post + mask add blend, got ${out[0]}`);
+  assert.ok(out[1] > 0.4 && out[1] < 0.8, `Expected G boosted via base.luma cross-layer read, got ${out[1]}`);
+
+  const glsl = compileFbmslToGlsl(compiled.parseResult.program!);
+  assert.equal(glsl.success, true, glsl.error);
+
+  // Round-trip MSLS -> MSLC -> MSLS
+  const mslc = convertFbmsl(msls, 'msls', 'mslc').output;
+  assert.ok(mslc.includes('layer fg'), 'Expected layer fg in MSLC');
+  const mslcRes = compileFbmsl(mslc, 'mslc');
+  assert.equal(mslcRes.success, true, JSON.stringify(mslcRes.diagnostics));
+  assert.equal(mslcRes.parseResult.program?.process.layers?.length, 3);
+  const backMsls = convertFbmsl(mslc, 'mslc', 'msls').output;
+  const backRes = compileFbmsl(backMsls, 'msls');
+  assert.equal(backRes.success, true, JSON.stringify(backRes.diagnostics));
+});
+
+test('98. Dictionary and layer diagnostics emit errors for cycles/invalid members and warnings for unbounded scale', () => {
+  // Cycle & unknown member errors
+  const badLayerSrc = `init { identity { res: 16x16; } }
+process {
+  layer a { R = b.r; G = 0; B = 0; }
+  layer b { R = a.r; G = 0; B = 0; }
+  layer c { R = a.nonexistent; G = 0; B = 0; }
+}
+render { mode: visual; }`;
+  const badRes = compileFbmsl(badLayerSrc, 'msls');
+  const codes = new Set(badRes.diagnostics.map((d) => d.code));
+  assert.ok(codes.has('FBMSL_LAYER_CYCLE'), `Expected FBMSL_LAYER_CYCLE, got ${[...codes].join(',')}`);
+  assert.ok(codes.has('FBMSL_LAYER_UNKNOWN_MEMBER'), `Expected FBMSL_LAYER_UNKNOWN_MEMBER, got ${[...codes].join(',')}`);
+  assert.ok(codes.has('FBMSL_LAYER_FORWARD_REF'), `Expected FBMSL_LAYER_FORWARD_REF, got ${[...codes].join(',')}`);
+
+  // Dictionary cycle error
+  const badDictSrc = `init { identity { res: 16x16; } }
+dictionary {
+  object o1 { v: o2.v + 1; }
+  object o2 { v: o1.v + 1; }
+}
+process { execute { R = o1.v; G = o1.missing; B = 0; } }
+render { mode: visual; }`;
+  const badDictRes = compileFbmsl(badDictSrc, 'msls');
+  const dCodes = new Set(badDictRes.diagnostics.map((d) => d.code));
+  assert.ok(dCodes.has('FBMSL_DICT_CYCLE'), `Expected FBMSL_DICT_CYCLE, got ${[...dCodes].join(',')}`);
+  assert.ok(dCodes.has('FBMSL_OBJECT_UNKNOWN_PROP'), `Expected FBMSL_OBJECT_UNKNOWN_PROP, got ${[...dCodes].join(',')}`);
+
+  // Unbounded high-count layers & objects emit warnings, NOT hard errors
+  const manyObjs = Array.from({ length: 26 }, (_, i) => `  object obj_${i} { v: ${i * 0.01}; }`).join('\n');
+  const manyLayers = Array.from({ length: 10 }, (_, i) => `  layer lyr_${i} blend: add opacity: 0.05 { R = obj_${i}.v; G = 0; B = 0; }`).join('\n');
+  const bigSrc = `init { identity { res: 16x16; } }
+dictionary {
+${manyObjs}
+}
+process {
+${manyLayers}
+}
+post {
+  stage s layer missing_layer { out = in; }
+}
+render { mode: visual; }`;
+  const bigRes = compileFbmsl(bigSrc, 'msls');
+  const bigErrs = bigRes.diagnostics.filter((d) => d.severity === 'error');
+  const bigWarnCodes = new Set(bigRes.diagnostics.filter((d) => d.severity === 'warning').map((d) => d.code));
+  assert.equal(bigErrs.length, 0, `Unbounded layers/objects should not hard-error: ${JSON.stringify(bigErrs)}`);
+  assert.ok(bigWarnCodes.has('FBMSL_DICT_COUNT_HIGH'), 'Expected FBMSL_DICT_COUNT_HIGH warning');
+  assert.ok(bigWarnCodes.has('FBMSL_LAYER_COUNT_HIGH'), 'Expected FBMSL_LAYER_COUNT_HIGH warning');
+  assert.ok(bigWarnCodes.has('FBMSL_POST_UNKNOWN_LAYER'), 'Expected FBMSL_POST_UNKNOWN_LAYER warning');
+});
+
+test('99. Twilight Shrine Fog keeps sky and upper shrine strictly static while animating only the rolling fog band', () => {
+  const preset = PRESET_PROGRAMS.find((p) => p.id === 'preset-msls-twilight-shrine-fog');
+  assert.ok(preset, 'Expected preset-msls-twilight-shrine-fog');
+  const compiled = compileFbmsl(preset.code, preset.variant);
+  const errors = compiled.diagnostics.filter((d) => d.severity === 'error');
+  assert.equal(errors.length, 0, `Errors: ${JSON.stringify(errors)}`);
+  assert.ok(compiled.executor, 'Expected executor');
+
+  const glsl = compileFbmslToGlsl(compiled.parseResult.program!);
+  assert.ok(glsl.success && glsl.fragmentShader && glsl.fragmentShader.length > 200, `GLSL failed: ${glsl.error}`);
+
+  // Sample static points (sky zenith, roof apex, glowing lattice window, lantern) at t=0 vs t=4
+  const a = new Float64Array(4);
+  const b = new Float64Array(4);
+  const staticPts: Array<[number, number]> = [
+    [-0.5, 1.3],
+    [0.0, 0.72],
+    [0.0, 0.25],
+    [-0.43, 0.09],
+  ];
+  for (const [px, py] of staticPts) {
+    compiled.executor.evaluateField(px, py, 0.5, 0.5, 0.0, {}, a);
+    compiled.executor.evaluateField(px, py, 0.5, 0.5, 4.0, {}, b);
+    const diff = Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
+    assert.ok(diff < 1e-6, `Expected static pixel at (${px}, ${py}) to stay frozen, diff=${diff}`);
+  }
+
+  // Sample rolling fog band across multiple points at t=0 vs t=4 — must visibly change
+  let totalFogDiff = 0;
+  for (let i = -4; i <= 4; i++) {
+    const px = i * 0.2;
+    compiled.executor.evaluateField(px, -0.78, 0.5, 0.5, 0.0, {}, a);
+    compiled.executor.evaluateField(px, -0.78, 0.5, 0.5, 4.0, {}, b);
+    totalFogDiff += Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
+  }
+  assert.ok(totalFogDiff > 0.15, `Expected rolling fog band to animate across time, totalFogDiff=${totalFogDiff}`);
+});
+
+
 
 

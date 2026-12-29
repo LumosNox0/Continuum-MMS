@@ -31,7 +31,7 @@ export interface FbmslComment {
   text: string;
   raw: string;
   span: FbmslSpan;
-  section?: 'top' | 'init' | 'process' | 'post' | 'render';
+  section?: 'top' | 'init' | 'dictionary' | 'process' | 'post' | 'render';
 }
 
 export interface FbmslColorSpaceSpec {
@@ -59,6 +59,18 @@ export interface FbmslIdentity {
   frameCountExplicit: boolean;
   lengthMode: 'duration' | 'frames' | 'default';
   sampleRate: number;
+  /** Optional Z/depth axis resolution for 3D volumetric/field programs. */
+  depth?: number;
+  /** Optional per-axis resolution overrides (also settable inside process block). */
+  resX?: number;
+  resY?: number;
+  resZ?: number;
+  resT?: number;
+  /** Optional per-axis sample-rate controls (e.g. spatial or temporal sampling density). */
+  srX?: number;
+  srY?: number;
+  srZ?: number;
+  srT?: number;
   extra: Record<string, string | number>;
 }
 
@@ -271,14 +283,58 @@ export interface FbmslBufferPass {
   span: FbmslSpan;
 }
 
+export type FbmslLayerBlendMode =
+  | 'normal'
+  | 'add'
+  | 'screen'
+  | 'multiply'
+  | 'overlay'
+  | 'subtract'
+  | 'max'
+  | 'min'
+  | 'mask';
+
+export interface FbmslObjectDecl {
+  name: string;
+  /** Optional active time window [start, end] in seconds */
+  activeStart?: number;
+  activeEnd?: number;
+  /** Arbitrary declarative key -> expression properties (pos, radius, color, sdf, freq, etc.) */
+  properties: Record<string, FbmslExpr>;
+  span: FbmslSpan;
+}
+
+export interface FbmslDictionaryBlock {
+  present: boolean;
+  objects: FbmslObjectDecl[];
+  span?: FbmslSpan;
+}
+
+export interface FbmslLayerDecl {
+  name: string;
+  isMask?: boolean;
+  blend?: FbmslLayerBlendMode;
+  opacity?: FbmslExpr;
+  maskExpr?: FbmslExpr;
+  resX?: number;
+  resY?: number;
+  enabled?: boolean;
+  audio?: boolean;
+  operations: FbmslOperation[];
+  span: FbmslSpan;
+}
+
 export interface FbmslPostStage {
-  kind: 'stage' | 'op' | 'mask' | 'kernel';
+  kind: 'stage' | 'op' | 'mask' | 'kernel' | 'layer';
   name?: string;
   maskExpr?: FbmslExpr;
   maskMode?: 'blend' | 'isolate';
   /** Optional colour-space channel targets (empty/undefined = all channels) */
   channels?: string[];
+  /** Optional process layer names this post stage/block applies to (undefined/empty or ['all'] = global) */
+  targetLayers?: string[];
   operations?: FbmslOperation[];
+  items?: FbmslPostStage[];
   op?: FbmslOperation;
   mask?: FbmslMaskDecl;
   kernel?: FbmslKernelDecl;
@@ -296,14 +352,50 @@ export interface FbmslProcessBlock {
   functions: FbmslFunctionDecl[];
   buffers?: FbmslBufferPass[];
   masks?: FbmslMaskDecl[];
+  layers?: FbmslLayerDecl[];
   operations: FbmslOperation[];
   span?: FbmslSpan;
 }
 
+export type FbmslRenderFormat =
+  | 'canvas'
+  | 'png'
+  | 'jpg'
+  | 'webp'
+  | 'svg'
+  | 'mp4'
+  | 'webm'
+  | 'gif'
+  | 'spritesheet'
+  | 'glsl'
+  | 'wav'
+  | 'mp3'
+  | 'csv';
+
+export type FbmslVideoCodec = 'h264' | 'hevc' | 'vp9' | 'vp8' | 'av1';
+
 export interface FbmslRenderBlock {
   present: boolean;
   mode: FbmslMediaKind;
-  format: 'canvas' | 'png' | 'wav' | 'svg';
+  format: FbmslRenderFormat;
+  formatExplicit?: boolean;
+  filename?: string;
+  location?: string;
+  codec?: FbmslVideoCodec;
+  quality?: 'standard' | 'high' | 'ultra' | number;
+  mp3Bitrate?: number;
+  supersample?: 1 | 2 | 4;
+  scaleFilter?: 'pixelated' | 'standard' | 'high';
+  background?: string;
+  includeAudio?: boolean;
+  postMode?: 'inline' | 'separate' | 'none';
+  applyAudioPost?: boolean;
+  rangeStart?: number;
+  rangeEnd?: number;
+  hardwareAcceleration?: 'auto' | 'prefer-hardware' | 'prefer-software';
+  spriteFrames?: number;
+  /** CSS-shorthand audio visualization layers (e.g. ['spectrogram', 'fft', 'beats'] or ['none']). */
+  disp?: string[];
   gamma: number;
   exposure: number;
   clampOutput: boolean;
@@ -318,6 +410,7 @@ export interface FbmslProgram {
   name: string;
   title?: string;
   init: FbmslInitBlock;
+  dictionary?: FbmslDictionaryBlock;
   process: FbmslProcessBlock;
   post?: FbmslPostBlock;
   render: FbmslRenderBlock;
@@ -382,20 +475,7 @@ export interface CompiledExecutor {
   stepState?: (
     t: number,
     params: Record<string, number>,
-    frameIdx?: number,
-    interaction?: {
-      mx?: number;
-      my?: number;
-      md?: number;
-      mvx?: number;
-      mvy?: number;
-      clickX?: number;
-      clickY?: number;
-      clickT?: number;
-      holdT?: number;
-      wheel?: number;
-      keyNum?: number;
-    }
+    frameIdx?: number
   ) => Record<string, [number, number, number, number]>;
   /** Static determinism & GPU cost analysis report. */
   verifier?: import('./verifier').VerifierReport;

@@ -8,6 +8,7 @@ import {
   FbmslFunctionDecl,
   FbmslProgram,
 } from './types';
+import { validateDictionaryAndLayers } from './layersDict';
 
 import {
   ARRAY_MATH_FUNCS,
@@ -54,12 +55,10 @@ const TEMPORAL_VARS = new Set(['t', 'time', 'frame', 'dur']);
 const COORD_VARS = new Set([
   'x', 'y', 'u', 'v', 'r', 'theta', 's', 'i', 'sr',
   'rms', 'bass', 'mid', 'high',
-  'mx', 'my', 'md', 'mvx', 'mvy', 'click_x', 'click_y', 'click_t', 'hold_t', 'wheel', 'key_num',
   'has_img',
 ]);
 const INTERACTIVE_OR_AUDIO_VARS = new Set([
   'rms', 'bass', 'mid', 'high',
-  'mx', 'my', 'md', 'mvx', 'mvy', 'click_x', 'click_y', 'click_t', 'hold_t', 'wheel', 'key_num',
 ]);
 const LIVE_AUDIO_VIEW_FUNCS = new Set([
   'audio_env_max', 'audio_env_min', 'audio_dry_max', 'audio_dry_min',
@@ -214,6 +213,11 @@ export function validateAndClassifyFbmsl(
     bufferNames.add(buf.name);
   }
 
+  // 2d. Validate dictionary objects & layers (unbounded warnings + cycle/member errors)
+  diagnostics.push(...validateDictionaryAndLayers(program));
+  const dictObjNames = new Set((program.dictionary?.objects ?? []).map((o) => o.name));
+  const layerNames = new Set((program.process.layers ?? []).map((l) => l.name));
+
   // Known identifiers at start of process
   const baseSymbols = new Set<string>([
     ...COORD_VARS,
@@ -225,6 +229,8 @@ export function validateAndClassifyFbmsl(
     ...(program.init.states ?? []).map((s) => s.name),
     ...paletteNames,
     ...bufferNames,
+    ...dictObjNames,
+    ...layerNames,
     ...channelNames,
   ]);
 
@@ -316,6 +322,16 @@ export function validateAndClassifyFbmsl(
         return;
       }
       case 'member': {
+        // Dictionary object properties (obj.pos, obj.active, obj.pos.x) and cross-layer reads (bg.luma, m.mask)
+        // are validated with dedicated diagnostics by validateDictionaryAndLayers.
+        if (
+          (expr.object.type === 'ident' && (dictObjNames.has(expr.object.name) || layerNames.has(expr.object.name))) ||
+          (expr.object.type === 'member' &&
+            expr.object.object.type === 'ident' &&
+            dictObjNames.has(expr.object.object.name))
+        ) {
+          return;
+        }
         const isSwizzle = /^[xyzwrgba]{1,4}$/.test(expr.property);
         const isLen = expr.property === 'len' || expr.property === 'length';
         if (!isSwizzle && !isLen) {
@@ -760,6 +776,70 @@ export function validateAndClassifyFbmsl(
     }
   }
 
+  // Validate process layers (each layer has isolated local scope + baseSymbols + out/value/mask)
+  for (const lyr of program.process.layers ?? []) {
+    const lyrScope = new Set(baseSymbols);
+    lyrScope.add('out');
+    lyrScope.add('value');
+    lyrScope.add('mask');
+    lyrScope.add('R');
+    lyrScope.add('G');
+    lyrScope.add('B');
+    lyrScope.add('A');
+    if (lyr.opacity) checkExpr(lyr.opacity, lyrScope, Infinity, new Set());
+    if (lyr.maskExpr) checkExpr(lyr.maskExpr, lyrScope, Infinity, new Set());
+    for (const innerOp of lyr.operations) {
+      const validateLyrOp = (
+        targetOp: typeof innerOp,
+        scopeSymbols: Set<string>,
+        loopDepth: number
+      ): void => {
+        if (targetOp.kind === 'break' || targetOp.kind === 'continue') {
+          if (loopDepth <= 0) {
+            diagnostics.push({
+              severity: 'error',
+              code: targetOp.kind === 'break' ? 'FBMSL_BREAK_OUTSIDE_LOOP' : 'FBMSL_CONTINUE_OUTSIDE_LOOP',
+              message: `'${targetOp.kind}' can only be used inside a bounded 'for' or 'repeat' loop.`,
+              line: targetOp.span.line,
+              column: targetOp.span.column,
+              variant: program.variant,
+              stage: 'semantic',
+            });
+          }
+          return;
+        }
+        if (targetOp.kind === 'if' && targetOp.branches) {
+          for (const br of targetOp.branches) {
+            checkExpr(br.condition, scopeSymbols, Infinity, new Set());
+            const brScope = new Set(scopeSymbols);
+            br.body.forEach((b) => validateLyrOp(b, brScope, loopDepth));
+          }
+          if (targetOp.elseBody) {
+            const elScope = new Set(scopeSymbols);
+            targetOp.elseBody.forEach((b) => validateLyrOp(b, elScope, loopDepth));
+          }
+          return;
+        }
+        if (targetOp.kind === 'for' && targetOp.loop) {
+          checkExpr(targetOp.loop.start, scopeSymbols, Infinity, new Set());
+          checkExpr(targetOp.loop.end, scopeSymbols, Infinity, new Set());
+          if (targetOp.loop.step) checkExpr(targetOp.loop.step, scopeSymbols, Infinity, new Set());
+          const loopScope = new Set(scopeSymbols);
+          loopScope.add(targetOp.loop.varName);
+          (targetOp.body ?? []).forEach((b) => validateLyrOp(b, loopScope, loopDepth + 1));
+          return;
+        }
+        const opLocals = new Set(scopeSymbols);
+        targetOp.coords.forEach((c) => opLocals.add(c));
+        checkExpr(targetOp.expr, opLocals, Infinity, new Set());
+        if (targetOp.kind === 'variable' || targetOp.kind === 'channel') {
+          scopeSymbols.add(targetOp.target);
+        }
+      };
+      validateLyrOp(innerOp, lyrScope, 0);
+    }
+  }
+
   // Register shared masks declared in process
   const sharedMaskNames = new Set<string>();
   for (const m of program.process.masks ?? []) {
@@ -883,6 +963,22 @@ export function validateAndClassifyFbmsl(
         for (const sop of item.operations ?? []) {
           validatePostOp(sop, stageScope, 0);
         }
+      } else if (item.kind === 'layer' && item.items) {
+        const subScope = new Set(postSymbols);
+        for (const sub of item.items) {
+          if (sub.kind === 'mask' && sub.mask) {
+            checkExpr(sub.mask.expr, subScope, Infinity, new Set());
+            subScope.add(sub.mask.name);
+          } else if (sub.kind === 'op' && sub.op) {
+            validatePostOp(sub.op, subScope, 0);
+          } else if (sub.kind === 'stage') {
+            if (sub.maskExpr) checkExpr(sub.maskExpr, subScope, Infinity, new Set());
+            const stageScope = new Set(subScope);
+            for (const sop of sub.operations ?? []) {
+              validatePostOp(sop, stageScope, 0);
+            }
+          }
+        }
       }
     }
   }
@@ -970,6 +1066,19 @@ function hasFbmslDynamicDependency(
 
   for (const pm of program.process.masks ?? []) {
     if (isTempExpr(pm.expr)) return true;
+  }
+
+  for (const obj of program.dictionary?.objects ?? []) {
+    if (obj.activeStart !== undefined || obj.activeEnd !== undefined) return true;
+    for (const expr of Object.values(obj.properties)) {
+      if (isTempExpr(expr)) return true;
+    }
+  }
+
+  for (const lyr of program.process.layers ?? []) {
+    if (lyr.opacity && isTempExpr(lyr.opacity)) return true;
+    if (lyr.maskExpr && isTempExpr(lyr.maskExpr)) return true;
+    if (lyr.operations.some(hasTempOp)) return true;
   }
 
   return program.process.operations.some(hasTempOp);

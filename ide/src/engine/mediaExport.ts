@@ -385,6 +385,7 @@ export interface RenderExportSettings extends ExportResolutionOverride {
   exposure: number; // 0.25..4.0
   gamma: number; // 0.5..2.5
   filenameBase: string;
+  videoCodec?: 'auto' | 'h264' | 'hevc' | 'vp9' | 'vp8' | 'av1';
   audioVideoVisuals: AudioVideoVisualOptions;
 }
 
@@ -412,6 +413,7 @@ export const DEFAULT_RENDER_EXPORT_SETTINGS: RenderExportSettings = {
   exposure: 1,
   gamma: 1,
   filenameBase: '',
+  videoCodec: 'auto',
   audioVideoVisuals: { ...DEFAULT_AUDIO_VIDEO_VISUALS },
 };
 
@@ -782,18 +784,30 @@ export function pickVideoCodecCandidates(
   format: 'mp4' | 'webm',
   width: number,
   height: number,
-  fps: number
+  fps: number,
+  preferredCodec?: 'auto' | 'h264' | 'hevc' | 'vp9' | 'vp8' | 'av1'
 ): string[] {
+  const pref = preferredCodec && preferredCodec !== 'auto' ? preferredCodec : undefined;
+  const reorder = (list: string[]): string[] => {
+    if (!pref) return list;
+    const match = (c: string) =>
+      pref === 'h264' ? c.startsWith('avc')
+      : pref === 'hevc' ? c.startsWith('hvc') || c.startsWith('hev')
+      : pref === 'vp9' ? c.startsWith('vp09') || c.startsWith('vp9')
+      : pref === 'vp8' ? c.startsWith('vp8') || c.startsWith('vp08')
+      : c.startsWith('av01');
+    return [...list.filter(match), ...list.filter((c) => !match(c))];
+  };
   const pixels = width * height;
   const lumaRate = pixels * fps;
   if (format === 'webm') {
     if (pixels > 3840 * 2160 || lumaRate > 250_000_000) {
-      return ['vp09.00.52.08', 'vp09.00.51.08', 'vp09.00.50.08', 'vp8'];
+      return reorder(['vp09.00.52.08', 'vp09.00.51.08', 'vp09.00.50.08', 'vp8']);
     }
     if (pixels > 1920 * 1088) {
-      return ['vp09.00.51.08', 'vp09.00.50.08', 'vp09.00.41.08', 'vp8'];
+      return reorder(['vp09.00.51.08', 'vp09.00.50.08', 'vp09.00.41.08', 'vp8']);
     }
-    return ['vp09.00.41.08', 'vp09.00.40.08', 'vp09.00.31.08', 'vp09.00.51.08', 'vp8'];
+    return reorder(['vp09.00.41.08', 'vp09.00.40.08', 'vp09.00.31.08', 'vp09.00.51.08', 'vp8']);
   }
   // H.264 High (64) -> Main (4d) -> Constrained Baseline (42e0) -> Baseline (4200)
   // OpenH264 software encoders commonly expose Constrained Baseline/Baseline only.
@@ -882,6 +896,7 @@ export interface VideoExportOptions {
   audioRightBuffer?: Float32Array | null;
   sampleRate?: number;
   maxDurationSec?: number;
+  preferredCodec?: 'auto' | 'h264' | 'hevc' | 'vp9' | 'vp8' | 'av1';
   onProgress?: (pct: number, detail?: string) => void;
   signal?: AbortSignal;
 }
@@ -1035,7 +1050,7 @@ export async function exportVideo(opts: VideoExportOptions): Promise<ExportResul
   const probeVideoConfig = async (
     preferSoftware: boolean
   ): Promise<{ config: VideoEncoderConfig; codec: string; usedSoftware: boolean } | null> => {
-    const candidates = pickVideoCodecCandidates(opts.format, evenW, evenH, fps);
+    const candidates = pickVideoCodecCandidates(opts.format, evenW, evenH, fps, opts.preferredCodec);
     const rawTiers = [
       targetBitrate,
       Math.round(targetBitrate * 0.6),
@@ -1052,15 +1067,21 @@ export async function exportVideo(opts: VideoExportOptions): Promise<ExportResul
       ? ['prefer-hardware']
       : ['default', 'prefer-hardware', 'prefer-software'];
 
-    // Group MP4 codecs by family so H.264 (even in software) is preferred over HEVC/VP9/AV1
+    // Group MP4 codecs by family, prioritizing explicitly requested codec family when provided
+    const avcGroup = candidates.filter((c) => c.startsWith('avc'));
+    const hevcGroup = candidates.filter((c) => c.startsWith('hvc') || c.startsWith('hev'));
+    const vp9Group = candidates.filter((c) => c.startsWith('vp09') || c.startsWith('vp9'));
+    const av1Group = candidates.filter((c) => c.startsWith('av01'));
+    const defaultMp4Groups = [avcGroup, hevcGroup, vp9Group, av1Group];
+    const prefCodec = opts.preferredCodec;
+    const orderedMp4Groups =
+      prefCodec === 'hevc' ? [hevcGroup, avcGroup, vp9Group, av1Group]
+      : prefCodec === 'vp9' ? [vp9Group, avcGroup, hevcGroup, av1Group]
+      : prefCodec === 'av1' ? [av1Group, avcGroup, hevcGroup, vp9Group]
+      : defaultMp4Groups;
     const familyGroups: string[][] =
       opts.format === 'mp4'
-        ? [
-            candidates.filter((c) => c.startsWith('avc')),
-            candidates.filter((c) => c.startsWith('hvc') || c.startsWith('hev')),
-            candidates.filter((c) => c.startsWith('vp09') || c.startsWith('vp9')),
-            candidates.filter((c) => c.startsWith('av01')),
-          ].filter((g) => g.length > 0)
+        ? orderedMp4Groups.filter((g) => g.length > 0)
         : [candidates];
 
     for (const family of familyGroups) {

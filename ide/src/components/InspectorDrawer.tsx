@@ -258,13 +258,13 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                     </div>
                     <div>
                       <div style={{ color: 'var(--text-muted)' }}>Mean R</div>
-                      <div className="font-mono-code text-[#f43f5e] tabular-nums">
+                      <div className="font-mono-code text-[var(--status-danger)] tabular-nums">
                         {fieldMetrics.meanR.toFixed(3)}
                       </div>
                     </div>
                     <div>
                       <div style={{ color: 'var(--text-muted)' }}>Mean G</div>
-                      <div className="font-mono-code text-[#10b981] tabular-nums">
+                      <div className="font-mono-code text-[var(--status-success)] tabular-nums">
                         {fieldMetrics.meanG.toFixed(3)}
                       </div>
                     </div>
@@ -576,9 +576,9 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                         style={{
                           color:
                             verifier.loopStatus === 'seamless'
-                              ? '#34d399'
+                              ? 'var(--status-success)'
                               : verifier.loopStatus === 'non-seamless'
-                              ? '#fbbf24'
+                              ? 'var(--status-warning)'
                               : 'var(--text-primary)',
                         }}
                       >
@@ -592,9 +592,9 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                         style={{
                           color:
                             verifier.costTier === 'Very Heavy'
-                              ? '#f43f5e'
+                              ? 'var(--status-danger)'
                               : verifier.costTier === 'Heavy'
-                              ? '#fbbf24'
+                              ? 'var(--status-warning)'
                               : 'var(--text-primary)',
                         }}
                       >
@@ -631,14 +631,14 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                           key={`${f.code}-${idx}`}
                           className="pl-2.5 border-l-2 space-y-0.5"
                           style={{
-                            borderColor: f.severity === 'warning' ? '#f59e0b' : 'var(--accent-primary)',
+                            borderColor: f.severity === 'warning' ? 'var(--status-warning)' : 'var(--accent-primary)',
                           }}
                         >
                           <div className="flex items-baseline gap-2 flex-wrap">
                             <span
                               className="font-mono-code text-[10px] font-medium"
                               style={{
-                                color: f.severity === 'warning' ? '#fbbf24' : 'var(--accent-primary)',
+                                color: f.severity === 'warning' ? 'var(--status-warning)' : 'var(--accent-primary)',
                               }}
                             >
                               {f.code}

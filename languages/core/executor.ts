@@ -6,6 +6,7 @@ import { optimizeFbmslProgram } from './optimizer';
 import { classifyPostBlock, programUsesStereoPost, runAudioPostPipeline, runAudioPostStereoPipeline, runVisualPostPipeline } from './postProcessor';
 import { analyzeDeterminismAndCost } from './verifier';
 import { CompiledExecutor, CurveStroke, FbmslExpr, FbmslFunctionDecl, FbmslOperation, FbmslProgram } from './types';
+import { lowerDictionaryAndLayers } from './layersDict';
 
 type RegEnv = Float64Array;
 type ExprThunk = (env: RegEnv) => number;
@@ -120,17 +121,6 @@ const BUILTIN_SLOTS = [
   'bass',
   'mid',
   'high',
-  'mx',
-  'my',
-  'md',
-  'mvx',
-  'mvy',
-  'click_x',
-  'click_y',
-  'click_t',
-  'hold_t',
-  'wheel',
-  'key_num',
   'has_img',
 ] as const;
 
@@ -184,9 +174,10 @@ function getExactEarlyExitGuard(op: FbmslOperation): {
  * zero per-call heap allocations in hot loops) and pre-runs the exact IR optimizer.
  */
 export function createFbmslExecutor(
-  rawProgram: FbmslProgram,
+  inputProgram: FbmslProgram,
   options: FbmslEvalOptions = {}
 ): CompiledExecutor {
+  const rawProgram = lowerDictionaryAndLayers(inputProgram);
   const optResult = options.disableOptimization ? null : optimizeFbmslProgram(rawProgram);
   const program = optResult ? optResult.program : rawProgram;
   const staticVarNames = optResult ? optResult.staticVarNames : new Set<string>();
@@ -1598,10 +1589,6 @@ export function createFbmslExecutor(
     for (let i = 0; i < sampleSlots.length; i++) {
       out[sampleSlots[i]] = 0;
     }
-    const sCt = slotMap.get('click_t');
-    if (sCt !== undefined) out[sCt] = 999;
-    const sKn = slotMap.get('key_num');
-    if (sKn !== undefined) out[sKn] = -1;
     if (staticOps.length > 0) {
       resetCapture(scratchCapture);
       runStaticOps(out, scratchCapture);
@@ -1845,7 +1832,7 @@ export function createFbmslExecutor(
       }
       return out;
     },
-    stepState(t, params, frameIdx, interaction) {
+    stepState(t, params, frameIdx) {
       if (stateSlots.length === 0) return {};
       fillBaseRegs(params, workRegs);
       const effT = t + id.timeOffset;
@@ -1853,24 +1840,6 @@ export function createFbmslExecutor(
       if (sTime !== undefined) workRegs[sTime] = effT;
       if (sFrame !== undefined) {
         workRegs[sFrame] = (frameIdx ?? Math.floor(effT * id.fps)) + id.frameOffset;
-      }
-      if (interaction) {
-        const applySlot = (name: string, val: number | undefined) => {
-          if (val === undefined) return;
-          const sl = slotMap.get(name);
-          if (sl !== undefined) workRegs[sl] = val;
-        };
-        applySlot('mx', interaction.mx);
-        applySlot('my', interaction.my);
-        applySlot('md', interaction.md);
-        applySlot('mvx', interaction.mvx);
-        applySlot('mvy', interaction.mvy);
-        applySlot('click_x', interaction.clickX);
-        applySlot('click_y', interaction.clickY);
-        applySlot('click_t', interaction.clickT);
-        applySlot('hold_t', interaction.holdT);
-        applySlot('wheel', interaction.wheel);
-        applySlot('key_num', interaction.keyNum);
       }
       if (nextStepThunks.length > 0) {
         stepPersistentState(workRegs);

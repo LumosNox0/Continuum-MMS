@@ -63,9 +63,9 @@ export const ExportProgressTray: React.FC = () => {
               backgroundColor: 'var(--bg-panel)',
               borderColor:
                 job.status === 'error'
-                  ? '#f43f5e'
+                  ? 'var(--status-danger)'
                   : job.status === 'done'
-                  ? '#10b981'
+                  ? 'var(--status-success)'
                   : 'var(--border-strong)',
               color: 'var(--text-primary)',
             }}
@@ -73,9 +73,9 @@ export const ExportProgressTray: React.FC = () => {
             <div className="flex items-start justify-between gap-2.5">
               <div className="flex items-start gap-2.5 min-w-0">
                 {job.status === 'done' ? (
-                  <CheckCircle2 className="w-4 h-4 text-[#10b981] shrink-0 mt-0.5" />
+                  <CheckCircle2 className="w-4 h-4 text-[var(--status-success)] shrink-0 mt-0.5" />
                 ) : job.status === 'error' ? (
-                  <AlertCircle className="w-4 h-4 text-[#f43f5e] shrink-0 mt-0.5" />
+                  <AlertCircle className="w-4 h-4 text-[var(--status-danger)] shrink-0 mt-0.5" />
                 ) : job.status === 'postprocessing' ? (
                   <Sparkles
                     className="w-4 h-4 animate-pulse shrink-0 mt-0.5"
@@ -205,7 +205,7 @@ export const ExportProgressTray: React.FC = () => {
             )}
 
             {job.status === 'error' && job.error && (
-              <div className="mt-1.5 max-h-24 overflow-y-auto break-words text-[11px] text-[#f43f5e] leading-snug">
+              <div className="mt-1.5 max-h-24 overflow-y-auto break-words text-[11px] text-[var(--status-danger)] leading-snug">
                 {job.error}
               </div>
             )}

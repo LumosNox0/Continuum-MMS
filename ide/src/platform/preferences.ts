@@ -14,7 +14,7 @@ export const THEME_CATEGORIES: ThemeCategory[] = [
 ];
 
 export type ThemePresetId =
-  // Dark Studios (7)
+  // Dark Studios (9)
   | 'midnight'
   | 'obsidian'
   | 'graphite'
@@ -22,33 +22,49 @@ export type ThemePresetId =
   | 'slate-foundry'
   | 'carbon-ink'
   | 'indigo-studio'
-  // Atmospheric & Botanical (6)
+  | 'tokyo-night'
+  | 'dracula'
+  // Atmospheric & Botanical (8)
   | 'nord'
   | 'moss-terminal'
   | 'cedar-dusk'
   | 'lagoon'
   | 'terracotta-night'
   | 'plum-archive'
-  // High Contrast & Mono (4)
+  | 'aurora-fjord'
+  | 'matcha-dusk'
+  // High Contrast & Mono (5)
   | 'contrast-dark'
   | 'e-ink-dark'
   | 'signal-amber'
   | 'pure-terminal'
-  // Retro, Brutalist & Draft (5)
+  | 'cyber-slate'
+  // Retro, Brutalist & Draft (6)
   | 'blueprint-draft'
   | 'brutalist-grid'
   | 'phosphor-crt'
   | 'warm-studio'
   | 'newsprint-dark'
-  // Light & Editorial (6)
+  | 'synthwave-grid'
+  // Light & Editorial (8)
   | 'studio-light'
   | 'warm-paper'
   | 'swiss-grid'
   | 'alabaster-serif'
   | 'parchment-press'
-  | 'botanical-linen';
+  | 'botanical-linen'
+  | 'nordic-frost'
+  | 'sakura-paper';
 
-export type AccentColorId = 'blue' | 'emerald' | 'amber' | 'violet' | 'rose';
+export type AccentColorId =
+  | 'blue'
+  | 'cyan'
+  | 'teal'
+  | 'emerald'
+  | 'amber'
+  | 'indigo'
+  | 'violet'
+  | 'rose';
 
 export type AppViewMode = 'studio' | 'gallery' | 'reference';
 
@@ -369,8 +385,42 @@ export const THEME_PRESETS: ThemePresetMeta[] = [
     uiFont: FONT.bricolage, headingFont: FONT.bricolage, monoFont: FONT.jetbrains,
     fontLabel: 'Bricolage / JB Mono', weights: ['700', '400', '400'], headingTracking: '-0.02em',
   }),
+  buildTheme({
+    id: 'tokyo-night',
+    label: 'Tokyo Night',
+    category: 'Dark Studios',
+    isDark: true,
+    bg: ['#1a1b26', '#16161e', '#1f2335', '#171822', '#13141c', '#24283b', '#2f354f'],
+    border: ['#292e42', '#3b4261'],
+    text: ['#c0caf5', '#a9b1d6', '#69739c'],
+    scroll: ['#323956', '#465078', '#292e42'],
+    syntax: ['#7aa2f7', '#bb9af7', '#9ece6a', '#ff9e64', '#2ac3de', '#73daca', '#7dcfff', '#69739c'],
+    grid: ['#23273a', '#3b4261'],
+    swatches: ['#1a1b26', '#7aa2f7', '#3b4261'],
+    borderWidth: '1px', borderStyle: 'solid', radii: ['5px', '7px', '11px'],
+    shadows: [SOFT_DARK_SHADOW, '0 22px 56px -12px rgba(10, 11, 20, 0.8)'],
+    uiFont: FONT.dm, headingFont: FONT.jakarta, monoFont: FONT.jetbrains,
+    fontLabel: 'DM Sans / JB Mono', weights: ['600', '400', '400'], headingTracking: '-0.015em',
+  }),
+  buildTheme({
+    id: 'dracula',
+    label: 'Dracula',
+    category: 'Dark Studios',
+    isDark: true,
+    bg: ['#21222c', '#1e1f29', '#282a36', '#1b1c25', '#16171f', '#313442', '#3b3e50'],
+    border: ['#383a59', '#4d5075'],
+    text: ['#f8f8f2', '#c7cbe0', '#8187ab'],
+    scroll: ['#44475a', '#595e78', '#383a59'],
+    syntax: ['#ff79c6', '#bd93f9', '#f1fa8c', '#bd93f9', '#8be9fd', '#50fa7b', '#8be9fd', '#8187ab'],
+    grid: ['#2b2e3d', '#44475a'],
+    swatches: ['#282a36', '#bd93f9', '#ff79c6'],
+    borderWidth: '1px', borderStyle: 'solid', radii: ['5px', '8px', '12px'],
+    shadows: [SOFT_DARK_SHADOW, '0 24px 56px -12px rgba(12, 10, 22, 0.82)'],
+    uiFont: FONT.manrope, headingFont: FONT.outfit, monoFont: FONT.fira,
+    fontLabel: 'Outfit / Fira Code', weights: ['600', '400', '400'], headingTracking: '-0.015em',
+  }),
 
-  // ── Atmospheric & Botanical (6) ──────────────────────────────────────────
+  // ── Atmospheric & Botanical (8) ──────────────────────────────────────────
   buildTheme({
     id: 'nord',
     label: 'Nord',
@@ -473,8 +523,42 @@ export const THEME_PRESETS: ThemePresetMeta[] = [
     uiFont: FONT.sourceSerif, headingFont: FONT.fraunces, monoFont: FONT.jetbrains,
     fontLabel: 'Source Serif / JB Mono', weights: ['600', '400', '400'], headingTracking: '-0.01em',
   }),
+  buildTheme({
+    id: 'aurora-fjord',
+    label: 'Aurora Fjord',
+    category: 'Atmospheric & Botanical',
+    isDark: true,
+    bg: ['#0d1821', '#101f2b', '#132433', '#0a141c', '#081016', '#193042', '#213e54'],
+    border: ['#213e54', '#315978'],
+    text: ['#e6f4f8', '#9ab8c7', '#678a9c'],
+    scroll: ['#284c66', '#396b8f', '#213e54'],
+    syntax: ['#5eead4', '#a78bfa', '#99f6e4', '#fde047', '#fdba74', '#4ade80', '#38bdf8', '#678a9c'],
+    grid: ['#162c3d', '#2b5270'],
+    swatches: ['#0d1821', '#5eead4', '#38bdf8'],
+    borderWidth: '1px', borderStyle: 'solid', radii: ['6px', '9px', '14px'],
+    shadows: [SOFT_DARK_SHADOW, '0 22px 54px -12px rgba(4, 14, 24, 0.8)'],
+    uiFont: FONT.outfit, headingFont: FONT.outfit, monoFont: FONT.cascadia,
+    fontLabel: 'Outfit / Cascadia', weights: ['600', '400', '400'], headingTracking: '-0.015em',
+  }),
+  buildTheme({
+    id: 'matcha-dusk',
+    label: 'Matcha Dusk',
+    category: 'Atmospheric & Botanical',
+    isDark: true,
+    bg: ['#181b15', '#1d2119', '#22271e', '#141711', '#10130e', '#2a3025', '#343c2e'],
+    border: ['#363e2f', '#4b5741'],
+    text: ['#eef0e5', '#b6bca4', '#81896e'],
+    scroll: ['#3f4936', '#56644a', '#363e2f'],
+    syntax: ['#b7d674', '#d8b4fe', '#d9f99d', '#fcd34d', '#fb923c', '#86efac', '#7dd3fc', '#81896e'],
+    grid: ['#252b20', '#414c38'],
+    swatches: ['#181b15', '#b7d674', '#4b5741'],
+    borderWidth: '1px', borderStyle: 'solid', radii: ['5px', '8px', '12px'],
+    shadows: [SOFT_DARK_SHADOW, DEEP_DARK_SHADOW],
+    uiFont: FONT.lora, headingFont: FONT.fraunces, monoFont: FONT.victor,
+    fontLabel: 'Fraunces / Victor', weights: ['600', '400', '400'], headingTracking: '-0.01em',
+  }),
 
-  // ── High Contrast & Mono (4) ─────────────────────────────────────────────
+  // ── High Contrast & Mono (5) ─────────────────────────────────────────────
   buildTheme({
     id: 'contrast-dark',
     label: 'Contrast Dark',
@@ -543,8 +627,25 @@ export const THEME_PRESETS: ThemePresetMeta[] = [
     uiFont: FONT.jetbrains, headingFont: FONT.jetbrains, monoFont: FONT.jetbrains,
     fontLabel: 'JetBrains Mono', weights: ['600', '400', '400'], headingTracking: '0.02em',
   }),
+  buildTheme({
+    id: 'cyber-slate',
+    label: 'Cyber Slate',
+    category: 'High Contrast & Mono',
+    isDark: true,
+    bg: ['#060a0d', '#0a1014', '#0e161c', '#05080b', '#030608', '#15212a', '#1d2d39'],
+    border: ['#263b4a', '#48718c'],
+    text: ['#f4fbff', '#b4d0e0', '#7094a8'],
+    scroll: ['#2f4a5c', '#456d87', '#263b4a'],
+    syntax: ['#38bdf8', '#e879f9', '#5eead4', '#fde047', '#fb923c', '#4ade80', '#7dd3fc', '#7094a8'],
+    grid: ['#122029', '#2b4d63'],
+    swatches: ['#060a0d', '#38bdf8', '#48718c'],
+    borderWidth: '1.5px', borderStyle: 'solid', radii: ['1px', '2px', '4px'],
+    shadows: ['none', '0 0 0 1px #48718c'],
+    uiFont: FONT.public, headingFont: FONT.archivo, monoFont: FONT.martian,
+    fontLabel: 'Archivo / Martian', weights: ['700', '500', '500'], headingTracking: '-0.02em',
+  }),
 
-  // ── Retro, Brutalist & Draft (5) ─────────────────────────────────────────
+  // ── Retro, Brutalist & Draft (6) ─────────────────────────────────────────
   buildTheme({
     id: 'blueprint-draft',
     label: 'Blueprint Draft',
@@ -630,8 +731,25 @@ export const THEME_PRESETS: ThemePresetMeta[] = [
     uiFont: FONT.lora, headingFont: FONT.lora, monoFont: FONT.victor,
     fontLabel: 'Lora / Victor', weights: ['600', '400', '400'], headingTracking: '-0.01em',
   }),
+  buildTheme({
+    id: 'synthwave-grid',
+    label: 'Synthwave Grid',
+    category: 'Retro, Brutalist & Draft',
+    isDark: true,
+    bg: ['#191026', '#1f1430', '#251838', '#150d20', '#110a1a', '#302049', '#3d295c'],
+    border: ['#412961', '#69409c'],
+    text: ['#fdf4ff', '#cbb4e0', '#8c72a8'],
+    scroll: ['#4d3173', '#6b459e', '#412961'],
+    syntax: ['#f472b6', '#22d3ee', '#fde047', '#fb923c', '#c084fc', '#4ade80', '#38bdf8', '#8c72a8'],
+    grid: ['#2f1b47', '#6a389e'],
+    swatches: ['#191026', '#f472b6', '#22d3ee'],
+    borderWidth: '1px', borderStyle: 'solid', radii: ['2px', '4px', '6px'],
+    shadows: ['none', '0 0 28px rgba(244, 114, 182, 0.18)'],
+    uiFont: FONT.bricolage, headingFont: FONT.archivo, monoFont: FONT.fira,
+    fontLabel: 'Archivo / Fira Code', weights: ['700', '400', '400'], headingTracking: '-0.015em',
+  }),
 
-  // ── Light & Editorial (6) ────────────────────────────────────────────────
+  // ── Light & Editorial (8) ────────────────────────────────────────────────
   buildTheme({
     id: 'studio-light',
     label: 'Studio Light',
@@ -734,12 +852,49 @@ export const THEME_PRESETS: ThemePresetMeta[] = [
     uiFont: FONT.manrope, headingFont: FONT.outfit, monoFont: FONT.cascadia,
     fontLabel: 'Outfit / Cascadia', weights: ['600', '400', '400'], headingTracking: '-0.015em',
   }),
+  buildTheme({
+    id: 'nordic-frost',
+    label: 'Nordic Frost',
+    category: 'Light & Editorial',
+    isDark: false,
+    bg: ['#edf2f7', '#f8fafc', '#f4f7fb', '#ffffff', '#e3ebf3', '#e2e9f2', '#d5e0ec'],
+    border: ['#cbd6e3', '#a5b7cc'],
+    text: ['#172536', '#43586e', '#637a91'],
+    scroll: ['#b7c6d8', '#8ea5bf', '#bccbd9'],
+    syntax: ['#1d4ed8', '#6d28d9', '#0f766e', '#b45309', '#be123c', '#047857', '#0284c7', '#637a91'],
+    grid: ['#d7e1ec', '#94abc4'],
+    swatches: ['#edf2f7', '#0284c7', '#a5b7cc'],
+    borderWidth: '1px', borderStyle: 'solid', radii: ['5px', '8px', '12px'],
+    shadows: [SOFT_LIGHT_SHADOW, FLOAT_LIGHT_SHADOW],
+    uiFont: FONT.dm, headingFont: FONT.manrope, monoFont: FONT.jetbrains,
+    fontLabel: 'Manrope / JB Mono', weights: ['600', '400', '400'], headingTracking: '-0.015em',
+  }),
+  buildTheme({
+    id: 'sakura-paper',
+    label: 'Sakura Paper',
+    category: 'Light & Editorial',
+    isDark: false,
+    bg: ['#f7f0f2', '#fcf8f9', '#f9f3f5', '#fffbfc', '#efe5e8', '#efe4e8', '#e5d6dc'],
+    border: ['#dfcfd5', '#c7b1ba'],
+    text: ['#2d1d24', '#5f4651', '#826773'],
+    scroll: ['#d4bfc8', '#b99da9', '#d4bfc8'],
+    syntax: ['#881337', '#6b21a8', '#0f766e', '#9a3412', '#be123c', '#15803d', '#1d4ed8', '#826773'],
+    grid: ['#e7d9de', '#ba9faa'],
+    swatches: ['#f7f0f2', '#be123c', '#c7b1ba'],
+    borderWidth: '1px', borderStyle: 'solid', radii: ['5px', '8px', '12px'],
+    shadows: ['0 2px 12px rgba(45,29,36,0.05)', '0 20px 44px -14px rgba(45,29,36,0.16)'],
+    uiFont: FONT.lora, headingFont: FONT.fraunces, monoFont: FONT.victor,
+    fontLabel: 'Fraunces / Victor', weights: ['600', '400', '400'], headingTracking: '-0.01em',
+  }),
 ];
 
 export const ACCENT_PRESETS: AccentPresetMeta[] = [
   { id: 'blue', label: 'Blue', primary: '#2f81f7', hover: '#4991fa', soft: 'rgba(47, 129, 247, 0.16)' },
+  { id: 'cyan', label: 'Cyan', primary: '#0891b2', hover: '#06b6d4', soft: 'rgba(8, 145, 178, 0.16)' },
+  { id: 'teal', label: 'Teal', primary: '#0d9488', hover: '#14b8a6', soft: 'rgba(13, 148, 136, 0.16)' },
   { id: 'emerald', label: 'Emerald', primary: '#10b981', hover: '#34d399', soft: 'rgba(16, 185, 129, 0.16)' },
   { id: 'amber', label: 'Amber', primary: '#d97706', hover: '#f59e0b', soft: 'rgba(217, 119, 6, 0.16)' },
+  { id: 'indigo', label: 'Indigo', primary: '#4f46e5', hover: '#6366f1', soft: 'rgba(79, 70, 229, 0.16)' },
   { id: 'violet', label: 'Violet', primary: '#7c3aed', hover: '#8b5cf6', soft: 'rgba(124, 58, 237, 0.16)' },
   { id: 'rose', label: 'Rose', primary: '#e11d48', hover: '#f43f5e', soft: 'rgba(225, 29, 72, 0.16)' },
 ];

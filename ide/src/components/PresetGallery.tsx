@@ -367,7 +367,7 @@ export const PresetGallery: React.FC<PresetGalleryProps> = ({
       </div>
 
       {/* Responsive Card Grid */}
-      <div className="flex-1 overflow-y-auto px-6 py-6">
+      <div className="flex-1 overflow-y-auto continuum-scroll-gutter px-6 py-6">
         {filtered.length === 0 ? (
           <div
             className="flex flex-col items-center justify-center py-20 text-center gap-2"

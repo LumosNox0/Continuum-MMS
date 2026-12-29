@@ -461,7 +461,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search actions, presets, 28 themes, fonts, or exports..."
+            placeholder={`Search actions, presets, ${THEME_PRESETS.length} themes, fonts, or exports...`}
             className="flex-1 bg-transparent text-sm focus:outline-none min-w-0"
             style={{ color: 'var(--text-primary)' }}
           />
@@ -488,7 +488,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           </kbd>
         </div>
 
-        <div ref={listRef} className="overflow-y-auto py-1.5 flex-1">
+        <div ref={listRef} className="overflow-y-auto continuum-scroll-gutter py-1.5 flex-1">
           {filtered.length === 0 ? (
             <div className="px-4 py-8 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
               No matching commands for “{query}”.

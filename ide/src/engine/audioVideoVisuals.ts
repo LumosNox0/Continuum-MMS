@@ -112,6 +112,85 @@ export function createAudioVisualDefaultsFromPreview(showSpectrum: boolean): Aud
 }
 
 /**
+ * Converts CSS-shorthand `disp:` tokens (e.g. `['spectrogram', 'fft', 'beats']`
+ * or `['none']`) into `AudioVideoVisualOptions`.
+ * When `none` is present, all layers and indicators are disabled cleanly.
+ */
+export function dispTokensToAudioVisuals(
+  tokens: string[] | undefined | null,
+  fallback?: AudioVideoVisualOptions
+): AudioVideoVisualOptions {
+  if (!tokens || tokens.length === 0) {
+    return fallback ? { ...fallback } : { ...DEFAULT_AUDIO_VIDEO_VISUALS };
+  }
+  const lower = tokens.map((t) => t.trim().toLowerCase()).filter(Boolean);
+  if (lower.includes('none') || lower.includes('off')) {
+    return {
+      waveform: false,
+      spectrogram: false,
+      fftSpectrum: false,
+      playhead: false,
+      barRuler: false,
+      labels: false,
+    };
+  }
+  const out: AudioVideoVisualOptions = {
+    waveform: false,
+    spectrogram: false,
+    fftSpectrum: false,
+    playhead: false,
+    barRuler: false,
+    labels: false,
+  };
+  let hasVisualLayer = false;
+  let hasIndicator = false;
+  for (const tok of lower) {
+    if (tok === 'waveform' || tok === 'wave' || tok === 'osc') {
+      out.waveform = true;
+      hasVisualLayer = true;
+    } else if (tok === 'spectrogram' || tok === 'stft' || tok === 'spec') {
+      out.spectrogram = true;
+      hasVisualLayer = true;
+    } else if (tok === 'fft' || tok === 'spectrum') {
+      out.fftSpectrum = true;
+      hasVisualLayer = true;
+    } else if (tok === 'beats' || tok === 'beat' || tok === 'ruler' || tok === 'bars') {
+      out.barRuler = true;
+      hasIndicator = true;
+    } else if (tok === 'playhead' || tok === 'cursor') {
+      out.playhead = true;
+      hasIndicator = true;
+    } else if (tok === 'labels' || tok === 'label' || tok === 'info') {
+      out.labels = true;
+      hasIndicator = true;
+    }
+  }
+  if (!hasVisualLayer && hasIndicator) {
+    out.waveform = true;
+  }
+  // Default playhead/labels on when visual layers are listed without explicit indicators
+  if (hasVisualLayer && !hasIndicator) {
+    out.playhead = true;
+    out.labels = true;
+  }
+  return out;
+}
+
+/**
+ * Serializes `AudioVideoVisualOptions` back into compact CSS-shorthand `disp:` tokens.
+ */
+export function audioVisualsToDispTokens(opts: AudioVideoVisualOptions): string[] {
+  const tokens: string[] = [];
+  if (opts.spectrogram) tokens.push('spectrogram');
+  if (opts.waveform) tokens.push('waveform');
+  if (opts.fftSpectrum) tokens.push('fft');
+  if (opts.barRuler) tokens.push('beats');
+  if (opts.playhead) tokens.push('playhead');
+  if (opts.labels) tokens.push('labels');
+  return tokens.length > 0 ? tokens : ['none'];
+}
+
+/**
  * Builds the compact top-right status label reflecting enabled visual layers and PP state.
  */
 export function formatAudioVideoBadge(

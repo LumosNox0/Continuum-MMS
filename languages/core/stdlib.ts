@@ -71,6 +71,231 @@ function fbm(x: number, y: number, octaves = 4): number {
   return norm > 0 ? value / norm : 0;
 }
 
+function hash3(x: number, y: number, z: number): number {
+  const s = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453123;
+  return fract(s);
+}
+
+function randSeeded(x: number, y = 0, seed = 0): number {
+  return hash3(x + seed * 17.3, y - seed * 29.1, seed * 43.7);
+}
+
+function randRange(lo: number, hi: number, x: number, y = 0, seed = 0): number {
+  return lo + (hi - lo) * randSeeded(x, y, seed);
+}
+
+function valueNoise3(x: number, y: number, z: number): number {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fy = y - iy;
+  const fz = z - iz;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uy = fy * fy * (3 - 2 * fy);
+  const uz = fz * fz * (3 - 2 * fz);
+  const n000 = hash3(ix, iy, iz);
+  const n100 = hash3(ix + 1, iy, iz);
+  const n010 = hash3(ix, iy + 1, iz);
+  const n110 = hash3(ix + 1, iy + 1, iz);
+  const n001 = hash3(ix, iy, iz + 1);
+  const n101 = hash3(ix + 1, iy, iz + 1);
+  const n011 = hash3(ix, iy + 1, iz + 1);
+  const n111 = hash3(ix + 1, iy + 1, iz + 1);
+  const nx00 = n000 + (n100 - n000) * ux;
+  const nx10 = n010 + (n110 - n010) * ux;
+  const nx01 = n001 + (n101 - n001) * ux;
+  const nx11 = n011 + (n111 - n011) * ux;
+  const nxy0 = nx00 + (nx10 - nx00) * uy;
+  const nxy1 = nx01 + (nx11 - nx01) * uy;
+  return nxy0 + (nxy1 - nxy0) * uz;
+}
+
+function gradDot2(ix: number, iy: number, dx: number, dy: number): number {
+  const a = hash2(ix, iy) * Math.PI * 2;
+  return Math.cos(a) * dx + Math.sin(a) * dy;
+}
+
+function perlin2(x: number, y: number): number {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  const ux = fx * fx * fx * (fx * (fx * 6 - 15) + 10);
+  const uy = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
+  const n00 = gradDot2(ix, iy, fx, fy);
+  const n10 = gradDot2(ix + 1, iy, fx - 1, fy);
+  const n01 = gradDot2(ix, iy + 1, fx, fy - 1);
+  const n11 = gradDot2(ix + 1, iy + 1, fx - 1, fy - 1);
+  const nx0 = n00 + (n10 - n00) * ux;
+  const nx1 = n01 + (n11 - n01) * ux;
+  return Math.max(-1, Math.min(1, (nx0 + (nx1 - nx0) * uy) * 1.4142));
+}
+
+function gradDot3(ix: number, iy: number, iz: number, dx: number, dy: number, dz: number): number {
+  const h1 = hash3(ix, iy, iz) * 2 - 1;
+  const h2 = hash3(ix + 13.7, iy + 29.3, iz + 53.1) * 2 - 1;
+  const h3 = hash3(ix - 41.2, iy + 7.9, iz - 19.4) * 2 - 1;
+  const inv = 1 / Math.max(1e-6, Math.hypot(h1, h2, h3));
+  return (h1 * dx + h2 * dy + h3 * dz) * inv;
+}
+
+function perlin3(x: number, y: number, z: number): number {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fy = y - iy;
+  const fz = z - iz;
+  const ux = fx * fx * fx * (fx * (fx * 6 - 15) + 10);
+  const uy = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
+  const uz = fz * fz * fz * (fz * (fz * 6 - 15) + 10);
+  const c000 = gradDot3(ix, iy, iz, fx, fy, fz);
+  const c100 = gradDot3(ix + 1, iy, iz, fx - 1, fy, fz);
+  const c010 = gradDot3(ix, iy + 1, iz, fx, fy - 1, fz);
+  const c110 = gradDot3(ix + 1, iy + 1, iz, fx - 1, fy - 1, fz);
+  const c001 = gradDot3(ix, iy, iz + 1, fx, fy, fz - 1);
+  const c101 = gradDot3(ix + 1, iy, iz + 1, fx - 1, fy, fz - 1);
+  const c011 = gradDot3(ix, iy + 1, iz + 1, fx, fy - 1, fz - 1);
+  const c111 = gradDot3(ix + 1, iy + 1, iz + 1, fx - 1, fy - 1, fz - 1);
+  const x00 = c000 + (c100 - c000) * ux;
+  const x10 = c010 + (c110 - c010) * ux;
+  const x01 = c001 + (c101 - c001) * ux;
+  const x11 = c011 + (c111 - c011) * ux;
+  const y0 = x00 + (x10 - x00) * uy;
+  const y1 = x01 + (x11 - x01) * uy;
+  return Math.max(-1, Math.min(1, (y0 + (y1 - y0) * uz) * 1.15));
+}
+
+function simplex2(x: number, y: number): number {
+  const K1 = 0.366025404; // (sqrt(3)-1)/2
+  const K2 = 0.211324865; // (3-sqrt(3))/6
+  const s = (x + y) * K1;
+  const ix = Math.floor(x + s);
+  const iy = Math.floor(y + s);
+  const t = (ix + iy) * K2;
+  const ax = x - ix + t;
+  const ay = y - iy + t;
+  const ox = ax > ay ? 1 : 0;
+  const oy = ax > ay ? 0 : 1;
+  const bx = ax - ox + K2;
+  const by = ay - oy + K2;
+  const cx = ax - 1 + 2 * K2;
+  const cy = ay - 1 + 2 * K2;
+  const contrib = (px: number, py: number, gx: number, gy: number) => {
+    const m = Math.max(0.5 - px * px - py * py, 0);
+    const m4 = m * m * m * m;
+    return m4 * gradDot2(gx, gy, px, py);
+  };
+  const val = contrib(ax, ay, ix, iy) + contrib(bx, by, ix + ox, iy + oy) + contrib(cx, cy, ix + 1, iy + 1);
+  return Math.max(-1, Math.min(1, 70 * val));
+}
+
+function simplex3(x: number, y: number, z: number): number {
+  const F3 = 1 / 3;
+  const G3 = 1 / 6;
+  const s = (x + y + z) * F3;
+  const ix = Math.floor(x + s);
+  const iy = Math.floor(y + s);
+  const iz = Math.floor(z + s);
+  const t = (ix + iy + iz) * G3;
+  const x0 = x - ix + t;
+  const y0 = y - iy + t;
+  const z0 = z - iz + t;
+  let i1 = 0, j1 = 0, k1 = 0, i2 = 0, j2 = 0, k2 = 0;
+  if (x0 >= y0) {
+    if (y0 >= z0) { i1 = 1; i2 = 1; j2 = 1; }
+    else if (x0 >= z0) { i1 = 1; i2 = 1; k2 = 1; }
+    else { k1 = 1; i2 = 1; k2 = 1; }
+  } else {
+    if (y0 < z0) { k1 = 1; j2 = 1; k2 = 1; }
+    else if (x0 < z0) { j1 = 1; j2 = 1; k2 = 1; }
+    else { j1 = 1; i2 = 1; j2 = 1; }
+  }
+  const c = (dx: number, dy: number, dz: number, gx: number, gy: number, gz: number) => {
+    const m = Math.max(0.6 - dx * dx - dy * dy - dz * dz, 0);
+    const m4 = m * m * m * m;
+    return m4 * gradDot3(gx, gy, gz, dx, dy, dz);
+  };
+  const v =
+    c(x0, y0, z0, ix, iy, iz) +
+    c(x0 - i1 + G3, y0 - j1 + G3, z0 - k1 + G3, ix + i1, iy + j1, iz + k1) +
+    c(x0 - i2 + 2 * G3, y0 - j2 + 2 * G3, z0 - k2 + 2 * G3, ix + i2, iy + j2, iz + k2) +
+    c(x0 - 1 + 0.5, y0 - 1 + 0.5, z0 - 1 + 0.5, ix + 1, iy + 1, iz + 1);
+  return Math.max(-1, Math.min(1, 32 * v));
+}
+
+function fbm3(x: number, y: number, z: number, octaves = 4): number {
+  const count = octaves < 1 ? 1 : octaves > 8 ? 8 : Math.round(octaves);
+  let value = 0, amp = 0.5, freq = 1, norm = 0;
+  for (let i = 0; i < count; i++) {
+    value += amp * valueNoise3(x * freq, y * freq, z * freq);
+    norm += amp;
+    freq *= 2.02;
+    amp *= 0.5;
+  }
+  return norm > 0 ? value / norm : 0;
+}
+
+function ridgedNoise(x: number, y: number, octaves = 4): number {
+  const count = octaves < 1 ? 1 : octaves > 8 ? 8 : Math.round(octaves);
+  let value = 0, amp = 0.5, freq = 1, norm = 0;
+  for (let i = 0; i < count; i++) {
+    const n = 1 - Math.abs(perlin2(x * freq, y * freq));
+    value += amp * n * n;
+    norm += amp;
+    freq *= 2.05;
+    amp *= 0.5;
+  }
+  return norm > 0 ? value / norm : 0;
+}
+
+function turbulenceNoise(x: number, y: number, octaves = 4): number {
+  const count = octaves < 1 ? 1 : octaves > 8 ? 8 : Math.round(octaves);
+  let value = 0, amp = 0.5, freq = 1, norm = 0;
+  for (let i = 0; i < count; i++) {
+    value += amp * Math.abs(perlin2(x * freq, y * freq));
+    norm += amp;
+    freq *= 2.02;
+    amp *= 0.5;
+  }
+  return norm > 0 ? value / norm : 0;
+}
+
+function voronoiEval(x: number, y: number, jitter = 1.0): { f1: number; f2: number; id: number } {
+  const j = Math.max(0, Math.min(1, jitter));
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  let f1 = 8.0;
+  let f2 = 8.0;
+  let id = 0.0;
+  for (let oy = -1; oy <= 1; oy++) {
+    for (let ox = -1; ox <= 1; ox++) {
+      const cx = ix + ox;
+      const cy = iy + oy;
+      const px = ox + 0.5 + (hash2(cx, cy) - 0.5) * j;
+      const py = oy + 0.5 + (hash2(cx + 17.3, cy - 31.7) - 0.5) * j;
+      const d = Math.hypot(px - fx, py - fy);
+      if (d < f1) {
+        f2 = f1;
+        f1 = d;
+        id = hash2(cx - 11.1, cy + 43.9);
+      } else if (d < f2) {
+        f2 = d;
+      }
+    }
+  }
+  return { f1, f2, id };
+}
+
+function warpNoise(x: number, y: number, strength = 1.2, octaves = 4): number {
+  const qx = fbm(x + 1.7, y + 9.2, octaves);
+  const qy = fbm(x + 8.3, y + 2.8, octaves);
+  return fbm(x + qx * strength, y + qy * strength, octaves);
+}
+
 export function safeMod(a: number, b: number): number {
   if (b === 0 || !Number.isFinite(a) || !Number.isFinite(b)) return 0;
   const absB = Math.abs(b);
@@ -238,8 +463,31 @@ export const SCALAR_FUNCTIONS: Record<string, { minArgs: number; maxArgs: number
   pulse: { minArgs: 1, maxArgs: 2, fn: pulseWave },
   env: { minArgs: 1, maxArgs: 6, fn: envAdsr },
   hash: { minArgs: 1, maxArgs: 2, fn: (x, y) => (y === undefined ? hash1(x) : hash2(x, y)) },
+  hash3: { minArgs: 3, maxArgs: 3, fn: hash3 },
+  rand: { minArgs: 1, maxArgs: 3, fn: (x, y = 0, seed = 0) => randSeeded(x, y, seed) },
+  rand_range: { minArgs: 3, maxArgs: 5, fn: (lo, hi, x, y = 0, seed = 0) => randRange(lo, hi, x, y, seed) },
   noise: { minArgs: 2, maxArgs: 2, fn: valueNoise },
+  noise3: { minArgs: 3, maxArgs: 3, fn: valueNoise3 },
+  perlin: { minArgs: 2, maxArgs: 2, fn: perlin2 },
+  perlin3: { minArgs: 3, maxArgs: 3, fn: perlin3 },
+  simplex: { minArgs: 2, maxArgs: 2, fn: simplex2 },
+  simplex3: { minArgs: 3, maxArgs: 3, fn: simplex3 },
   fbm: { minArgs: 2, maxArgs: 3, fn: fbm },
+  fbm3: { minArgs: 3, maxArgs: 4, fn: fbm3 },
+  ridged: { minArgs: 2, maxArgs: 3, fn: ridgedNoise },
+  turbulence: { minArgs: 2, maxArgs: 3, fn: turbulenceNoise },
+  voronoi: { minArgs: 2, maxArgs: 3, fn: (x, y, jitter = 1) => voronoiEval(x, y, jitter).f1 },
+  worley: { minArgs: 2, maxArgs: 3, fn: (x, y, jitter = 1) => voronoiEval(x, y, jitter).f1 },
+  voronoi_edge: {
+    minArgs: 2,
+    maxArgs: 3,
+    fn: (x, y, jitter = 1) => {
+      const v = voronoiEval(x, y, jitter);
+      return v.f2 - v.f1;
+    },
+  },
+  voronoi_id: { minArgs: 2, maxArgs: 3, fn: (x, y, jitter = 1) => voronoiEval(x, y, jitter).id },
+  warp_noise: { minArgs: 2, maxArgs: 4, fn: (x, y, s = 1.2, oct = 4) => warpNoise(x, y, s, oct) },
   luma: { minArgs: 1, maxArgs: 3, fn: (a, b, c) => (b === undefined ? a : 0.2126 * a + 0.7152 * b + 0.0722 * (c ?? a)) },
   saturate: {
     minArgs: 1,
@@ -752,8 +1000,24 @@ export const STDLIB_DOCS: StdlibFnDoc[] = [
   { name: 'pulse', signature: 'pulse(phase, duty)', category: 'Synthesis', description: 'Pulse wave with variable duty cycle.' },
   { name: 'env', signature: 'env(t, a, d, s, r, dur)', category: 'Synthesis', description: 'ADSR amplitude envelope in [0, 1].' },
   { name: 'noise', signature: 'noise(x, y)', category: 'Noise', description: 'Smooth 2D value noise in [0, 1].' },
-  { name: 'fbm', signature: 'fbm(x, y, octaves)', category: 'Noise', description: 'Fractal Brownian Motion in [0, 1].' },
-  { name: 'hash', signature: 'hash(x, y?)', category: 'Noise', description: 'Deterministic pseudo-random hash in [0, 1].' },
+  { name: 'noise3', signature: 'noise3(x, y, z)', category: 'Noise', description: 'Smooth 3D value noise in [0, 1].' },
+  { name: 'perlin', signature: 'perlin(x, y)', category: 'Noise', description: '2D gradient Perlin noise in [-1, 1].' },
+  { name: 'perlin3', signature: 'perlin3(x, y, z)', category: 'Noise', description: '3D gradient Perlin noise in [-1, 1].' },
+  { name: 'simplex', signature: 'simplex(x, y)', category: 'Noise', description: '2D simplex noise in [-1, 1].' },
+  { name: 'simplex3', signature: 'simplex3(x, y, z)', category: 'Noise', description: '3D simplex noise in [-1, 1].' },
+  { name: 'fbm', signature: 'fbm(x, y, octaves?)', category: 'Noise', description: '2D Fractal Brownian Motion in [0, 1].' },
+  { name: 'fbm3', signature: 'fbm3(x, y, z, octaves?)', category: 'Noise', description: '3D Fractal Brownian Motion in [0, 1].' },
+  { name: 'ridged', signature: 'ridged(x, y, octaves?)', category: 'Noise', description: 'Ridged multifractal noise in [0, 1] for mountains, veins, and lightning.' },
+  { name: 'turbulence', signature: 'turbulence(x, y, octaves?)', category: 'Noise', description: 'Absolute-value turbulent fBM in [0, 1] for fire, smoke, and marble.' },
+  { name: 'warp_noise', signature: 'warp_noise(x, y, strength?, octaves?)', category: 'Noise', description: 'Domain-warped fBM noise in [0, 1].' },
+  { name: 'voronoi', signature: 'voronoi(x, y, jitter?)', category: 'Noise', description: '2D Voronoi / Worley cellular F1 distance.' },
+  { name: 'worley', signature: 'worley(x, y, jitter?)', category: 'Noise', description: 'Alias for voronoi(x, y, jitter?) cellular distance.' },
+  { name: 'voronoi_edge', signature: 'voronoi_edge(x, y, jitter?)', category: 'Noise', description: '2D Voronoi F2 − F1 edge distance (0 on cell borders).' },
+  { name: 'voronoi_id', signature: 'voronoi_id(x, y, jitter?)', category: 'Noise', description: 'Deterministic per-cell Voronoi ID hash in [0, 1].' },
+  { name: 'hash', signature: 'hash(x, y?)', category: 'Noise', description: 'Deterministic 1D/2D pseudo-random hash in [0, 1].' },
+  { name: 'hash3', signature: 'hash3(x, y, z)', category: 'Noise', description: 'Deterministic 3D pseudo-random hash in [0, 1].' },
+  { name: 'rand', signature: 'rand(x, y?, seed?)', category: 'Noise', description: 'Seeded deterministic random value in [0, 1].' },
+  { name: 'rand_range', signature: 'rand_range(lo, hi, x, y?, seed?)', category: 'Noise', description: 'Seeded deterministic random value mapped to [lo, hi].' },
   { name: 'rgb', signature: 'rgb(r, g, b)', category: 'Output', description: 'Field RGB color output in [0, 1].' },
   { name: 'rgba', signature: 'rgba(r, g, b, a)', category: 'Output', description: 'Field RGBA color output in [0, 1].' },
   { name: 'hsl', signature: 'hsl(h, s, l)', category: 'Output', description: 'Field HSL color output (h wraps 0..1).' },

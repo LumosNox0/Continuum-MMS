@@ -139,7 +139,7 @@ export const FileExportMenu: React.FC<FileExportMenuProps> = ({
       {open && (
         <div
           role="menu"
-          className="absolute right-0 mt-2 w-72 max-w-[calc(100vw-24px)] max-h-[82vh] overflow-y-auto rounded-lg border shadow-2xl pb-1.5 z-50 continuum-popover-in"
+          className="absolute right-0 mt-2 w-72 max-w-[calc(100vw-24px)] max-h-[82vh] overflow-y-auto continuum-scroll-gutter rounded-lg border shadow-2xl pb-1.5 z-50 continuum-popover-in"
           style={{
             backgroundColor: 'var(--bg-panel)',
             borderColor: 'var(--border-strong)',
@@ -329,7 +329,7 @@ export const FileExportMenu: React.FC<FileExportMenuProps> = ({
                   <span>Export Resolution</span>
                   <span
                     className="font-mono-code tabular-nums truncate"
-                    style={{ color: resolvedDims?.clampedByGpu ? '#f59e0b' : 'var(--text-secondary)' }}
+                    style={{ color: resolvedDims?.clampedByGpu ? 'var(--status-warning)' : 'var(--text-secondary)' }}
                     title={resolvedDims?.clampedByGpu ? `Clamped to GPU max texture size (${maxGpuDim}px)` : undefined}
                   >
                     {resolvedDims

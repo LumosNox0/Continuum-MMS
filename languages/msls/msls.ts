@@ -15,17 +15,31 @@ import {
   unquoteString,
 } from '../core/expr';
 import { lexFbmsl } from '../core/lexer';
+import {
+  normalizeDispTokens,
+  normalizeRenderFormat,
+  normalizeVideoCodec,
+  parseRenderRange,
+  parseResolutionPair,
+} from '../core/renderSpec';
 import { parseHexColor } from '../core/stdlib';
+import {
+  normalizeLayerBlend,
+} from '../core/layersDict';
 import {
   FbmslBufferPass,
   FbmslDiagnostic,
+  FbmslDictionaryBlock,
   FbmslFunctionDecl,
   FbmslGlyphDecl,
   FbmslIfBranch,
   FbmslInitBlock,
   FbmslKernelDecl,
+  FbmslLayerBlendMode,
+  FbmslLayerDecl,
   FbmslMaskDecl,
   FbmslMediaKind,
+  FbmslObjectDecl,
   FbmslOperation,
   FbmslPaletteDecl,
   FbmslPaletteStop,
@@ -38,6 +52,7 @@ import {
   FbmslProgram,
   FbmslRenderBlock,
   FbmslSampleDecl,
+  FbmslSpan,
   FbmslStateDecl,
 } from '../core/types';
 import { validateAndClassifyFbmsl } from '../core/validator';
@@ -80,9 +95,14 @@ export function parseMsls(
   const rawDirectives: FbmslInitBlock['rawDirectives'] = [];
   const preservedUnknown: FbmslProgram['preservedUnknown'] = [];
 
+  const dictionaryObjects: FbmslObjectDecl[] = [];
+  let dictionaryPresent = false;
+  let dictionarySpan = undefined as FbmslSpan | undefined;
+
   const functions: FbmslFunctionDecl[] = [];
   const buffers: FbmslBufferPass[] = [];
   const processMasks: FbmslMaskDecl[] = [];
+  const layers: FbmslLayerDecl[] = [];
   const operations: FbmslOperation[] = [];
   const postItems: FbmslPostStage[] = [];
   let postPresent = false;
@@ -205,6 +225,39 @@ export function parseMsls(
         identity.duration = count / Math.max(1, identity.fps);
       } else if (key === 'sample_rate' || key === 'samplerate' || key === 'sr') {
         identity.sampleRate = Math.max(8000, Math.min(96000, Number(parseValueToken())));
+      } else if (key === 'depth' || key === 'res_z' || key === 'resz') {
+        const val = Math.max(1, Math.min(2048, Number(parseValueToken())));
+        if (Number.isFinite(val)) {
+          identity.depth = val;
+          identity.resZ = val;
+        }
+      } else if (key === 'res_x' || key === 'resx') {
+        const val = Math.max(1, Math.min(4096, Number(parseValueToken())));
+        if (Number.isFinite(val)) {
+          identity.resX = val;
+          identity.width = Math.max(16, Math.min(4096, Math.round(val)));
+        }
+      } else if (key === 'res_y' || key === 'resy') {
+        const val = Math.max(1, Math.min(4096, Number(parseValueToken())));
+        if (Number.isFinite(val)) {
+          identity.resY = val;
+          identity.height = Math.max(16, Math.min(4096, Math.round(val)));
+        }
+      } else if (key === 'res_t' || key === 'rest') {
+        const val = Math.max(1, Math.min(96000, Number(parseValueToken())));
+        if (Number.isFinite(val)) identity.resT = val;
+      } else if (key === 'sr_x' || key === 'srx') {
+        const val = Number(parseValueToken());
+        if (Number.isFinite(val) && val > 0) identity.srX = val;
+      } else if (key === 'sr_y' || key === 'sry') {
+        const val = Number(parseValueToken());
+        if (Number.isFinite(val) && val > 0) identity.srY = val;
+      } else if (key === 'sr_z' || key === 'srz') {
+        const val = Number(parseValueToken());
+        if (Number.isFinite(val) && val > 0) identity.srZ = val;
+      } else if (key === 'sr_t' || key === 'srt') {
+        const val = Number(parseValueToken());
+        if (Number.isFinite(val) && val > 0) identity.srT = val;
       } else if (key === 'title') {
         title = parseValueToken();
       } else {
@@ -1001,6 +1054,142 @@ export function parseMsls(
     });
   };
 
+  const tryParseProcessAxisDirective = (): boolean => {
+    const kw = cursor.peek();
+    if (kw.kind !== 'identifier') return false;
+    const next = cursor.peek(1);
+    if (!((next.kind === 'punctuation' && next.value === ':') || (next.kind === 'operator' && next.value === '='))) {
+      return false;
+    }
+    const key = kw.value.toLowerCase();
+    const axisKeys = new Set([
+      'res', 'resolution', 'res_x', 'resx', 'res_y', 'resy', 'res_z', 'resz', 'depth', 'res_t', 'rest',
+      'sr_x', 'srx', 'sr_y', 'sry', 'sr_z', 'srz', 'sr_t', 'srt',
+    ]);
+    if (!axisKeys.has(key)) return false;
+    cursor.advance();
+    cursor.advance();
+    if (key === 'res' || key === 'resolution') {
+      const first = parseValueToken();
+      if (cursor.match('punctuation', ',')) {
+        const second = parseValueToken();
+        const w = Math.max(16, Math.min(4096, Math.round(Number(first))));
+        const h = Math.max(16, Math.min(4096, Math.round(Number(second))));
+        if (Number.isFinite(w) && Number.isFinite(h)) {
+          identity.width = w;
+          identity.height = h;
+          identity.resX = w;
+          identity.resY = h;
+        }
+      } else {
+        const pair = parseResolutionPair(first);
+        if (pair) {
+          identity.width = pair[0];
+          identity.height = pair[1];
+          identity.resX = pair[0];
+          identity.resY = pair[1];
+        } else {
+          const sq = Math.max(16, Math.min(4096, Math.round(Number(first))));
+          if (Number.isFinite(sq)) {
+            identity.width = sq;
+            identity.height = sq;
+            identity.resX = sq;
+            identity.resY = sq;
+          }
+        }
+      }
+      return true;
+    }
+    const num = Number(parseValueToken());
+    if (!Number.isFinite(num) || num <= 0) return true;
+    if (key === 'res_x' || key === 'resx') {
+      identity.resX = num;
+      identity.width = Math.max(16, Math.min(4096, Math.round(num)));
+    } else if (key === 'res_y' || key === 'resy') {
+      identity.resY = num;
+      identity.height = Math.max(16, Math.min(4096, Math.round(num)));
+    } else if (key === 'res_z' || key === 'resz' || key === 'depth') {
+      identity.resZ = num;
+      identity.depth = Math.max(1, Math.min(2048, Math.round(num)));
+    } else if (key === 'res_t' || key === 'rest') {
+      identity.resT = num;
+    } else if (key === 'sr_x' || key === 'srx') {
+      identity.srX = num;
+    } else if (key === 'sr_y' || key === 'sry') {
+      identity.srY = num;
+    } else if (key === 'sr_z' || key === 'srz') {
+      identity.srZ = num;
+    } else if (key === 'sr_t' || key === 'srt') {
+      identity.srT = num;
+    }
+    return true;
+  };
+
+  const parseDictionaryBlock = () => {
+    dictionaryPresent = true;
+    dictionarySpan = cursor.peek().span;
+    cursor.expect('punctuation', '{', 'MSLS_DICT_LBRACE', "Expected '{' to open dictionary block.");
+    cursor.skipSeparators();
+    while (!(cursor.peek().kind === 'punctuation' && cursor.peek().value === '}')) {
+      if (cursor.peek().kind === 'eof') {
+        throw new FbmslParseError('MSLS_UNCLOSED_DICT', "Unterminated dictionary block. Expected '}'.", dictionarySpan.line, dictionarySpan.column);
+      }
+      const kw = cursor.peek();
+      if (kw.kind === 'identifier' && (kw.value === 'object' || kw.value === 'obj')) {
+        cursor.advance();
+        const nameTok = cursor.expect('identifier', undefined, 'MSLS_OBJECT_NAME', 'Expected object name after object.');
+        cursor.expect('punctuation', '{', 'MSLS_OBJECT_LBRACE', `Expected '{' to open object '${nameTok.value}'.`);
+        const properties: FbmslObjectDecl['properties'] = {};
+        let activeStart: number | undefined;
+        let activeEnd: number | undefined;
+        cursor.skipSeparators();
+        while (!(cursor.peek().kind === 'punctuation' && cursor.peek().value === '}')) {
+          if (cursor.peek().kind === 'eof') {
+            throw new FbmslParseError('MSLS_UNCLOSED_OBJECT', `Unterminated object '${nameTok.value}'. Expected '}'.`, nameTok.span.line, nameTok.span.column);
+          }
+          const propTok = cursor.expect('identifier', undefined, 'MSLS_OBJECT_PROP', `Expected property name inside object '${nameTok.value}'.`);
+          if (!cursor.match('punctuation', ':') && !cursor.match('operator', '=') && !cursor.match('operator', ':=')) {
+            throw new FbmslParseError('MSLS_OBJECT_SEP', `Expected ':' or '=' after property '${propTok.value}'.`, propTok.span.line, propTok.span.column);
+          }
+          if (propTok.value === 'active') {
+            const pk = cursor.peek();
+            if (pk.kind === 'punctuation' && pk.value === '[') {
+              cursor.advance();
+              activeStart = parseSignedNumber();
+              if (!cursor.match('operator', '..') && !cursor.match('punctuation', ',')) {
+                throw new FbmslParseError('MSLS_ACTIVE_SEP', "Expected '..' or ',' in active range.", pk.span.line, pk.span.column);
+              }
+              activeEnd = parseSignedNumber();
+              cursor.expect('punctuation', ']');
+            } else {
+              activeStart = parseSignedNumber();
+              if (cursor.match('operator', '..')) {
+                activeEnd = parseSignedNumber();
+              } else {
+                activeEnd = activeStart;
+              }
+            }
+          } else {
+            properties[propTok.value] = parseFbmslExpr(cursor, true);
+          }
+          cursor.skipSeparators();
+        }
+        cursor.expect('punctuation', '}');
+        dictionaryObjects.push({
+          name: nameTok.value,
+          ...(activeStart !== undefined ? { activeStart } : {}),
+          ...(activeEnd !== undefined ? { activeEnd } : {}),
+          properties,
+          span: nameTok.span,
+        });
+      } else {
+        throw new FbmslParseError('MSLS_DICT_ENTRY', `Expected 'object' declaration inside dictionary block, found '${kw.value}'.`, kw.span.line, kw.span.column);
+      }
+      cursor.skipSeparators();
+    }
+    cursor.expect('punctuation', '}');
+  };
+
   const parseProcessBlock = () => {
     processPresent = true;
     processSpan = cursor.peek().span;
@@ -1031,7 +1220,9 @@ export function parseMsls(
           if (cursor.peek().kind === 'eof') {
             throw new FbmslParseError('MSLS_UNCLOSED_EXECUTE', "Unterminated execute sub-block. Expected '}'.", kw.span.line, kw.span.column);
           }
-          parseExecItem();
+          if (!tryParseProcessAxisDirective()) {
+            parseExecItem();
+          }
           cursor.skipSeparators();
         }
         cursor.expect('punctuation', '}');
@@ -1044,12 +1235,197 @@ export function parseMsls(
           operations: body,
           span: nameTok.span,
         });
-      } else {
+      } else if (kw.kind === 'identifier' && kw.value === 'layer') {
+        cursor.advance();
+        const nameTok = cursor.expect('identifier', undefined, 'MSLS_LAYER_NAME', 'Expected layer name after layer.');
+        let isMask = false;
+        let blend: FbmslLayerBlendMode | undefined;
+        let opacity: FbmslMaskDecl['expr'] | undefined;
+        let maskExpr: FbmslMaskDecl['expr'] | undefined;
+        let resX: number | undefined;
+        let resY: number | undefined;
+        let enabled: boolean | undefined;
+        let audio: boolean | undefined;
+        while (!(cursor.peek().kind === 'punctuation' && cursor.peek().value === '{') && cursor.peek().kind !== 'eof') {
+          cursor.skipNewlines();
+          const mod = cursor.peek();
+          if (mod.kind === 'identifier' && mod.value === 'mask') {
+            const nxt = cursor.peek(1);
+            if ((nxt.kind === 'punctuation' && nxt.value === ':') || (nxt.kind === 'operator' && nxt.value === '=')) {
+              cursor.advance();
+              cursor.advance();
+              maskExpr = parseFbmslExpr(cursor, false);
+            } else {
+              cursor.advance();
+              isMask = true;
+              blend = 'mask';
+            }
+          } else if (mod.kind === 'identifier' && mod.value === 'blend') {
+            cursor.advance();
+            if (!cursor.match('punctuation', ':') && !cursor.match('operator', '=')) {
+              throw new FbmslParseError('MSLS_LAYER_BLEND', "Expected ':' or '=' after blend.", mod.span.line, mod.span.column);
+            }
+            const raw = parseValueToken();
+            const norm = normalizeLayerBlend(raw);
+            if (norm) {
+              blend = norm;
+              if (norm === 'mask') isMask = true;
+            } else {
+              diagnostics.push({
+                severity: 'warning',
+                code: 'MSLS_UNKNOWN_LAYER_BLEND',
+                message: `Unknown layer blend mode '${raw}'. Defaulting to 'normal'.`,
+                line: mod.span.line,
+                column: mod.span.column,
+                variant: 'msls',
+                stage: 'structure',
+              });
+            }
+          } else if (mod.kind === 'identifier' && mod.value === 'opacity') {
+            cursor.advance();
+            cursor.match('punctuation', ':');
+            cursor.match('operator', '=');
+            opacity = parseFbmslExpr(cursor, false);
+          } else if (mod.kind === 'identifier' && (mod.value === 'res' || mod.value === 'resolution')) {
+            cursor.advance();
+            cursor.match('punctuation', ':');
+            cursor.match('operator', '=');
+            const pair = parseResolutionPair(parseValueToken());
+            if (pair) {
+              resX = pair[0];
+              resY = pair[1];
+            }
+          } else if (mod.kind === 'identifier' && mod.value === 'enabled') {
+            cursor.advance();
+            cursor.match('punctuation', ':');
+            cursor.match('operator', '=');
+            const v = parseValueToken().toLowerCase();
+            enabled = v !== 'false' && v !== '0' && v !== 'off';
+          } else if (mod.kind === 'identifier' && mod.value === 'audio') {
+            cursor.advance();
+            cursor.match('punctuation', ':');
+            cursor.match('operator', '=');
+            const v = parseValueToken().toLowerCase();
+            audio = v !== 'false' && v !== '0' && v !== 'off';
+          } else {
+            break;
+          }
+        }
+        const body = parseExecBlock();
+        layers.push({
+          name: nameTok.value,
+          ...(isMask ? { isMask: true } : {}),
+          ...(blend ? { blend } : {}),
+          ...(opacity ? { opacity } : {}),
+          ...(maskExpr ? { maskExpr } : {}),
+          ...(resX !== undefined ? { resX } : {}),
+          ...(resY !== undefined ? { resY } : {}),
+          ...(enabled !== undefined ? { enabled } : {}),
+          ...(audio !== undefined ? { audio } : {}),
+          operations: body,
+          span: nameTok.span,
+        });
+      } else if (!tryParseProcessAxisDirective()) {
         parseExecItem();
       }
       cursor.skipSeparators();
     }
     cursor.expect('punctuation', '}');
+  };
+
+  const parsePostItemsInto = (targetItems: FbmslPostStage[]) => {
+    const kw = cursor.peek();
+    if (kw.kind === 'identifier' && kw.value === 'mask') {
+      cursor.advance();
+      const nameTok = cursor.expect('identifier', undefined, 'MSLS_MASK_NAME', 'Expected mask name.');
+      if (!cursor.match('operator', '=') && !cursor.match('punctuation', ':')) {
+        throw new FbmslParseError('MSLS_MASK_EQ', "Expected '=' or ':' after mask name.", nameTok.span.line, nameTok.span.column);
+      }
+      const expr = parseFbmslExpr(cursor, true);
+      const maskDecl: FbmslMaskDecl = { name: nameTok.value, expr, orderIndex: orderCounter++, span: nameTok.span };
+      targetItems.push({ kind: 'mask', name: nameTok.value, mask: maskDecl, span: kw.span });
+    } else if (kw.kind === 'identifier' && kw.value === 'kernel') {
+      cursor.advance();
+      const nameTok = cursor.expect('identifier', undefined, 'MSLS_KERNEL_NAME', 'Expected kernel name.');
+      if (!cursor.match('operator', '=') && !cursor.match('punctuation', ':')) {
+        throw new FbmslParseError('MSLS_KERNEL_EQ', "Expected '=' or ':' after kernel name.", nameTok.span.line, nameTok.span.column);
+      }
+      const expr = parseFbmslExpr(cursor, true);
+      const kernelDecl: FbmslKernelDecl = { name: nameTok.value, expr, orderIndex: orderCounter++, span: nameTok.span };
+      targetItems.push({ kind: 'kernel', name: nameTok.value, kernel: kernelDecl, span: kw.span });
+    } else if (kw.kind === 'identifier' && (kw.value === 'layer' || kw.value === 'layers')) {
+      cursor.advance();
+      const nameTok = cursor.expect('identifier', undefined, 'MSLS_POST_LAYER', 'Expected layer name after layer.');
+      const innerItems: FbmslPostStage[] = [];
+      cursor.expect('punctuation', '{', 'MSLS_POST_LAYER_LBRACE', "Expected '{' to open post layer sub-block.");
+      cursor.skipSeparators();
+      while (!(cursor.peek().kind === 'punctuation' && cursor.peek().value === '}')) {
+        if (cursor.peek().kind === 'eof') {
+          throw new FbmslParseError('MSLS_UNCLOSED_POST_LAYER', `Unterminated post layer block '${nameTok.value}'. Expected '}'.`, nameTok.span.line, nameTok.span.column);
+        }
+        parsePostItemsInto(innerItems);
+        cursor.skipSeparators();
+      }
+      cursor.expect('punctuation', '}');
+      targetItems.push({ kind: 'layer', name: nameTok.value, items: innerItems, span: nameTok.span });
+    } else if (kw.kind === 'identifier' && kw.value === 'stage') {
+      cursor.advance();
+      const nameTok = cursor.expect('identifier', undefined, 'MSLS_STAGE_NAME', 'Expected stage name after stage.');
+      let maskExpr: FbmslMaskDecl['expr'] | undefined;
+      let maskMode: 'blend' | 'isolate' | undefined;
+      let channels: string[] | undefined;
+      let targetLayers: string[] | undefined;
+      while (!(cursor.peek().kind === 'punctuation' && cursor.peek().value === '{') && cursor.peek().kind !== 'eof') {
+        cursor.skipNewlines();
+        const mod = cursor.peek();
+        if (mod.kind === 'identifier' && mod.value === 'mask') {
+          cursor.advance();
+          cursor.match('operator', '=');
+          cursor.match('punctuation', ':');
+          maskExpr = parseFbmslExpr(cursor, false);
+        } else if (mod.kind === 'identifier' && (mod.value === 'channels' || mod.value === 'ch')) {
+          cursor.advance();
+          cursor.match('operator', '=');
+          cursor.match('punctuation', ':');
+          channels = [];
+          channels.push(cursor.expect('identifier', undefined, 'MSLS_POST_CHANNEL', 'Expected channel name.').value);
+          while (cursor.match('punctuation', ',')) {
+            channels.push(cursor.expect('identifier', undefined, 'MSLS_POST_CHANNEL', 'Expected channel name.').value);
+          }
+        } else if (mod.kind === 'identifier' && (mod.value === 'layer' || mod.value === 'layers')) {
+          cursor.advance();
+          cursor.match('operator', '=');
+          cursor.match('punctuation', ':');
+          targetLayers = [];
+          targetLayers.push(cursor.expect('identifier', undefined, 'MSLS_POST_LAYER', 'Expected layer name.').value);
+          while (cursor.match('punctuation', ',')) {
+            targetLayers.push(cursor.expect('identifier', undefined, 'MSLS_POST_LAYER', 'Expected layer name.').value);
+          }
+        } else if (mod.kind === 'identifier' && (mod.value === 'isolate' || mod.value === 'blend')) {
+          cursor.advance();
+          maskMode = mod.value;
+        } else {
+          break;
+        }
+      }
+      const body = parseExecBlock();
+      targetItems.push({
+        kind: 'stage',
+        name: nameTok.value,
+        ...(maskExpr ? { maskExpr } : {}),
+        ...(maskMode ? { maskMode } : {}),
+        ...(channels && channels.length > 0 ? { channels } : {}),
+        ...(targetLayers && targetLayers.length > 0 ? { targetLayers } : {}),
+        operations: body,
+        span: nameTok.span,
+      });
+    } else {
+      const tmp: FbmslOperation[] = [];
+      parseExecItem(tmp);
+      for (const op of tmp) {
+        targetItems.push({ kind: 'op', op, span: op.span });
+      }
+    }
   };
 
   const parsePostBlock = () => {
@@ -1061,72 +1437,7 @@ export function parseMsls(
       if (cursor.peek().kind === 'eof') {
         throw new FbmslParseError('MSLS_UNCLOSED_POST', "Unterminated post block. Expected '}'.", postSpan.line, postSpan.column);
       }
-      const kw = cursor.peek();
-      if (kw.kind === 'identifier' && kw.value === 'mask') {
-        cursor.advance();
-        const nameTok = cursor.expect('identifier', undefined, 'MSLS_MASK_NAME', 'Expected mask name.');
-        if (!cursor.match('operator', '=') && !cursor.match('punctuation', ':')) {
-          throw new FbmslParseError('MSLS_MASK_EQ', "Expected '=' or ':' after mask name.", nameTok.span.line, nameTok.span.column);
-        }
-        const expr = parseFbmslExpr(cursor, true);
-        const maskDecl: FbmslMaskDecl = { name: nameTok.value, expr, orderIndex: orderCounter++, span: nameTok.span };
-        postItems.push({ kind: 'mask', name: nameTok.value, mask: maskDecl, span: kw.span });
-      } else if (kw.kind === 'identifier' && kw.value === 'kernel') {
-        cursor.advance();
-        const nameTok = cursor.expect('identifier', undefined, 'MSLS_KERNEL_NAME', 'Expected kernel name.');
-        if (!cursor.match('operator', '=') && !cursor.match('punctuation', ':')) {
-          throw new FbmslParseError('MSLS_KERNEL_EQ', "Expected '=' or ':' after kernel name.", nameTok.span.line, nameTok.span.column);
-        }
-        const expr = parseFbmslExpr(cursor, true);
-        const kernelDecl: FbmslKernelDecl = { name: nameTok.value, expr, orderIndex: orderCounter++, span: nameTok.span };
-        postItems.push({ kind: 'kernel', name: nameTok.value, kernel: kernelDecl, span: kw.span });
-      } else if (kw.kind === 'identifier' && kw.value === 'stage') {
-        cursor.advance();
-        const nameTok = cursor.expect('identifier', undefined, 'MSLS_STAGE_NAME', 'Expected stage name after stage.');
-        let maskExpr: FbmslMaskDecl['expr'] | undefined;
-        let maskMode: 'blend' | 'isolate' | undefined;
-        let channels: string[] | undefined;
-        while (!(cursor.peek().kind === 'punctuation' && cursor.peek().value === '{') && cursor.peek().kind !== 'eof') {
-          cursor.skipNewlines();
-          const mod = cursor.peek();
-          if (mod.kind === 'identifier' && mod.value === 'mask') {
-            cursor.advance();
-            cursor.match('operator', '=');
-            cursor.match('punctuation', ':');
-            maskExpr = parseFbmslExpr(cursor, false);
-          } else if (mod.kind === 'identifier' && (mod.value === 'channels' || mod.value === 'ch')) {
-            cursor.advance();
-            cursor.match('operator', '=');
-            cursor.match('punctuation', ':');
-            channels = [];
-            channels.push(cursor.expect('identifier', undefined, 'MSLS_POST_CHANNEL', 'Expected channel name.').value);
-            while (cursor.match('punctuation', ',')) {
-              channels.push(cursor.expect('identifier', undefined, 'MSLS_POST_CHANNEL', 'Expected channel name.').value);
-            }
-          } else if (mod.kind === 'identifier' && (mod.value === 'isolate' || mod.value === 'blend')) {
-            cursor.advance();
-            maskMode = mod.value;
-          } else {
-            break;
-          }
-        }
-        const body = parseExecBlock();
-        postItems.push({
-          kind: 'stage',
-          name: nameTok.value,
-          ...(maskExpr ? { maskExpr } : {}),
-          ...(maskMode ? { maskMode } : {}),
-          ...(channels && channels.length > 0 ? { channels } : {}),
-          operations: body,
-          span: nameTok.span,
-        });
-      } else {
-        const tmp: FbmslOperation[] = [];
-        parseExecItem(tmp);
-        for (const op of tmp) {
-          postItems.push({ kind: 'op', op, span: op.span });
-        }
-      }
+      parsePostItemsInto(postItems);
       cursor.skipSeparators();
     }
     cursor.expect('punctuation', '}');
@@ -1176,11 +1487,161 @@ export function parseMsls(
           });
         }
       } else if (key === 'format' || key === 'fmt') {
-        const val = parseValueToken().toLowerCase();
-        if (val === 'canvas' || val === 'png' || val === 'wav' || val === 'svg') {
-          render.format = val;
+        const raw = parseValueToken();
+        const fmt = normalizeRenderFormat(raw);
+        if (fmt) {
+          render.format = fmt;
+          render.formatExplicit = true;
         } else {
-          render.options[key] = val;
+          render.options[key] = raw.toLowerCase();
+        }
+      } else if (key === 'name' || key === 'filename' || key === 'file') {
+        render.filename = parseValueToken();
+      } else if (key === 'location' || key === 'out' || key === 'out_dir' || key === 'dir' || key === 'path') {
+        render.location = parseValueToken();
+      } else if (key === 'codec') {
+        const raw = parseValueToken();
+        const c = normalizeVideoCodec(raw);
+        if (c) render.codec = c;
+        else render.options[key] = raw;
+      } else if (key === 'quality') {
+        const raw = parseValueToken().toLowerCase();
+        if (raw === 'standard' || raw === 'high' || raw === 'ultra') {
+          render.quality = raw;
+        } else {
+          const num = Number(raw);
+          if (Number.isFinite(num)) render.quality = num;
+        }
+      } else if (key === 'bitrate' || key === 'mp3_bitrate') {
+        const num = Number(parseValueToken());
+        if (Number.isFinite(num) && num > 0) render.mp3Bitrate = Math.round(num);
+      } else if (key === 'supersample' || key === 'ssaa') {
+        const num = Number(parseValueToken());
+        if (num === 1 || num === 2 || num === 4) render.supersample = num;
+      } else if (key === 'scale' || key === 'scale_filter' || key === 'filter') {
+        const raw = parseValueToken().toLowerCase();
+        if (raw === 'pixelated' || raw === 'standard' || raw === 'high') {
+          render.scaleFilter = raw;
+        }
+      } else if (key === 'bg' || key === 'background') {
+        const tok = cursor.peek();
+        if (tok.value === '#') {
+          cursor.advance();
+          const hexParts: string[] = [];
+          const startLine = tok.span.line;
+          while (
+            cursor.peek().kind !== 'eof' &&
+            cursor.peek().kind !== 'newline' &&
+            cursor.peek().span.line === startLine &&
+            !(cursor.peek().kind === 'punctuation' && (cursor.peek().value === ';' || cursor.peek().value === '}'))
+          ) {
+            hexParts.push(cursor.advance().value);
+          }
+          render.background = `#${hexParts.join('')}`;
+        } else {
+          render.background = parseValueToken();
+        }
+      } else if (key === 'audio' || key === 'include_audio') {
+        const val = parseValueToken().toLowerCase();
+        render.includeAudio = val !== 'false' && val !== '0' && val !== 'off' && val !== 'none';
+      } else if (key === 'post' || key === 'post_mode') {
+        const val = parseValueToken().toLowerCase();
+        if (val === 'inline' || val === 'separate' || val === 'none') {
+          render.postMode = val;
+        } else if (val === 'off' || val === 'false') {
+          render.postMode = 'none';
+        }
+      } else if (key === 'audio_post') {
+        const val = parseValueToken().toLowerCase();
+        render.applyAudioPost = val !== 'false' && val !== '0' && val !== 'off' && val !== 'none';
+      } else if (key === 'start' || key === 'range_start') {
+        const num = Number(parseValueToken());
+        if (Number.isFinite(num)) render.rangeStart = Math.max(0, num);
+      } else if (key === 'end' || key === 'range_end') {
+        const num = Number(parseValueToken());
+        if (Number.isFinite(num)) render.rangeEnd = Math.max(0, num);
+      } else if (key === 'range') {
+        const tok = cursor.peek();
+        if (tok.kind === 'number' && cursor.peek(1).value === '..') {
+          const s = Number(cursor.advance().value);
+          cursor.advance();
+          const e = Number(cursor.expect('number').value);
+          if (Number.isFinite(s) && Number.isFinite(e)) {
+            render.rangeStart = Math.max(0, s);
+            render.rangeEnd = Math.max(0, e);
+          }
+        } else {
+          const parsed = parseRenderRange(parseValueToken());
+          if (parsed?.start !== undefined) render.rangeStart = parsed.start;
+          if (parsed?.end !== undefined) render.rangeEnd = parsed.end;
+        }
+      } else if (key === 'hw' || key === 'hardware' || key === 'hw_accel') {
+        let raw = parseValueToken().toLowerCase();
+        while (cursor.peek().kind === 'operator' && cursor.peek().value === '-' && cursor.peek(1).kind === 'identifier') {
+          cursor.advance();
+          raw += '-' + cursor.advance().value.toLowerCase();
+        }
+        if (raw === 'auto' || raw === 'prefer-hardware' || raw === 'prefer-software') {
+          render.hardwareAcceleration = raw;
+        } else if (raw === 'gpu' || raw === 'on' || raw === 'true') {
+          render.hardwareAcceleration = 'prefer-hardware';
+        } else if (raw === 'cpu' || raw === 'sw' || raw === 'off' || raw === 'false') {
+          render.hardwareAcceleration = 'prefer-software';
+        }
+      } else if (key === 'sprite_frames') {
+        const num = Math.round(Number(parseValueToken()));
+        if (Number.isFinite(num) && num >= 2) render.spriteFrames = Math.min(256, num);
+      } else if (key === 'disp' || key === 'display') {
+        const tokens: string[] = [];
+        const startLine = keyTok.span.line;
+        while (cursor.peek().kind !== 'eof' && cursor.peek().kind !== 'newline') {
+          const pk = cursor.peek();
+          if (pk.span.line !== startLine && tokens.length > 0) break;
+          if (pk.kind === 'punctuation' && (pk.value === ';' || pk.value === '}')) break;
+          if (pk.kind === 'punctuation' && pk.value === ',') {
+            cursor.advance();
+            continue;
+          }
+          if (pk.kind === 'string') {
+            tokens.push(unquoteString(cursor.advance().value));
+          } else if (pk.kind === 'identifier') {
+            // Stop if this looks like the start of the next `key: val` directive on the same line
+            const nxt = cursor.peek(1);
+            if (tokens.length > 0 && ((nxt.kind === 'punctuation' && nxt.value === ':') || (nxt.kind === 'operator' && nxt.value === '='))) {
+              break;
+            }
+            tokens.push(cursor.advance().value);
+          } else {
+            break;
+          }
+        }
+        render.disp = normalizeDispTokens(tokens);
+      } else if (key === 'fps') {
+        const num = Number(parseValueToken());
+        if (Number.isFinite(num) && num > 0) identity.fps = Math.max(1, Math.min(240, num));
+      } else if (key === 'sr' || key === 'sample_rate' || key === 'samplerate') {
+        const num = Number(parseValueToken());
+        if (Number.isFinite(num) && num > 0) identity.sampleRate = Math.max(8000, Math.min(96000, num));
+      } else if (key === 'res' || key === 'resolution' || key === 'size') {
+        const pair = parseResolutionPair(parseValueToken());
+        if (pair) {
+          identity.width = pair[0];
+          identity.height = pair[1];
+          identity.resX = pair[0];
+          identity.resY = pair[1];
+        }
+      } else if (key === 'width') {
+        const num = Number(parseValueToken());
+        if (Number.isFinite(num) && num >= 16) identity.width = Math.max(16, Math.min(4096, Math.round(num)));
+      } else if (key === 'height') {
+        const num = Number(parseValueToken());
+        if (Number.isFinite(num) && num >= 16) identity.height = Math.max(16, Math.min(4096, Math.round(num)));
+      } else if (key === 'duration' || key === 'dur') {
+        const num = Number(parseValueToken());
+        if (Number.isFinite(num) && num > 0) {
+          identity.duration = Math.max(0.05, Math.min(600, num));
+          identity.durationExplicit = true;
+          identity.lengthMode = 'duration';
         }
       } else if (key === 'gamma') {
         render.gamma = Math.max(0.1, Math.min(4.0, Number(parseValueToken()) || 1.0));
@@ -1219,6 +1680,9 @@ export function parseMsls(
       } else if (t.kind === 'identifier' && t.value === 'init') {
         cursor.advance();
         parseInitBlock();
+      } else if (t.kind === 'identifier' && t.value === 'dictionary') {
+        cursor.advance();
+        parseDictionaryBlock();
       } else if (t.kind === 'identifier' && t.value === 'process') {
         cursor.advance();
         parseProcessBlock();
@@ -1231,14 +1695,14 @@ export function parseMsls(
       } else if (t.kind === 'directive' && (t.value === '@' || t.value === '#')) {
         throw new FbmslParseError(
           'MSLS_MSLC_SYNTAX',
-          `Compact MSLC directive '${t.value}' is not valid in MSLS. Use an .mslc file or MSLS init/process/render blocks.`,
+          `Compact MSLC directive '${t.value}' is not valid in MSLS. Use an .mslc file or MSLS init/dictionary/process/render blocks.`,
           t.span.line,
           t.span.column
         );
       } else {
         throw new FbmslParseError(
           'MSLS_TOP_LEVEL',
-          `Unexpected top-level statement '${t.value}'. Expected 'program', 'init', 'process', 'post', or 'render'.`,
+          `Unexpected top-level statement '${t.value}'. Expected 'program', 'init', 'dictionary', 'process', 'post', or 'render'.`,
           t.span.line,
           t.span.column
         );
@@ -1277,11 +1741,21 @@ export function parseMsls(
       rawDirectives,
       span: initSpan ?? makeZeroSpan(),
     },
+    ...(dictionaryPresent || dictionaryObjects.length > 0
+      ? {
+          dictionary: {
+            present: true,
+            objects: dictionaryObjects,
+            span: dictionarySpan ?? makeZeroSpan(),
+          } as FbmslDictionaryBlock,
+        }
+      : {}),
     process: {
       present: processPresent,
       functions,
       ...(buffers.length > 0 ? { buffers } : {}),
       ...(processMasks.length > 0 ? { masks: processMasks } : {}),
+      ...(layers.length > 0 ? { layers } : {}),
       operations,
       span: processSpan ?? makeZeroSpan(),
     },
@@ -1339,6 +1813,15 @@ export function serializeMsls(program: FbmslProgram): string {
   if (program.render.mode === 'audio' || program.render.mode === 'av') {
     lines.push(`    sample_rate: ${id.sampleRate};`);
   }
+  if (id.depth !== undefined) lines.push(`    depth: ${id.depth};`);
+  if (id.resX !== undefined && id.resX !== id.width) lines.push(`    res_x: ${id.resX};`);
+  if (id.resY !== undefined && id.resY !== id.height) lines.push(`    res_y: ${id.resY};`);
+  if (id.resZ !== undefined && id.resZ !== id.depth) lines.push(`    res_z: ${id.resZ};`);
+  if (id.resT !== undefined) lines.push(`    res_t: ${id.resT};`);
+  if (id.srX !== undefined) lines.push(`    sr_x: ${id.srX};`);
+  if (id.srY !== undefined) lines.push(`    sr_y: ${id.srY};`);
+  if (id.srZ !== undefined) lines.push(`    sr_z: ${id.srZ};`);
+  if (id.srT !== undefined) lines.push(`    sr_t: ${id.srT};`);
   lines.push('  }');
 
   if (program.init.plugins.length > 0) {
@@ -1404,6 +1887,23 @@ export function serializeMsls(program: FbmslProgram): string {
   lines.push('}');
   lines.push('');
 
+  // Dictionary block
+  if (program.dictionary?.present && program.dictionary.objects.length > 0) {
+    lines.push('dictionary {');
+    for (const obj of program.dictionary.objects) {
+      lines.push(`  object ${obj.name} {`);
+      if (obj.activeStart !== undefined && obj.activeEnd !== undefined) {
+        lines.push(`    active: ${obj.activeStart}..${obj.activeEnd};`);
+      }
+      for (const [prop, expr] of Object.entries(obj.properties)) {
+        lines.push(`    ${prop}: ${formatFbmslExpr(expr, false)};`);
+      }
+      lines.push('  }');
+    }
+    lines.push('}');
+    lines.push('');
+  }
+
   // Process block
   const blockFns = program.process.functions.filter((f) => f.scope === 'block');
   lines.push('process {');
@@ -1416,7 +1916,11 @@ export function serializeMsls(program: FbmslProgram): string {
     lines.push('');
   }
 
-  lines.push('  execute {');
+  const processLayers = program.process.layers ?? [];
+  const hasExecItems = program.process.functions.some((f) => f.scope === 'inline') || program.process.operations.length > 0;
+  if (hasExecItems || processLayers.length === 0) {
+    lines.push('  execute {');
+  }
   type Item =
     | { kind: 'fn'; order: number; fn: FbmslFunctionDecl }
     | { kind: 'op'; order: number; op: FbmslOperation };
@@ -1477,14 +1981,36 @@ export function serializeMsls(program: FbmslProgram): string {
     return [`${indent}${op.target}${coordStr} = ${formatFbmslExpr(op.expr, false)};`];
   };
 
-  for (const item of items) {
-    if (item.kind === 'fn') {
-      lines.push(`    fn ${item.fn.name}(${item.fn.params.join(', ')}) = ${formatFbmslExpr(item.fn.body, false)};`);
-    } else {
-      lines.push(...formatOp(item.op, '    '));
+  if (hasExecItems || processLayers.length === 0) {
+    for (const item of items) {
+      if (item.kind === 'fn') {
+        lines.push(`    fn ${item.fn.name}(${item.fn.params.join(', ')}) = ${formatFbmslExpr(item.fn.body, false)};`);
+      } else {
+        lines.push(...formatOp(item.op, '    '));
+      }
     }
+    lines.push('  }');
   }
-  lines.push('  }');
+  for (const lyr of processLayers) {
+    lines.push('');
+    const mods: string[] = [];
+    if (lyr.isMask) {
+      mods.push('mask');
+    } else if (lyr.blend && lyr.blend !== 'normal') {
+      mods.push(`blend: ${lyr.blend}`);
+    }
+    if (lyr.opacity) mods.push(`opacity: ${formatFbmslExpr(lyr.opacity, false)}`);
+    if (lyr.maskExpr) mods.push(`mask: ${formatFbmslExpr(lyr.maskExpr, false)}`);
+    if (lyr.resX !== undefined && lyr.resY !== undefined) mods.push(`res: ${lyr.resX}x${lyr.resY}`);
+    if (lyr.enabled === false) mods.push('enabled: false');
+    if (lyr.audio === false) mods.push('audio: false');
+    const hdr = mods.length > 0 ? `layer ${lyr.name} ${mods.join(' ')} {` : `layer ${lyr.name} {`;
+    lines.push(`  ${hdr}`);
+    for (const op of lyr.operations) {
+      lines.push(...formatOp(op, '    '));
+    }
+    lines.push('  }');
+  }
   for (const buf of program.process.buffers ?? []) {
     lines.push('');
     lines.push(`  buffer ${buf.name} {`);
@@ -1498,38 +2024,66 @@ export function serializeMsls(program: FbmslProgram): string {
 
   // Post block
   if (program.post?.present && program.post.items.length > 0) {
-    lines.push('post {');
-    for (const item of program.post.items) {
+    const emitPostItem = (item: FbmslPostStage, indent: string) => {
       if (item.kind === 'mask' && item.mask) {
-        lines.push(`  mask ${item.mask.name} = ${formatFbmslExpr(item.mask.expr, false)};`);
+        lines.push(`${indent}mask ${item.mask.name} = ${formatFbmslExpr(item.mask.expr, false)};`);
       } else if (item.kind === 'kernel' && item.kernel) {
-        lines.push(`  kernel ${item.kernel.name} = ${formatFbmslExpr(item.kernel.expr, false)};`);
+        lines.push(`${indent}kernel ${item.kernel.name} = ${formatFbmslExpr(item.kernel.expr, false)};`);
       } else if (item.kind === 'op' && item.op) {
-        lines.push(...formatOp(item.op, '  '));
+        lines.push(...formatOp(item.op, indent));
+      } else if (item.kind === 'layer') {
+        lines.push(`${indent}layer ${item.name ?? 'all'} {`);
+        for (const sub of item.items ?? []) emitPostItem(sub, indent + '  ');
+        lines.push(`${indent}}`);
       } else if (item.kind === 'stage') {
         const mods: string[] = [];
         if (item.maskExpr) mods.push(`mask ${formatFbmslExpr(item.maskExpr, false)}`);
         if (item.channels && item.channels.length > 0) mods.push(`channels ${item.channels.join(', ')}`);
+        if (item.targetLayers && item.targetLayers.length > 0) {
+          mods.push(`${item.targetLayers.length > 1 ? 'layers' : 'layer'} ${item.targetLayers.join(', ')}`);
+        }
         if (item.maskMode === 'isolate') mods.push('isolate');
         const header = mods.length > 0 ? `stage ${item.name} ${mods.join(' ')} {` : `stage ${item.name} {`;
-        lines.push(`  ${header}`);
+        lines.push(`${indent}${header}`);
         for (const sop of item.operations ?? []) {
-          lines.push(...formatOp(sop, '    '));
+          lines.push(...formatOp(sop, indent + '  '));
         }
-        lines.push('  }');
+        lines.push(`${indent}}`);
       }
+    };
+    lines.push('post {');
+    for (const item of program.post.items) {
+      emitPostItem(item, '  ');
     }
     lines.push('}');
     lines.push('');
   }
 
   // Render block
+  const r = program.render;
   lines.push('render {');
-  lines.push(`  mode: ${program.render.mode};`);
-  lines.push(`  format: ${program.render.format};`);
-  if (program.render.gamma !== 1.0) lines.push(`  gamma: ${program.render.gamma};`);
-  if (program.render.exposure !== 1.0) lines.push(`  exposure: ${program.render.exposure};`);
-  lines.push(`  clamp: ${program.render.clampOutput};`);
+  lines.push(`  mode: ${r.mode};`);
+  if (r.formatExplicit || r.format !== 'canvas') lines.push(`  format: ${r.format};`);
+  if (r.filename) lines.push(`  name: "${r.filename.replace(/"/g, '\\"')}";`);
+  if (r.location) lines.push(`  location: "${r.location.replace(/"/g, '\\"')}";`);
+  if (r.codec) lines.push(`  codec: ${r.codec};`);
+  if (r.quality !== undefined) lines.push(`  quality: ${r.quality};`);
+  if (r.mp3Bitrate !== undefined) lines.push(`  bitrate: ${r.mp3Bitrate};`);
+  if (r.supersample !== undefined) lines.push(`  supersample: ${r.supersample};`);
+  if (r.scaleFilter) lines.push(`  scale: ${r.scaleFilter};`);
+  if (r.background) lines.push(`  bg: ${r.background.startsWith('#') ? r.background : `"${r.background.replace(/"/g, '\\"')}"`};`);
+  if (r.includeAudio !== undefined) lines.push(`  audio: ${r.includeAudio};`);
+  if (r.postMode) lines.push(`  post: ${r.postMode};`);
+  if (r.applyAudioPost !== undefined) lines.push(`  audio_post: ${r.applyAudioPost};`);
+  if (r.rangeStart !== undefined || r.rangeEnd !== undefined) {
+    lines.push(`  range: ${r.rangeStart ?? 0}..${r.rangeEnd ?? program.init.identity.duration};`);
+  }
+  if (r.hardwareAcceleration) lines.push(`  hw: ${r.hardwareAcceleration};`);
+  if (r.spriteFrames !== undefined) lines.push(`  sprite_frames: ${r.spriteFrames};`);
+  if (r.disp && r.disp.length > 0) lines.push(`  disp: ${r.disp.join(' ')};`);
+  if (r.gamma !== 1.0) lines.push(`  gamma: ${r.gamma};`);
+  if (r.exposure !== 1.0) lines.push(`  exposure: ${r.exposure};`);
+  lines.push(`  clamp: ${r.clampOutput};`);
   lines.push('}');
 
   return lines.join('\n');

@@ -19,3 +19,5 @@ export * from './autodiff';
 export * from './pattern';
 export * from './optics';
 export * from './verifier';
+export * from './renderSpec';
+export * from './layersDict';

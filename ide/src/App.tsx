@@ -120,8 +120,13 @@ import {
   AUDIO_VIDEO_DEFAULT_HEIGHT,
   AUDIO_VIDEO_DEFAULT_WIDTH,
   AudioPreviewSnapshot,
-  createAudioVisualDefaultsFromPreview,
 } from './engine/audioVideoVisuals';
+import {
+  describeDeclarativeRenderSpec,
+  hasDeclarativeRenderSpec,
+  resolveDeclarativeExportFormat,
+  resolveRenderSettingsFromProgram,
+} from './engine/renderResolve';
 
 const FILES_STORAGE_KEY = 'continuum-fbmsl-files-v2';
 const WORKSPACE_STORAGE_KEY = 'continuum-workspace-tree-v2';
@@ -2004,15 +2009,32 @@ export default function App() {
     const snap = viewportDomain === 'audio' ? viewportRef.current?.getAudioPreviewSnapshot() ?? null : null;
     setAudioPreviewSnapshot(snap);
     setRenderDialogTarget(target);
-    setRenderSettings((prev) => ({
-      ...prev,
-      filenameBase: prev.filenameBase.trim() ? prev.filenameBase : defaultBase,
-      audioVideoVisuals:
-        viewportDomain === 'audio' && snap
-          ? createAudioVisualDefaultsFromPreview(snap.showSpectrum)
-          : prev.audioVideoVisuals,
-    }));
+    setRenderSettings((prev) =>
+      resolveRenderSettingsFromProgram(fbmslProgram, prev, {
+        showSpectrumFallback: viewportDomain === 'audio' && snap ? snap.showSpectrum : undefined,
+        defaultFilenameBase: prev.filenameBase.trim() ? prev.filenameBase : defaultBase,
+      })
+    );
     setRenderDialogOpen(true);
+  };
+
+  const canDirectRender = Boolean(
+    activeProgram && compiled.executor && hasDeclarativeRenderSpec(fbmslProgram)
+  );
+  const directRenderTooltip = canDirectRender
+    ? `Render (${describeDeclarativeRenderSpec(fbmslProgram)})`
+    : 'Declare output details (e.g. format, name, or location) in the render block to enable one-click Render';
+
+  const handleDirectRender = () => {
+    if (!activeProgram || !compiled.executor || !fbmslProgram || !hasDeclarativeRenderSpec(fbmslProgram)) return;
+    const defaultBase = sanitizeBaseName(fbmslProgram.name ?? activeProgram.name);
+    const snap = viewportDomain === 'audio' ? viewportRef.current?.getAudioPreviewSnapshot() ?? null : null;
+    const resolved = resolveRenderSettingsFromProgram(fbmslProgram, renderSettings, {
+      showSpectrumFallback: viewportDomain === 'audio' && snap ? snap.showSpectrum : undefined,
+      defaultFilenameBase: defaultBase,
+    });
+    const targetFormat = resolveDeclarativeExportFormat(fbmslProgram);
+    void viewportRef.current?.exportFormat(targetFormat, resolved);
   };
 
   useEffect(() => {
@@ -2447,6 +2469,22 @@ export default function App() {
           >
             <Search className="w-3.5 h-3.5" />
           </button>
+          <button
+            type="button"
+            data-testid="direct-render-btn"
+            onClick={handleDirectRender}
+            disabled={!canDirectRender}
+            title={directRenderTooltip}
+            aria-label="Render"
+            className="flex items-center gap-1.5 h-8 px-2.5 rounded-md border text-xs font-medium continuum-btn-press hover:border-[var(--border-strong)] disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:border-[var(--border-subtle)] cursor-pointer shrink-0 whitespace-nowrap"
+            style={{
+              backgroundColor: canDirectRender ? 'var(--accent-soft)' : 'var(--bg-surface)',
+              borderColor: canDirectRender ? 'var(--accent-primary)' : 'var(--border-subtle)',
+              color: canDirectRender ? 'var(--accent-primary)' : 'var(--text-muted)',
+            }}
+          >
+            <span>Render</span>
+          </button>
           <FileExportMenu
             activeVariant={activeVariant}
             canExport={Boolean(activeProgram && compiled.executor)}
@@ -2833,7 +2871,7 @@ export default function App() {
 
                 {/* Diagnostics Bar */}
                 <div
-                  className="shrink-0 border-t px-3 py-2 text-xs min-h-[36px] max-h-32 overflow-auto"
+                  className="shrink-0 border-t px-3 py-2 text-xs min-h-[36px] max-h-32 overflow-auto continuum-scroll-gutter"
                   style={{
                     backgroundColor: 'var(--bg-header)',
                     borderColor: 'var(--border-subtle)',
@@ -2854,7 +2892,7 @@ export default function App() {
                           </>
                         ) : (
                           <>
-                            <Check className="w-3.5 h-3.5 text-[#10b981] shrink-0" />
+                            <Check className="w-3.5 h-3.5 text-[var(--status-success)] shrink-0" />
                             <span className="truncate">
                               {fbmslProgram?.name} · {fbmslProgram?.init.identity.colorSpace} (
                               {fbmslProgram?.init.channels.map((c) => c.variableName).join(', ')})
@@ -2871,7 +2909,7 @@ export default function App() {
                       <div className="space-y-1 min-w-0 flex-1">
                         {errorCount === 0 && (
                           <div className="flex items-center gap-1.5 mb-1" style={{ color: 'var(--text-secondary)' }}>
-                            <Check className="w-3.5 h-3.5 text-[#10b981] shrink-0" />
+                            <Check className="w-3.5 h-3.5 text-[var(--status-success)] shrink-0" />
                             <span>Valid {activeProgram.variant.toUpperCase()} with notices:</span>
                           </div>
                         )}
@@ -2882,7 +2920,7 @@ export default function App() {
                             onClick={() => editorRef.current?.jumpTo(d.line, d.column)}
                             title={`Jump to line ${d.line}, column ${d.column}`}
                             className={`w-full text-left flex items-start gap-1.5 font-mono-code text-[11px] rounded px-1 -mx-1 py-0.5 cursor-pointer transition-colors hover:bg-[var(--accent-soft)] focus:outline-none focus-visible:ring-1 min-w-0 ${
-                              d.severity === 'error' ? 'text-[#f43f5e]' : 'text-[#d97706]'
+                              d.severity === 'error' ? 'text-[var(--status-danger)]' : 'text-[var(--status-warning)]'
                             }`}
                           >
                             {d.severity === 'error' ? (
@@ -3223,7 +3261,7 @@ export default function App() {
                       />
                     </div>
 
-                    <div className="shrink-0 max-h-[52%] overflow-y-auto">
+                    <div className="shrink-0 max-h-[52%] overflow-y-auto continuum-scroll-gutter">
                       {outputSidePanels}
                     </div>
                   </div>
