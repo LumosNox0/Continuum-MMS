@@ -1305,7 +1305,8 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
       lineHeight: `${lineHeightPx}px`,
       tabSize,
       fontVariantLigatures: ligatures ? 'normal' : 'none',
-      fontFeatureSettings: ligatures ? '"liga" 1, "calt" 1' : '"liga" 0, "calt" 0',
+      fontFeatureSettings: ligatures ? 'var(--editor-features)' : '"liga" 0, "calt" 0',
+      fontVariationSettings: 'var(--editor-variations)',
     };
 
     const gutterDigits = Math.max(2, String(lineCount).length);
@@ -1323,7 +1324,7 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
       >
         {showHeader && (
           <div
-            className="flex items-center justify-between gap-2 px-3 h-9 border-b shrink-0"
+            className="continuum-pane-header flex items-center justify-between gap-2 px-2.5 sm:px-3 border-b shrink-0"
             style={{
               backgroundColor: 'var(--bg-panel)',
               borderColor: 'var(--border-subtle)',
@@ -1338,7 +1339,7 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
                 {label}
               </span>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
               <span
                 className="hidden sm:inline font-mono-code text-[10.5px] tabular-nums whitespace-nowrap shrink-0 mr-0.5"
                 style={{ color: 'var(--text-muted)' }}
@@ -1352,14 +1353,14 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
                   onClick={onFormat}
                   aria-label="Format code"
                   title="Format code (Shift+Alt+F)"
-                  className="flex items-center justify-center w-6 h-6 rounded border transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-1"
+                  className="continuum-pane-icon-btn flex items-center justify-center rounded border transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-1"
                   style={{
                     backgroundColor: 'var(--bg-surface)',
                     borderColor: 'var(--border-strong)',
                     color: 'var(--text-secondary)',
                   }}
                 >
-                  <Wand2 className="w-3 h-3" />
+                  <Wand2 className="continuum-pane-icon" />
                 </button>
               )}
               <button
@@ -1367,28 +1368,28 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(
                 onClick={openFindBar}
                 aria-label="Find and Replace"
                 title="Find & Replace (Ctrl/Cmd+F)"
-                className="flex items-center justify-center w-6 h-6 rounded border transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-1"
+                className="continuum-pane-icon-btn flex items-center justify-center rounded border transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-1"
                 style={{
                   backgroundColor: findOpen ? 'var(--accent-soft)' : 'var(--bg-surface)',
                   borderColor: findOpen ? 'var(--accent-primary)' : 'var(--border-strong)',
                   color: findOpen ? 'var(--accent-primary)' : 'var(--text-secondary)',
                 }}
               >
-                <Search className="w-3 h-3" />
+                <Search className="continuum-pane-icon" />
               </button>
               <button
                 type="button"
                 onClick={() => void handleCopy()}
                 aria-label={copied ? 'Copied' : 'Copy code'}
                 title={copied ? 'Copied to clipboard' : 'Copy code'}
-                className="flex items-center justify-center w-6 h-6 rounded border transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-1"
+                className="continuum-pane-icon-btn flex items-center justify-center rounded border transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-1"
                 style={{
                   backgroundColor: copied ? 'var(--accent-soft)' : 'var(--bg-surface)',
                   borderColor: copied ? 'var(--accent-primary)' : 'var(--border-strong)',
                   color: copied ? 'var(--accent-primary)' : 'var(--text-secondary)',
                 }}
               >
-                {copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                {copied ? <Check className="continuum-pane-icon" /> : <Copy className="continuum-pane-icon" />}
               </button>
               {rightSlot}
             </div>

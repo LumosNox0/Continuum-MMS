@@ -110,7 +110,10 @@ export const ContinuumLogoMark: React.FC<ContinuumLogoProps> = ({ className = ''
  * a faceted accent diamond dot on the i, and a flowing sine-wave ligature
  * beneath the continuous double-u pair. Adapts seamlessly to all 36 themes.
  */
-export const ContinuumWordmark: React.FC<{ size?: number }> = ({ size = 32 }) => {
+export const ContinuumWordmark: React.FC<{ size?: number; fluid?: boolean }> = ({
+  size = 32,
+  fluid = false,
+}) => {
   const uid = useId().replace(/:/g, '');
   const cGradId = `cm-wc-${uid}`;
   const waveGradId = `cm-ww-${uid}`;
@@ -123,13 +126,13 @@ export const ContinuumWordmark: React.FC<{ size?: number }> = ({ size = 32 }) =>
       aria-label="Continuum"
     >
       <svg
-        width={wordWidth}
-        height={wordHeight}
+        width={fluid ? undefined : wordWidth}
+        height={fluid ? undefined : wordHeight}
         viewBox="0 0 126 28"
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
         aria-hidden="true"
-        className="shrink-0 overflow-visible continuum-wordmark-svg"
+        className={`shrink-0 overflow-visible continuum-wordmark-svg${fluid ? ' continuum-wordmark-fluid' : ''}`}
       >
         <defs>
           <linearGradient id={cGradId} x1="2" y1="6" x2="17" y2="21" gradientUnits="userSpaceOnUse">

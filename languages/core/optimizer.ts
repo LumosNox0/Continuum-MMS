@@ -263,45 +263,70 @@ function makeCall(name: string, args: FbmslExpr[], span: FbmslSpan = ZERO_SPAN):
   return { type: 'call', name, args, span };
 }
 
+const keyCache = new WeakMap<FbmslExpr, string>();
 function exprKey(expr: FbmslExpr): string {
+  const cached = keyCache.get(expr);
+  if (cached !== undefined) return cached;
+  let k: string;
   switch (expr.type) {
     case 'number':
-      return `N:${expr.value}`;
+      k = `N:${expr.value}`;
+      break;
     case 'string':
-      return `S:${JSON.stringify(expr.value)}`;
+      k = `S:${JSON.stringify(expr.value)}`;
+      break;
     case 'ident':
-      return `I:${expr.name}`;
+      k = `I:${expr.name}`;
+      break;
     case 'unary':
-      return `U:${expr.op}(${exprKey(expr.operand)})`;
+      k = `U:${expr.op}(${exprKey(expr.operand)})`;
+      break;
     case 'binary':
-      return `B:${expr.op}(${exprKey(expr.left)},${exprKey(expr.right)})`;
+      k = `B:${expr.op}(${exprKey(expr.left)},${exprKey(expr.right)})`;
+      break;
     case 'ternary':
-      return `T:(${exprKey(expr.condition)}?${exprKey(expr.consequent)}:${exprKey(expr.alternate)})`;
+      k = `T:(${exprKey(expr.condition)}?${exprKey(expr.consequent)}:${exprKey(expr.alternate)})`;
+      break;
     case 'call':
-      return `C:${expr.name}(${expr.args.map(exprKey).join(',')})`;
+      k = `C:${expr.name}(${expr.args.map(exprKey).join(',')})`;
+      break;
     case 'array':
-      return `A:[${expr.elements.map(exprKey).join(',')}]`;
+      k = `A:[${expr.elements.map(exprKey).join(',')}]`;
+      break;
     case 'index':
-      return `X:${exprKey(expr.target)}[${exprKey(expr.index)}]`;
+      k = `X:${exprKey(expr.target)}[${exprKey(expr.index)}]`;
+      break;
     case 'member':
-      return `M:${exprKey(expr.object)}.${expr.property}`;
+      k = `M:${exprKey(expr.object)}.${expr.property}`;
+      break;
     case 'compose':
-      return `P:(${expr.steps.map((s) => `${s.op ?? ''}${exprKey(s.expr)}`).join(';')})`;
+      k = `P:(${expr.steps.map((s) => `${s.op ?? ''}${exprKey(s.expr)}`).join(';')})`;
+      break;
   }
+  keyCache.set(expr, k);
+  return k;
 }
 
+const costCache = new WeakMap<FbmslExpr, number>();
 function exprCost(expr: FbmslExpr): number {
+  const cached = costCache.get(expr);
+  if (cached !== undefined) return cached;
+  let cost: number;
   switch (expr.type) {
     case 'number':
     case 'string':
     case 'ident':
-      return 0;
+      cost = 0;
+      break;
     case 'unary':
-      return 1 + exprCost(expr.operand);
+      cost = 1 + exprCost(expr.operand);
+      break;
     case 'binary':
-      return (expr.op === '/' || expr.op === '%' || expr.op === '^' ? 3 : 1) + exprCost(expr.left) + exprCost(expr.right);
+      cost = (expr.op === '/' || expr.op === '%' || expr.op === '^' ? 3 : 1) + exprCost(expr.left) + exprCost(expr.right);
+      break;
     case 'ternary':
-      return 2 + exprCost(expr.condition) + exprCost(expr.consequent) + exprCost(expr.alternate);
+      cost = 2 + exprCost(expr.condition) + exprCost(expr.consequent) + exprCost(expr.alternate);
+      break;
     case 'call': {
       let base = 2;
       if (expr.name === 'fbm') base = 28;
@@ -330,53 +355,30 @@ function exprCost(expr: FbmslExpr): number {
       }
       let sum = base;
       for (let i = 0; i < expr.args.length; i++) sum += exprCost(expr.args[i]);
-      return sum;
+      cost = sum;
+      break;
     }
-    case 'array':
-      return 1 + expr.elements.reduce((s, e) => s + exprCost(e), 0);
+    case 'array': {
+      let sum = 1;
+      for (let i = 0; i < expr.elements.length; i++) sum += exprCost(expr.elements[i]);
+      cost = sum;
+      break;
+    }
     case 'index':
-      return 2 + exprCost(expr.target) + exprCost(expr.index);
+      cost = 2 + exprCost(expr.target) + exprCost(expr.index);
+      break;
     case 'member':
-      return 1 + exprCost(expr.object);
+      cost = 1 + exprCost(expr.object);
+      break;
     case 'compose': {
       let sum = 2;
       for (let i = 0; i < expr.steps.length; i++) sum += exprCost(expr.steps[i].expr);
-      return sum;
+      cost = sum;
+      break;
     }
   }
-}
-
-function isPureExpr(expr: FbmslExpr, userFnNames: Set<string>): boolean {
-  switch (expr.type) {
-    case 'number':
-    case 'string':
-    case 'ident':
-      return true;
-    case 'unary':
-      return isPureExpr(expr.operand, userFnNames);
-    case 'binary':
-      return isPureExpr(expr.left, userFnNames) && isPureExpr(expr.right, userFnNames);
-    case 'ternary':
-      return (
-        isPureExpr(expr.condition, userFnNames) &&
-        isPureExpr(expr.consequent, userFnNames) &&
-        isPureExpr(expr.alternate, userFnNames)
-      );
-    case 'compose':
-      return expr.steps.every((s) => isPureExpr(s.expr, userFnNames));
-    case 'array':
-    case 'index':
-    case 'member':
-      return false;
-    case 'call':
-      if (NON_DETERMINISTIC_OR_STATEFUL.has(expr.name) || OUTPUT_CTORS.has(expr.name)) {
-        return false;
-      }
-      if (expr.name === 'palette' || expr.name === 'gradient' || expr.name === 'vec3') return false;
-      if (userFnNames.has(expr.name)) return false;
-      if (!(expr.name in SCALAR_FUNCTIONS)) return false;
-      return expr.args.every((a) => isPureExpr(a, userFnNames));
-  }
+  costCache.set(expr, cost);
+  return cost;
 }
 
 function isProvablyNonNegative(expr: FbmslExpr): boolean {
@@ -672,10 +674,72 @@ export function optimizeFbmslProgram(input: FbmslProgram): OptimizedProgramResul
 
   const fnMap = new Map<string, FbmslFunctionDecl>();
   const userFnNames = new Set<string>();
+  const fnInlineable = new Map<string, boolean>();
+  const fnParamUses = new Map<string, Map<string, number>>();
   for (const fn of program.process.functions) {
     fnMap.set(fn.name, fn);
     userFnNames.add(fn.name);
+    const canInline = countExprNodes(fn.body) <= 18 && !hasStatefulCalls(fn.body);
+    fnInlineable.set(fn.name, canInline);
+    if (canInline) {
+      const uses = new Map<string, number>();
+      for (const p of fn.params) uses.set(p, countParamUses(fn.body, p));
+      fnParamUses.set(fn.name, uses);
+    }
   }
+
+  // Per-optimize purity & refs caches (AST nodes are replaced on rewrite, never mutated in-place)
+  const purityCache = new WeakMap<FbmslExpr, boolean>();
+  const isPureCached = (expr: FbmslExpr): boolean => {
+    const hit = purityCache.get(expr);
+    if (hit !== undefined) return hit;
+    let ok: boolean;
+    switch (expr.type) {
+      case 'number':
+      case 'string':
+      case 'ident':
+        ok = true;
+        break;
+      case 'unary':
+        ok = isPureCached(expr.operand);
+        break;
+      case 'binary':
+        ok = isPureCached(expr.left) && isPureCached(expr.right);
+        break;
+      case 'ternary':
+        ok = isPureCached(expr.condition) && isPureCached(expr.consequent) && isPureCached(expr.alternate);
+        break;
+      case 'compose':
+        ok = expr.steps.every((s) => isPureCached(s.expr));
+        break;
+      case 'array':
+      case 'index':
+      case 'member':
+        ok = false;
+        break;
+      case 'call':
+        if (NON_DETERMINISTIC_OR_STATEFUL.has(expr.name) || OUTPUT_CTORS.has(expr.name)) {
+          ok = false;
+        } else if (expr.name === 'palette' || expr.name === 'gradient' || expr.name === 'vec3') {
+          ok = false;
+        } else if (userFnNames.has(expr.name) || !(expr.name in SCALAR_FUNCTIONS)) {
+          ok = false;
+        } else {
+          ok = expr.args.every(isPureCached);
+        }
+        break;
+    }
+    purityCache.set(expr, ok);
+    return ok;
+  };
+  const refsCache = new WeakMap<FbmslExpr, { refs: Set<string>; calls: Set<string> }>();
+  const getRefsCached = (expr: FbmslExpr): { refs: Set<string>; calls: Set<string> } => {
+    const hit = refsCache.get(expr);
+    if (hit) return hit;
+    const res = collectExprRefs(expr);
+    refsCache.set(expr, res);
+    return res;
+  };
 
   let tempId = 0;
   const freshTemp = (prefix: string): string => `opt_${prefix}_${tempId++}`;
@@ -691,7 +755,7 @@ export function optimizeFbmslProgram(input: FbmslProgram): OptimizedProgramResul
     coords: [],
     expr,
     dependencies: ['pixel-level'],
-    references: Array.from(collectExprRefs(expr).refs),
+    references: Array.from(getRefsCached(expr).refs),
     orderIndex,
     executionStrategy: 'pointwise-simd',
     span,
@@ -819,9 +883,23 @@ export function optimizeFbmslProgram(input: FbmslProgram): OptimizedProgramResul
             stats.algebraicSimplifications++;
             return makeCall('sqrt', [l], expr.span);
           }
-          if (r.type === 'number' && r.value === 2 && isProvablyNonNegative(l)) {
+          if (r.type === 'number' && r.value === 2 && (l.type === 'ident' || isProvablyNonNegative(l))) {
             stats.algebraicSimplifications++;
             return makeBin('*', l, cloneExpr(l), expr.span);
+          }
+          if (r.type === 'number' && r.value === 3 && l.type === 'ident') {
+            stats.algebraicSimplifications++;
+            return makeBin('*', makeBin('*', l, cloneExpr(l), expr.span), cloneExpr(l), expr.span);
+          }
+        } else if (expr.op === '&&') {
+          if (l.type === 'number' && l.value === 0) {
+            stats.algebraicSimplifications++;
+            return makeNum(0, expr.span);
+          }
+        } else if (expr.op === '||') {
+          if (l.type === 'number' && l.value !== 0) {
+            stats.algebraicSimplifications++;
+            return makeNum(1, expr.span);
           }
         }
         return { ...expr, left: l, right: r };
@@ -902,9 +980,13 @@ export function optimizeFbmslProgram(input: FbmslProgram): OptimizedProgramResul
             stats.algebraicSimplifications++;
             return makeCall('sqrt', [args[0]], expr.span);
           }
-          if (exp === 2 && isProvablyNonNegative(args[0])) {
+          if (exp === 2 && (args[0].type === 'ident' || isProvablyNonNegative(args[0]))) {
             stats.algebraicSimplifications++;
             return makeBin('*', args[0], cloneExpr(args[0]), expr.span);
+          }
+          if (exp === 3 && args[0].type === 'ident') {
+            stats.algebraicSimplifications++;
+            return makeBin('*', makeBin('*', args[0], cloneExpr(args[0]), expr.span), cloneExpr(args[0]), expr.span);
           }
         }
         if ((expr.name === 'mix' || expr.name === 'lerp') && args.length === 3) {
@@ -956,7 +1038,7 @@ export function optimizeFbmslProgram(input: FbmslProgram): OptimizedProgramResul
     orderIndex: number,
     depth = 0
   ): FbmslExpr => {
-    if (depth > 4) return expr;
+    if (depth > 2) return expr;
     switch (expr.type) {
       case 'number':
       case 'string':
@@ -988,16 +1070,13 @@ export function optimizeFbmslProgram(input: FbmslProgram): OptimizedProgramResul
       case 'call': {
         const args = expr.args.map((a) => inlineExpr(a, prelude, orderIndex, depth));
         const userFn = fnMap.get(expr.name);
-        if (
-          userFn &&
-          countExprNodes(userFn.body) <= 24 &&
-          !hasStatefulCalls(userFn.body)
-        ) {
+        if (userFn && fnInlineable.get(expr.name) && prelude.length < 32) {
           const subMap = new Map<string, FbmslExpr>();
+          const useMap = fnParamUses.get(expr.name)!;
           for (let i = 0; i < userFn.params.length; i++) {
             const pName = userFn.params[i];
             const arg = args[i] ?? makeNum(0, expr.span);
-            const uses = countParamUses(userFn.body, pName);
+            const uses = useMap.get(pName) ?? 0;
             if (uses > 1 && arg.type !== 'number' && arg.type !== 'ident') {
               const tName = freshTemp('arg');
               prelude.push(makeVarOp(tName, arg, orderIndex, expr.span));
@@ -1204,8 +1283,8 @@ export function optimizeFbmslProgram(input: FbmslProgram): OptimizedProgramResul
         const hoistedMap = new Map<string, string>(); // exprKey -> tempName
 
         const isInvariant = (e: FbmslExpr): boolean => {
-          if (!isPureExpr(e, userFnNames)) return false;
-          const { refs } = collectExprRefs(e);
+          if (!isPureCached(e)) return false;
+          const { refs } = getRefsCached(e);
           for (const r of refs) {
             if (bodyMutated.has(r)) return false;
           }
@@ -1298,7 +1377,7 @@ export function optimizeFbmslProgram(input: FbmslProgram): OptimizedProgramResul
     // First: count repeated pure subexpressions inside single statements or straight-line spans
     const reuseFromAvail = (e: FbmslExpr): FbmslExpr => {
       if (e.type === 'number' || e.type === 'ident') return e;
-      if (isPureExpr(e, userFnNames) && exprCost(e) >= 2) {
+      if (isPureCached(e) && exprCost(e) >= 2) {
         const k = exprKey(e);
         const hit = avail.get(k);
         if (hit) {
@@ -1348,7 +1427,7 @@ export function optimizeFbmslProgram(input: FbmslProgram): OptimizedProgramResul
       const counts = new Map<string, { count: number; expr: FbmslExpr }>();
       const walk = (node: FbmslExpr) => {
         if (node.type === 'number' || node.type === 'ident') return;
-        if (isPureExpr(node, userFnNames) && exprCost(node) >= 4) {
+        if (isPureCached(node) && exprCost(node) >= 4) {
           const k = exprKey(node);
           const cur = counts.get(k);
           if (cur) cur.count++;
@@ -1417,18 +1496,18 @@ export function optimizeFbmslProgram(input: FbmslProgram): OptimizedProgramResul
         if (op.kind === 'variable' || op.kind === 'channel') {
           // Record any newly hoisted prelude temps into avail
           for (const p of prelude) {
-            if (isPureExpr(p.expr, userFnNames) && exprCost(p.expr) >= 2) {
+            if (isPureCached(p.expr) && exprCost(p.expr) >= 2) {
               avail.set(exprKey(p.expr), {
                 varName: p.target,
-                deps: collectExprRefs(p.expr).refs,
+                deps: getRefsCached(p.expr).refs,
               });
             }
           }
           invalidate(op.target);
-          const { refs } = collectExprRefs(factored);
+          const { refs } = getRefsCached(factored);
           if (
             op.kind === 'variable' &&
-            isPureExpr(factored, userFnNames) &&
+            isPureCached(factored) &&
             exprCost(factored) >= 2 &&
             !refs.has(op.target)
           ) {
@@ -1466,7 +1545,7 @@ export function optimizeFbmslProgram(input: FbmslProgram): OptimizedProgramResul
     for (let i = ops.length - 1; i >= 0; i--) {
       const op = ops[i];
       if (op.kind === 'output') {
-        const { refs } = collectExprRefs(op.expr);
+        const { refs } = getRefsCached(op.expr);
         refs.forEach((r) => live.add(r));
         revOut.push(op);
       } else if (op.kind === 'if' && op.branches) {
@@ -1475,7 +1554,7 @@ export function optimizeFbmslProgram(input: FbmslProgram): OptimizedProgramResul
         for (const br of op.branches) {
           const { result: bBody, liveBefore } = dceList(br.body, live, false);
           liveBefore.forEach((r) => branchLiveUnion.add(r));
-          collectExprRefs(br.condition).refs.forEach((r) => branchLiveUnion.add(r));
+          getRefsCached(br.condition).refs.forEach((r) => branchLiveUnion.add(r));
           newBranches.push({ ...br, body: bBody });
         }
         let newElse: FbmslOperation[] | undefined;
@@ -1510,9 +1589,9 @@ export function optimizeFbmslProgram(input: FbmslProgram): OptimizedProgramResul
         liveBefore.forEach((r) => {
           if (r !== op.loop!.varName) live.add(r);
         });
-        collectExprRefs(op.loop.start).refs.forEach((r) => live.add(r));
-        collectExprRefs(op.loop.end).refs.forEach((r) => live.add(r));
-        if (op.loop.step) collectExprRefs(op.loop.step).refs.forEach((r) => live.add(r));
+        getRefsCached(op.loop.start).refs.forEach((r) => live.add(r));
+        getRefsCached(op.loop.end).refs.forEach((r) => live.add(r));
+        if (op.loop.step) getRefsCached(op.loop.step).refs.forEach((r) => live.add(r));
         revOut.push({ ...op, body: bBody });
       } else if (op.kind === 'break' || op.kind === 'continue') {
         revOut.push(op);
@@ -1533,7 +1612,7 @@ export function optimizeFbmslProgram(input: FbmslProgram): OptimizedProgramResul
         if (op.kind === 'variable') {
           live.delete(op.target);
         }
-        const { refs } = collectExprRefs(op.expr);
+        const { refs } = getRefsCached(op.expr);
         refs.forEach((r) => live.add(r));
         revOut.push(op);
       }
@@ -1550,6 +1629,12 @@ export function optimizeFbmslProgram(input: FbmslProgram): OptimizedProgramResul
     program.render.mode === 'audio' && !hasExplicitOutput(ops);
 
   for (let pass = 0; pass < 2; pass++) {
+    const snap =
+      stats.foldedConstants +
+      stats.algebraicSimplifications +
+      stats.hoistedInvariants +
+      stats.cseCount +
+      stats.eliminatedDeadCode;
     ops = foldOps(ops, initConsts);
     ops = licmOps(ops);
     ops = cseBlock(ops);
@@ -1560,6 +1645,13 @@ export function optimizeFbmslProgram(input: FbmslProgram): OptimizedProgramResul
       liveAtExit.add('sound');
     }
     ops = dceList(ops, liveAtExit, audioNeedsLast).result;
+    const afterSnap =
+      stats.foldedConstants +
+      stats.algebraicSimplifications +
+      stats.hoistedInvariants +
+      stats.cseCount +
+      stats.eliminatedDeadCode;
+    if (pass === 0 && afterSnap === snap) break;
   }
 
   // Reassign contiguous orderIndex for clean execution & display
@@ -1574,7 +1666,7 @@ export function optimizeFbmslProgram(input: FbmslProgram): OptimizedProgramResul
         idx = reindex(op.body, idx);
       }
       if (op.kind === 'variable' || op.kind === 'channel') {
-        op.references = Array.from(collectExprRefs(op.expr).refs);
+        op.references = Array.from(getRefsCached(op.expr).refs);
       }
     }
     return idx;
@@ -1615,8 +1707,8 @@ export function optimizeFbmslProgram(input: FbmslProgram): OptimizedProgramResul
   for (const op of ops) {
     if (op.kind !== 'variable') continue;
     if ((mutatedLater.get(op.target) ?? 0) !== 1) continue;
-    if (!isPureExpr(op.expr, userFnNames)) continue;
-    const { refs } = collectExprRefs(op.expr);
+    if (!isPureCached(op.expr)) continue;
+    const { refs } = getRefsCached(op.expr);
     let allStatic = true;
     let allUniform = true;
     for (const r of refs) {

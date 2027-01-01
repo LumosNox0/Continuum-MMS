@@ -1537,6 +1537,9 @@ export function parseMslc(
                 const v = c.advance().value.toLowerCase();
                 render.clampOutput = v !== 'off' && v !== 'false' && v !== '0';
               }
+            } else if (key === 'fast_math' || key === 'fastmath') {
+              const v = c.advance().value.toLowerCase();
+              render.fastMath = v !== 'off' && v !== 'false' && v !== '0';
             } else {
               const v = readStrOrVal();
               render.options[keyTok.value] = v;
@@ -1836,6 +1839,7 @@ export function serializeMslc(program: FbmslProgram): string {
   if (r.hardwareAcceleration) renParts.push(`hw=${r.hardwareAcceleration}`);
   if (r.spriteFrames !== undefined) renParts.push(`sprite_frames=${r.spriteFrames}`);
   renParts.push(`clamp=${r.clampOutput ? 'on' : 'off'}`);
+  if (r.fastMath) renParts.push('fast_math=on');
   if (r.gamma !== 1.0) renParts.push(`gamma=${r.gamma}`);
   if (r.exposure !== 1.0) renParts.push(`exposure=${r.exposure}`);
   renLines.push(renParts.join(' '));

@@ -4,10 +4,12 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowLeftRight,
+  BookOpen,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Code2,
   Copy,
   Diamond,
   FileCode2,
@@ -278,6 +280,12 @@ export default function App() {
   const viewportRef = useRef<MediaViewportHandle>(null);
 
   const [prefs, setPrefs] = useState<WorkspacePreferences>(() => loadPreferences());
+  const [renderedViewMode, setRenderedViewMode] = useState<WorkspacePreferences['viewMode']>(
+    () => prefs.viewMode
+  );
+  const [viewPhase, setViewPhase] = useState<'idle' | 'exiting' | 'entering'>('idle');
+  const viewTransitionTimerRef = useRef<number | null>(null);
+  const viewEnterTimerRef = useRef<number | null>(null);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [initialWorkspace] = useState<PersistedWorkspaceState>(() => loadInitialWorkspace());
   const [folders, setFolders] = useState<WorkspaceFolder[]>(initialWorkspace.folders);
@@ -536,8 +544,53 @@ export default function App() {
     platform.preferences.write(PREFERENCES_STORAGE_KEY, prefs);
   }, [prefs]);
 
+  // Smoothly crossfade/lift between Studio, Gallery, and Reference views
+  useEffect(() => {
+    if (prefs.viewMode === renderedViewMode) return;
+    if (viewTransitionTimerRef.current !== null) {
+      window.clearTimeout(viewTransitionTimerRef.current);
+      viewTransitionTimerRef.current = null;
+    }
+    if (viewEnterTimerRef.current !== null) {
+      window.clearTimeout(viewEnterTimerRef.current);
+      viewEnterTimerRef.current = null;
+    }
+    const reduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (reduced) {
+      setRenderedViewMode(prefs.viewMode);
+      setViewPhase('idle');
+      return;
+    }
+    setViewPhase('exiting');
+    viewTransitionTimerRef.current = window.setTimeout(() => {
+      viewTransitionTimerRef.current = null;
+      setRenderedViewMode(prefs.viewMode);
+      setViewPhase('entering');
+      viewEnterTimerRef.current = window.setTimeout(() => {
+        viewEnterTimerRef.current = null;
+        setViewPhase('idle');
+      }, 260);
+    }, 130);
+  }, [prefs.viewMode, renderedViewMode]);
+
+  useEffect(() => {
+    return () => {
+      if (viewTransitionTimerRef.current !== null) window.clearTimeout(viewTransitionTimerRef.current);
+      if (viewEnterTimerRef.current !== null) window.clearTimeout(viewEnterTimerRef.current);
+    };
+  }, []);
+
   const updatePrefs = (patch: Partial<WorkspacePreferences>) => {
     setPrefs((prev) => ({ ...prev, ...patch }));
+  };
+
+  const handleReturnToWorkspace = () => {
+    setSettingsOpen(false);
+    if (prefs.viewMode !== 'studio') {
+      updatePrefs({ viewMode: 'studio' });
+    }
   };
 
   const resetPrefs = () => {
@@ -2396,15 +2449,23 @@ export default function App() {
 
       {/* Streamlined 3-Zone App Header */}
       <header
-        className="h-12 shrink-0 flex items-center justify-between gap-2 sm:gap-4 px-2.5 sm:px-4 border-b"
+        className="continuum-header shrink-0 flex items-center justify-between gap-2 sm:gap-4 px-2.5 sm:px-4 border-b"
         style={{
           backgroundColor: 'var(--bg-header)',
           borderColor: 'var(--border-subtle)',
         }}
       >
-        {/* Zone 1: Brand Wordmark */}
+        {/* Zone 1: Brand Wordmark (returns smoothly to workspace) */}
         <div className="flex items-center shrink-0">
-          <ContinuumWordmark size={32} />
+          <button
+            type="button"
+            onClick={handleReturnToWorkspace}
+            aria-label={prefs.viewMode === 'studio' ? 'Continuum workspace' : 'Return to workspace'}
+            title={prefs.viewMode === 'studio' ? 'Continuum' : 'Return to workspace'}
+            className="continuum-logo-btn flex items-center rounded-md px-0.5 py-0.5 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)]"
+          >
+            <ContinuumWordmark size={32} fluid />
+          </button>
         </div>
 
         {/* Zone 2: Active Document Context */}
@@ -2433,41 +2494,64 @@ export default function App() {
           )}
         </div>
 
-        {/* Zone 3: Gallery Toggle + Command Palette Launcher + Unified File & Export Menu + Settings Cog */}
+        {/* Zone 3: Workspace View Switcher + Command Palette Launcher + Render + File Menu + Settings */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() =>
-              updatePrefs({ viewMode: prefs.viewMode === 'gallery' ? 'studio' : 'gallery' })
-            }
-            aria-label={prefs.viewMode === 'gallery' ? 'Return to Studio' : 'Open Preset Gallery'}
-            title={prefs.viewMode === 'gallery' ? 'Return to Studio' : 'Preset Gallery'}
-            className="flex items-center gap-1.5 h-8 px-2.5 rounded-md border text-xs font-medium continuum-btn-press hover:border-[var(--border-strong)] cursor-pointer shrink-0 whitespace-nowrap"
-            style={{
-              backgroundColor:
-                prefs.viewMode === 'gallery' ? 'var(--accent-soft)' : 'var(--bg-surface)',
-              borderColor:
-                prefs.viewMode === 'gallery' ? 'var(--accent-primary)' : 'var(--border-subtle)',
-              color:
-                prefs.viewMode === 'gallery' ? 'var(--accent-primary)' : 'var(--text-secondary)',
-            }}
+          <div
+            role="tablist"
+            aria-label="Workspace view"
+            className="continuum-view-switcher flex items-center gap-0.5 p-[2px] rounded-md border shrink-0"
           >
-            <LayoutGrid className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">Gallery</span>
-          </button>
+            {(
+              [
+                { id: 'studio', label: 'Studio', title: 'Studio Workspace', Icon: Code2 },
+                { id: 'gallery', label: 'Gallery', title: 'Preset Gallery', Icon: LayoutGrid },
+                { id: 'reference', label: 'Reference', title: 'Language Reference', Icon: BookOpen },
+              ] as const
+            ).map(({ id, label, title, Icon }) => {
+              const active = prefs.viewMode === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  aria-label={title}
+                  title={title}
+                  onClick={() => updatePrefs({ viewMode: id })}
+                  className={`continuum-view-chip flex items-center justify-center rounded border text-[11px] font-medium cursor-pointer shrink-0 ${
+                    active ? 'px-2' : 'px-1.5'
+                  }`}
+                  style={{
+                    backgroundColor: active ? 'var(--accent-soft)' : 'transparent',
+                    borderColor: active ? 'var(--accent-primary)' : 'transparent',
+                    color: active ? 'var(--accent-primary)' : 'var(--text-muted)',
+                  }}
+                >
+                  <Icon className="continuum-header-icon shrink-0" />
+                  <span
+                    className="continuum-view-chip-label"
+                    data-expanded={active ? 'true' : 'false'}
+                    aria-hidden={!active}
+                  >
+                    <span>{label}</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
           <button
             type="button"
             onClick={() => setPaletteOpen(true)}
             aria-label="Open Command Palette"
-            title="Command Palette (Ctrl/Cmd+K)"
-            className="flex items-center justify-center w-8 h-8 rounded-md border continuum-btn-press hover:border-[var(--border-strong)] cursor-pointer shrink-0"
+            title="Search & Command Palette (Ctrl/Cmd+K) — > actions · # files · @ symbols · ? docs · : line · = math"
+            className="continuum-header-icon-btn flex items-center justify-center rounded-md border continuum-btn-press hover:border-[var(--border-strong)] cursor-pointer shrink-0"
             style={{
               backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border-subtle)',
               color: 'var(--text-secondary)',
             }}
           >
-            <Search className="w-3.5 h-3.5" />
+            <Search className="continuum-header-icon" />
           </button>
           <button
             type="button"
@@ -2476,7 +2560,7 @@ export default function App() {
             disabled={!canDirectRender}
             title={directRenderTooltip}
             aria-label="Render"
-            className="flex items-center gap-1.5 h-8 px-2.5 rounded-md border text-xs font-medium continuum-btn-press hover:border-[var(--border-strong)] disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:border-[var(--border-subtle)] cursor-pointer shrink-0 whitespace-nowrap"
+            className="continuum-header-btn flex items-center gap-1.5 px-2 sm:px-2.5 rounded-md border text-xs font-medium continuum-btn-press hover:border-[var(--border-strong)] disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:border-[var(--border-subtle)] cursor-pointer shrink-0 whitespace-nowrap"
             style={{
               backgroundColor: canDirectRender ? 'var(--accent-soft)' : 'var(--bg-surface)',
               borderColor: canDirectRender ? 'var(--accent-primary)' : 'var(--border-subtle)',
@@ -2517,15 +2601,23 @@ export default function App() {
       </header>
 
       {/* Main Content Shell */}
-      <div className="relative flex-1 flex min-h-0 overflow-hidden">
-        {prefs.sidebarOpen && prefs.viewMode === 'studio' && (
+      <div
+        className={`relative flex-1 flex min-h-0 overflow-hidden continuum-view-stage${
+          viewPhase === 'exiting'
+            ? ' continuum-view-exiting'
+            : viewPhase === 'entering'
+            ? ' continuum-view-entering'
+            : ''
+        }`}
+      >
+        {prefs.sidebarOpen && renderedViewMode === 'studio' && (
           <>
             <div
-              className="fixed inset-0 top-12 bg-black/35 z-30 md:hidden continuum-backdrop-in"
+              className="fixed inset-x-0 bottom-0 top-[var(--header-height)] bg-black/35 z-30 md:hidden continuum-backdrop-in"
               aria-hidden="true"
               onClick={() => updatePrefs({ sidebarOpen: false })}
             />
-            <div className="fixed inset-y-0 top-12 left-0 z-40 md:static md:top-auto md:z-auto flex h-[calc(100%-3rem)] md:h-full">
+            <div className="fixed bottom-0 top-[var(--header-height)] left-0 z-40 md:static md:top-auto md:bottom-auto md:z-auto flex h-[calc(100%-var(--header-height))] md:h-full">
               <Sidebar
                 width={layout.sidebarWidth}
                 programs={allPrograms}
@@ -2604,7 +2696,7 @@ export default function App() {
           </>
         )}
 
-        {!prefs.sidebarOpen && prefs.viewMode === 'studio' && (
+        {!prefs.sidebarOpen && renderedViewMode === 'studio' && (
           <div className="group absolute left-0 inset-y-0 w-3.5 z-30 flex items-center">
             <div className="w-[2px] h-full transition-colors duration-150 bg-transparent group-hover:bg-[var(--accent-primary)]/50" />
             <button
@@ -2625,11 +2717,11 @@ export default function App() {
         )}
 
         <main className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
-          {prefs.viewMode === 'reference' ? (
+          {renderedViewMode === 'reference' ? (
             <div className="flex-1 min-w-0 min-h-0">
               <DocsView samplesAvailable={samplesAvailable} />
             </div>
-          ) : prefs.viewMode === 'gallery' ? (
+          ) : renderedViewMode === 'gallery' ? (
             <div className="flex-1 flex min-w-0 min-h-0">
               <PresetGallery
                 presets={PRESET_PROGRAMS}
@@ -3240,7 +3332,7 @@ export default function App() {
                         isLoadingCompiler={activePackStatus === 'loading'}
                         isCompiling={isCompilingSwitch}
                         loadingLabel={activeProgram.filename}
-                        suspended={prefs.viewMode !== 'studio'}
+                        suspended={renderedViewMode !== 'studio'}
                         inspectAnalysisActive={analysisActive}
                         themeKey={`${prefs.theme}:${prefs.accent}`}
                         onToggleAnimate={() => setIsAnimating((a) => !a)}
@@ -3278,12 +3370,27 @@ export default function App() {
         onClose={() => setPaletteOpen(false)}
         prefs={prefs}
         programs={allPrograms}
+        activeProgram={activeProgram}
         activeProgramId={activeProgram?.id ?? ''}
+        fbmslProgram={fbmslProgram}
+        diagnostics={allDiagnostics}
+        lineCount={Math.max(1, effectiveCode ? effectiveCode.split('\n').length : 1)}
+        paramsOpen={paramsOpen}
         exportOptions={exportOptions}
         canExport={Boolean(activeProgram && compiled.executor)}
+        canDirectRender={canDirectRender}
         isAnimating={isAnimating}
         onUpdatePrefs={updatePrefs}
         onSelectProgram={(id) => setActiveId(id)}
+        onCreateFile={handleCreateFile}
+        onDuplicateActive={() => activeProgram && handleDuplicateFile(activeProgram.id)}
+        onFormatCode={handleFormatCode}
+        onConvertVariant={handleExplicitConvert}
+        onDirectRender={handleDirectRender}
+        onRandomizeParams={handleRandomizeParams}
+        onToggleParams={() => setParamsOpen((v) => !v)}
+        onJumpToLine={(line, col) => editorRef.current?.jumpTo(line, col)}
+        onInsertSnippet={handleInsertSnippet}
         onTogglePlay={() => viewportRef.current?.togglePlay()}
         onResetTime={() => viewportRef.current?.resetTime()}
         onToggleBake={() => viewportRef.current?.toggleBake()}
@@ -3295,6 +3402,7 @@ export default function App() {
         onExportSource={(variant) => handleOpenRenderDialog({ kind: 'source', variant })}
         onOpenFolder={() => void handleOpenFolder()}
         onSaveNative={() => void handleSaveNativeFile()}
+        onSaveAll={openedFolder ? () => void handleSaveAllToFolder() : undefined}
         onToggleAutoSave={() => setAutoSaveEnabled((v) => !v)}
         autoSaveEnabled={autoSaveEnabled}
         openedFolderName={openedFolder?.name ?? null}

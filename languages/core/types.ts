@@ -399,6 +399,8 @@ export interface FbmslRenderBlock {
   gamma: number;
   exposure: number;
   clampOutput: boolean;
+  /** Optional zero-guard fast-math mode (emits raw GLSL /, pow, sqrt, exp, log, mod). */
+  fastMath?: boolean;
   outputTargets: string[];
   options: Record<string, string | number | boolean>;
   span?: FbmslSpan;

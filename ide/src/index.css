@@ -1,6 +1,71 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* Official Monaspace v1.101 webfonts (preserves ss01–ss09 coding ligatures stripped by Fontsource subsets). */
+@font-face {
+  font-family: "Monaspace Radon";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("https://cdn.jsdelivr.net/gh/githubnext/monaspace@v1.101/fonts/webfonts/MonaspaceRadon-Regular.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Monaspace Radon";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("https://cdn.jsdelivr.net/gh/githubnext/monaspace@v1.101/fonts/webfonts/MonaspaceRadon-Medium.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Monaspace Radon";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("https://cdn.jsdelivr.net/gh/githubnext/monaspace@v1.101/fonts/webfonts/MonaspaceRadon-Bold.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Monaspace Krypton";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("https://cdn.jsdelivr.net/gh/githubnext/monaspace@v1.101/fonts/webfonts/MonaspaceKrypton-Regular.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Monaspace Krypton";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("https://cdn.jsdelivr.net/gh/githubnext/monaspace@v1.101/fonts/webfonts/MonaspaceKrypton-Medium.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Monaspace Krypton";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("https://cdn.jsdelivr.net/gh/githubnext/monaspace@v1.101/fonts/webfonts/MonaspaceKrypton-Bold.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Monaspace Xenon";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("https://cdn.jsdelivr.net/gh/githubnext/monaspace@v1.101/fonts/webfonts/MonaspaceXenon-Regular.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Monaspace Xenon";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("https://cdn.jsdelivr.net/gh/githubnext/monaspace@v1.101/fonts/webfonts/MonaspaceXenon-Medium.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Monaspace Xenon";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("https://cdn.jsdelivr.net/gh/githubnext/monaspace@v1.101/fonts/webfonts/MonaspaceXenon-Bold.woff2") format("woff2");
+}
+
 /* Register accent & core color tokens so Chromium interpolates CSS var changes smoothly across inline styles, gradients, borders, and SVG stops. */
 @property --accent-primary {
   syntax: "<color>";
@@ -138,8 +203,18 @@
   --editor-weight: 400;
   --editor-ligatures: normal;
   --editor-features: "liga" 1, "calt" 1;
+  --editor-variations: normal;
   --ease-out-smooth: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-out-snappy: cubic-bezier(0.16, 1, 0.3, 1);
+  --header-height: clamp(2.35rem, min(1.8vw + 1.85rem, 4.2vh + 1.1rem), 3rem);
+  --header-btn-size: clamp(1.65rem, min(0.85vw + 1.35rem, 2.2vh + 0.85rem), 2rem);
+  --header-icon-size: clamp(0.75rem, min(0.28vw + 0.65rem, 0.7vh + 0.55rem), 0.875rem);
+  --header-gear-size: clamp(0.82rem, min(0.32vw + 0.7rem, 0.8vh + 0.6rem), 1rem);
+  --wordmark-height: clamp(1.3rem, min(1.4vw + 0.85rem, 3.2vh + 0.45rem), 2rem);
+  --pane-header-height: clamp(1.9rem, min(0.7vw + 1.6rem, 1.8vh + 1.25rem), 2.25rem);
+  --pane-icon-btn: clamp(1.3rem, min(0.45vw + 1.12rem, 1.4vh + 0.72rem), 1.5rem);
+  --pane-icon-glyph: clamp(0.65rem, min(0.2vw + 0.58rem, 0.6vh + 0.42rem), 0.75rem);
+  --sidebar-icon-glyph: clamp(0.72rem, min(0.25vw + 0.62rem, 0.65vh + 0.48rem), 0.875rem);
   color-scheme: dark;
 }
 
@@ -325,6 +400,7 @@
   font-variant-numeric: tabular-nums;
   font-variant-ligatures: var(--editor-ligatures);
   font-feature-settings: var(--editor-features);
+  font-variation-settings: var(--editor-variations);
 }
 
 /* Transparent textarea overlay in CodeEditor: never paint opaque selection text over <pre> */
@@ -420,6 +496,17 @@
   }
 }
 
+@keyframes continuum-view-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.996);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .continuum-popover-in {
   animation: continuum-popover-in 150ms var(--ease-out-snappy) both;
   transform-origin: top right;
@@ -445,6 +532,31 @@
 
 .continuum-tab-in {
   animation: continuum-tab-in 140ms var(--ease-out-snappy) both;
+}
+
+.continuum-view-stage {
+  transition: opacity 130ms var(--ease-out-smooth), transform 130ms var(--ease-out-smooth);
+  will-change: opacity, transform;
+}
+
+.continuum-view-exiting {
+  opacity: 0;
+  transform: translateY(-4px) scale(0.996);
+  pointer-events: none;
+}
+
+.continuum-view-entering {
+  animation: continuum-view-in 240ms var(--ease-out-smooth) both;
+}
+
+.continuum-logo-btn {
+  transition: opacity 160ms var(--ease-out-snappy), transform 140ms var(--ease-out-snappy);
+}
+.continuum-logo-btn:hover {
+  opacity: 0.88;
+}
+.continuum-logo-btn:active {
+  transform: scale(0.97);
 }
 
 .continuum-panel-transition {
@@ -477,8 +589,16 @@
   .continuum-context-in,
   .continuum-modal-in,
   .continuum-backdrop-in,
-  .continuum-tab-in {
+  .continuum-tab-in,
+  .continuum-view-entering {
     animation-duration: 0.01ms !important;
+  }
+
+  .continuum-view-stage,
+  .continuum-logo-btn,
+  .continuum-view-chip,
+  .continuum-view-chip-label {
+    transition-duration: 0.01ms !important;
   }
 }
 
@@ -604,4 +724,107 @@ input[type="range"].continuum-slider:hover:not(:disabled)::-moz-range-thumb {
 
 input[type="range"].continuum-slider:focus-visible::-moz-range-thumb {
   box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+@layer components {
+  .continuum-header {
+    height: var(--header-height);
+  }
+
+  .continuum-header-btn {
+    height: var(--header-btn-size);
+  }
+
+  .continuum-header-icon-btn {
+    width: var(--header-btn-size);
+    height: var(--header-btn-size);
+  }
+
+  .continuum-header-icon {
+    width: var(--header-icon-size);
+    height: var(--header-icon-size);
+  }
+
+  .continuum-header-gear {
+    width: var(--header-gear-size);
+    height: var(--header-gear-size);
+  }
+
+  .continuum-wordmark-fluid {
+    height: var(--wordmark-height);
+    width: auto;
+  }
+
+  .continuum-pane-header {
+    height: var(--pane-header-height);
+  }
+
+  .continuum-pane-icon-btn {
+    width: var(--pane-icon-btn);
+    height: var(--pane-icon-btn);
+  }
+
+  .continuum-pane-icon {
+    width: var(--pane-icon-glyph);
+    height: var(--pane-icon-glyph);
+  }
+
+  .continuum-sidebar-icon {
+    width: var(--sidebar-icon-glyph);
+    height: var(--sidebar-icon-glyph);
+  }
+
+  .continuum-view-switcher {
+    height: var(--header-btn-size);
+    background-color: var(--bg-canvas);
+    border-color: var(--border-subtle);
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22);
+  }
+
+  :root:not(.dark) .continuum-view-switcher {
+    box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.08);
+  }
+
+  .continuum-view-chip {
+    height: 100%;
+    min-width: calc(var(--header-btn-size) - 6px);
+    transition:
+      background-color 200ms var(--ease-out-smooth),
+      border-color 200ms var(--ease-out-smooth),
+      color 200ms var(--ease-out-smooth),
+      padding 220ms var(--ease-out-smooth),
+      transform 120ms var(--ease-out-snappy);
+  }
+
+  .continuum-view-chip:active:not(:disabled) {
+    transform: scale(0.96);
+  }
+
+  .continuum-view-chip:hover:not([aria-selected="true"]) {
+    background-color: var(--hover-subtle);
+    color: var(--text-primary);
+  }
+
+  .continuum-view-chip-label {
+    display: inline-grid;
+    grid-template-columns: 0fr;
+    opacity: 0;
+    margin-left: 0;
+    transition:
+      grid-template-columns 220ms var(--ease-out-smooth),
+      margin-left 220ms var(--ease-out-smooth),
+      opacity 160ms var(--ease-out-smooth);
+  }
+
+  .continuum-view-chip-label[data-expanded="true"] {
+    grid-template-columns: 1fr;
+    opacity: 1;
+    margin-left: 0.35rem;
+  }
+
+  .continuum-view-chip-label > span {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
 }

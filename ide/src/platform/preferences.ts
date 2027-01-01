@@ -73,6 +73,10 @@ export interface FontOption {
   label: string;
   stack: string;
   styleTag: string;
+  /** Custom OpenType feature-settings string when programming ligatures are enabled. */
+  ligatureFeatures?: string;
+  /** Custom variable-font axis settings (e.g. Recursive Casual mono). */
+  variationSettings?: string;
 }
 
 export const UI_FONT_OPTIONS: FontOption[] = [
@@ -90,6 +94,9 @@ export const UI_FONT_OPTIONS: FontOption[] = [
   { id: 'source-serif', label: 'Source Serif 4', stack: '"Source Serif 4", Georgia, serif', styleTag: 'Press' },
 ];
 
+const MONASPACE_LIGATURE_FEATURES =
+  '"calt" 1, "liga" 1, "ss01" 1, "ss02" 1, "ss03" 1, "ss04" 1, "ss05" 1, "ss06" 1, "ss07" 1, "ss08" 1, "ss09" 1';
+
 export const MONO_FONT_OPTIONS: FontOption[] = [
   { id: 'theme', label: 'Theme default', stack: '', styleTag: 'Signature' },
   { id: 'jetbrains-mono', label: 'JetBrains Mono', stack: '"JetBrains Mono", ui-monospace, monospace', styleTag: 'Ligature' },
@@ -97,6 +104,54 @@ export const MONO_FONT_OPTIONS: FontOption[] = [
   { id: 'cascadia-code', label: 'Cascadia Code', stack: '"Cascadia Code", ui-monospace, monospace', styleTag: 'Ligature' },
   { id: 'victor-mono', label: 'Victor Mono', stack: '"Victor Mono", ui-monospace, monospace', styleTag: 'Ligature' },
   { id: 'martian-mono', label: 'Martian Mono', stack: '"Martian Mono", ui-monospace, monospace', styleTag: 'Ligature' },
+  // Funky & novel ligatured coding fonts
+  {
+    id: 'monaspace-radon',
+    label: 'Monaspace Radon',
+    stack: '"Monaspace Radon", ui-monospace, monospace',
+    styleTag: 'Handwritten',
+    ligatureFeatures: MONASPACE_LIGATURE_FEATURES,
+  },
+  {
+    id: 'monaspace-krypton',
+    label: 'Monaspace Krypton',
+    stack: '"Monaspace Krypton", ui-monospace, monospace',
+    styleTag: 'Mecha',
+    ligatureFeatures: MONASPACE_LIGATURE_FEATURES,
+  },
+  {
+    id: 'monaspace-xenon',
+    label: 'Monaspace Xenon',
+    stack: '"Monaspace Xenon", ui-monospace, monospace',
+    styleTag: 'Slab',
+    ligatureFeatures: MONASPACE_LIGATURE_FEATURES,
+  },
+  {
+    id: 'maple-mono',
+    label: 'Maple Mono',
+    stack: '"Maple Mono", ui-monospace, monospace',
+    styleTag: 'Playful',
+  },
+  {
+    id: 'kode-mono',
+    label: 'Kode Mono',
+    stack: '"Kode Mono", ui-monospace, monospace',
+    styleTag: 'Cyber',
+  },
+  {
+    id: 'recursive-casual',
+    label: 'Recursive Casual',
+    stack: '"Recursive", ui-monospace, monospace',
+    styleTag: 'Brush',
+    ligatureFeatures: '"liga" 1, "calt" 1, "dlig" 1',
+    variationSettings: '"MONO" 1, "CASL" 1, "CRSV" 1',
+  },
+  {
+    id: 'iosevka',
+    label: 'Iosevka',
+    stack: '"Iosevka", ui-monospace, monospace',
+    styleTag: 'Tall',
+  },
 ];
 
 export interface WorkspacePreferences {
@@ -1011,7 +1066,11 @@ export function applyWorkspaceTheme(prefs: WorkspacePreferences): void {
   root.style.setProperty('--ui-font-scale', String(prefs.uiFontScale));
   root.style.setProperty('--editor-font-size', `${prefs.editorFontSize}px`);
   root.style.setProperty('--editor-ligatures', prefs.editorLigatures ? 'normal' : 'none');
-  root.style.setProperty('--editor-features', prefs.editorLigatures ? '"liga" 1, "calt" 1' : '"liga" 0, "calt" 0');
+  root.style.setProperty(
+    '--editor-features',
+    prefs.editorLigatures ? (monoOpt?.ligatureFeatures ?? '"liga" 1, "calt" 1') : '"liga" 0, "calt" 0'
+  );
+  root.style.setProperty('--editor-variations', monoOpt?.variationSettings ?? 'normal');
   root.style.fontSize = `${16 * prefs.uiFontScale}px`;
 
   if (!themeReadyScheduled) {

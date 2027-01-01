@@ -21,12 +21,46 @@ export interface GpuDrawUniforms {
   high?: number;
   skipPost?: boolean;
   states?: Record<string, [number, number, number, number]>;
+  frameUniforms?: Float32Array | number[];
   params: Record<string, number>;
+}
+
+interface UniformCache {
+  resW: number;
+  resH: number;
+  time: number;
+  fps: number;
+  ox: number;
+  oy: number;
+  ot: number;
+  of: number;
+  exposure: number;
+  gamma: number;
+  viewZoom: number;
+  vcx: number;
+  vcy: number;
+  rms: number;
+  bass: number;
+  mid: number;
+  high: number;
+  hasUserTex: number;
+  frameUniforms: number[];
+  params: number[];
+}
+
+interface PostPassPartition {
+  prePasses: ActivePass[];
+  postPasses: ActivePass[];
+  preNamedBufNames: string[];
+  maskNames: string[];
+  maskIndexByName: Map<string, number>;
+  lastColorPassIdx: number;
 }
 
 interface CachedProgram {
   program: WebGLProgram;
   uniforms: UniformLocations;
+  uniformCache: UniformCache;
   usesFeedback: boolean;
   lastUsed: number;
 }
@@ -56,6 +90,7 @@ interface UniformLocations {
   postKernels: (WebGLUniformLocation | null)[];
   buffers: (WebGLUniformLocation | null)[];
   states: Record<string, WebGLUniformLocation | null>;
+  frameUniforms: (WebGLUniformLocation | null)[];
   params: (WebGLUniformLocation | null)[];
 }
 
@@ -106,6 +141,9 @@ export class WebGl2FieldRenderer {
   private fbHeight = 0;
   private fbReadIdx = 0;
   private activePasses: ActivePass[] | null = null;
+  private cachedPartition: PostPassPartition | null = null;
+  private activeBufNames: string[] = [];
+  private writtenBufScratch = new Set<string>();
   private dryPassIndex = -1;
   private bufTargets = new Map<string, BufferPair>();
   private bufWidth = 0;
@@ -588,7 +626,8 @@ export class WebGl2FieldRenderer {
     paramNames: string[],
     usesFeedback: boolean,
     inputBufferCount = 0,
-    stateNames: string[] = []
+    stateNames: string[] = [],
+    frameUniformCount = 0
   ): { entry: CachedProgram | null; error?: string; cached?: boolean } {
     const gl = this.gl;
     if (!gl || !this.vertexShader) return { entry: null, error: 'WebGL2 context unavailable.' };
@@ -676,7 +715,18 @@ export class WebGl2FieldRenderer {
             gl.getUniformLocation(prog, `u_state_${sn.replace(/[^a-zA-Z0-9_]/g, '_')}`),
           ])
         ),
+        frameUniforms: Array.from({ length: frameUniformCount }, (_, idx) =>
+          gl.getUniformLocation(prog, `u_fu${idx}`)
+        ),
         params: paramNames.map((_, idx) => gl.getUniformLocation(prog, `u_p${idx}`)),
+      },
+      uniformCache: {
+        resW: NaN, resH: NaN, time: NaN, fps: NaN,
+        ox: NaN, oy: NaN, ot: NaN, of: NaN,
+        exposure: NaN, gamma: NaN, viewZoom: NaN, vcx: NaN, vcy: NaN,
+        rms: NaN, bass: NaN, mid: NaN, high: NaN, hasUserTex: NaN,
+        frameUniforms: Array.from({ length: frameUniformCount }, () => NaN),
+        params: paramNames.map(() => NaN),
       },
       lastUsed: ++this.useCounter,
     };
@@ -708,12 +758,15 @@ export class WebGl2FieldRenderer {
     fragmentSource: string,
     paramNames: string[],
     usesFeedback = false,
-    stateNames: string[] = []
+    stateNames: string[] = [],
+    frameUniformCount = 0
   ): { ok: boolean; error?: string; cached?: boolean } {
-    const res = this.compileOrGetProgram(fragmentSource, paramNames, usesFeedback, 0, stateNames);
+    const res = this.compileOrGetProgram(fragmentSource, paramNames, usesFeedback, 0, stateNames, frameUniformCount);
     if (!res.entry) return { ok: false, error: res.error };
     const switched = this.activeProgram !== res.entry || this.activePasses !== null;
     this.activePasses = null;
+    this.cachedPartition = null;
+    this.activeBufNames = [];
     this.activeProgram = res.entry;
     this.paramNames = [...paramNames];
     this.stateNames = [...stateNames];
@@ -726,7 +779,8 @@ export class WebGl2FieldRenderer {
     dryPassIndex = -1,
     asciiAtlases?: GlslAsciiAtlasSpec[],
     kernelTextures?: GlslKernelTextureSpec[],
-    stateNames: string[] = []
+    stateNames: string[] = [],
+    frameUniformCount = 0
   ): { ok: boolean; error?: string } {
     const compiled: ActivePass[] = [];
     for (const spec of passes) {
@@ -735,7 +789,8 @@ export class WebGl2FieldRenderer {
         spec.paramNames,
         spec.usesFeedback,
         spec.inputBuffers.length,
-        stateNames
+        stateNames,
+        frameUniformCount
       );
       if (!res.entry) {
         return { ok: false, error: `[pass ${spec.name}] ${res.error ?? 'compile error'}` };
@@ -744,6 +799,8 @@ export class WebGl2FieldRenderer {
     }
     this.activePasses = compiled;
     this.dryPassIndex = dryPassIndex;
+    this.cachedPartition = this.buildPostPassPartition(compiled, dryPassIndex);
+    this.activeBufNames = compiled.filter((p) => !p.spec.isMain).map((p) => p.spec.name);
     this.activeProgram = compiled[compiled.length - 1]?.cached ?? null;
     this.paramNames = [...(passes[passes.length - 1]?.paramNames ?? [])];
     this.stateNames = [...stateNames];
@@ -770,25 +827,58 @@ export class WebGl2FieldRenderer {
     return { shader };
   }
 
-  private bindCommonUniforms(locs: UniformLocations, u: GpuDrawUniforms): void {
+  private bindCommonUniforms(cached: CachedProgram, u: GpuDrawUniforms): void {
     const gl = this.gl!;
-    if (locs.res) gl.uniform2f(locs.res, u.width, u.height);
-    if (locs.time) gl.uniform1f(locs.time, u.time);
-    if (locs.fps) gl.uniform1f(locs.fps, u.fps);
-    if (locs.offsets) {
+    const locs = cached.uniforms;
+    const c = cached.uniformCache;
+    if (locs.res && (c.resW !== u.width || c.resH !== u.height)) {
+      c.resW = u.width; c.resH = u.height;
+      gl.uniform2f(locs.res, u.width, u.height);
+    }
+    if (locs.time && c.time !== u.time) {
+      c.time = u.time;
+      gl.uniform1f(locs.time, u.time);
+    }
+    if (locs.fps && c.fps !== u.fps) {
+      c.fps = u.fps;
+      gl.uniform1f(locs.fps, u.fps);
+    }
+    if (locs.offsets && (c.ox !== u.xOffset || c.oy !== u.yOffset || c.ot !== u.timeOffset || c.of !== u.frameOffset)) {
+      c.ox = u.xOffset; c.oy = u.yOffset; c.ot = u.timeOffset; c.of = u.frameOffset;
       gl.uniform4f(locs.offsets, u.xOffset, u.yOffset, u.timeOffset, u.frameOffset);
     }
-    if (locs.exposure) gl.uniform1f(locs.exposure, u.exposure);
-    if (locs.gamma) gl.uniform1f(locs.gamma, u.gamma);
-    if (locs.viewZoom) gl.uniform1f(locs.viewZoom, u.viewZoom ?? 1.0);
-    if (locs.viewCenter) {
-      gl.uniform2f(locs.viewCenter, u.viewCenterX ?? 0.0, u.viewCenterY ?? 0.0);
+    if (locs.exposure && c.exposure !== u.exposure) {
+      c.exposure = u.exposure;
+      gl.uniform1f(locs.exposure, u.exposure);
     }
-    if (locs.rms) gl.uniform1f(locs.rms, u.rms ?? 0.0);
-    if (locs.bass) gl.uniform1f(locs.bass, u.bass ?? 0.0);
-    if (locs.mid) gl.uniform1f(locs.mid, u.mid ?? 0.0);
-    if (locs.high) gl.uniform1f(locs.high, u.high ?? 0.0);
-    if (locs.hasUserTex) gl.uniform1f(locs.hasUserTex, this.hasUserImageFlag ? 1.0 : 0.0);
+    if (locs.gamma && c.gamma !== u.gamma) {
+      c.gamma = u.gamma;
+      gl.uniform1f(locs.gamma, u.gamma);
+    }
+    const vz = u.viewZoom ?? 1.0;
+    if (locs.viewZoom && c.viewZoom !== vz) {
+      c.viewZoom = vz;
+      gl.uniform1f(locs.viewZoom, vz);
+    }
+    const vcx = u.viewCenterX ?? 0.0;
+    const vcy = u.viewCenterY ?? 0.0;
+    if (locs.viewCenter && (c.vcx !== vcx || c.vcy !== vcy)) {
+      c.vcx = vcx; c.vcy = vcy;
+      gl.uniform2f(locs.viewCenter, vcx, vcy);
+    }
+    const rms = u.rms ?? 0.0;
+    if (locs.rms && c.rms !== rms) { c.rms = rms; gl.uniform1f(locs.rms, rms); }
+    const bass = u.bass ?? 0.0;
+    if (locs.bass && c.bass !== bass) { c.bass = bass; gl.uniform1f(locs.bass, bass); }
+    const mid = u.mid ?? 0.0;
+    if (locs.mid && c.mid !== mid) { c.mid = mid; gl.uniform1f(locs.mid, mid); }
+    const high = u.high ?? 0.0;
+    if (locs.high && c.high !== high) { c.high = high; gl.uniform1f(locs.high, high); }
+    const hut = this.hasUserImageFlag ? 1.0 : 0.0;
+    if (locs.hasUserTex && c.hasUserTex !== hut) {
+      c.hasUserTex = hut;
+      gl.uniform1f(locs.hasUserTex, hut);
+    }
     if (locs.userTex) {
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, this.hasUserImageFlag ? this.userTex : null);
@@ -809,7 +899,26 @@ export class WebGl2FieldRenderer {
     }
     for (let i = 0; i < this.paramNames.length; i++) {
       const loc = locs.params[i];
-      if (loc) gl.uniform1f(loc, u.params[this.paramNames[i]] ?? 0);
+      if (loc) {
+        const pv = u.params[this.paramNames[i]] ?? 0;
+        if (c.params[i] !== pv) {
+          c.params[i] = pv;
+          gl.uniform1f(loc, pv);
+        }
+      }
+    }
+    if (u.frameUniforms && locs.frameUniforms.length > 0) {
+      const len = Math.min(locs.frameUniforms.length, u.frameUniforms.length);
+      for (let i = 0; i < len; i++) {
+        const loc = locs.frameUniforms[i];
+        if (loc) {
+          const fv = u.frameUniforms[i];
+          if (c.frameUniforms[i] !== fv) {
+            c.frameUniforms[i] = fv;
+            gl.uniform1f(loc, fv);
+          }
+        }
+      }
     }
     if (this.stateNames.length > 0 && u.states) {
       for (const sn of this.stateNames) {
@@ -821,27 +930,39 @@ export class WebGl2FieldRenderer {
   }
 
   hasPostPasses(): boolean {
-    return Boolean(this.activePasses?.some((p) => Boolean(p.spec.postMeta?.isPost)));
+    return this.cachedPartition !== null;
   }
 
-  private getPostPassPartition(): {
-    prePasses: ActivePass[];
-    postPasses: ActivePass[];
-    maskNames: string[];
-  } | null {
-    if (!this.activePasses || this.activePasses.length === 0) return null;
-    if (!this.activePasses.some((p) => Boolean(p.spec.postMeta?.isPost))) return null;
+  private buildPostPassPartition(
+    passes: ActivePass[],
+    dryPassIndex: number
+  ): PostPassPartition | null {
+    if (passes.length === 0) return null;
+    if (!passes.some((p) => Boolean(p.spec.postMeta?.isPost))) return null;
     const dryIdx =
-      this.dryPassIndex >= 0 && this.dryPassIndex < this.activePasses.length
-        ? this.dryPassIndex
-        : this.activePasses.findIndex((p) => !p.spec.postMeta?.isPost && p.spec.name === 'main');
+      dryPassIndex >= 0 && dryPassIndex < passes.length
+        ? dryPassIndex
+        : passes.findIndex((p) => !p.spec.postMeta?.isPost && p.spec.name === 'main');
     const resolvedDryIdx = dryIdx >= 0 ? dryIdx : 0;
-    const prePasses = this.activePasses.slice(0, resolvedDryIdx + 1);
-    const postPasses = this.activePasses.slice(resolvedDryIdx + 1);
-    const maskNames = postPasses
-      .filter((p) => p.spec.postMeta?.passKind === 'mask' && p.spec.postMeta.maskName)
-      .map((p) => p.spec.postMeta!.maskName!);
-    return { prePasses, postPasses, maskNames };
+    const prePasses = passes.slice(0, resolvedDryIdx + 1);
+    const postPasses = passes.slice(resolvedDryIdx + 1);
+    const preNamedBufNames = prePasses.slice(0, -1).map((p) => p.spec.name);
+    const maskNames: string[] = [];
+    const maskIndexByName = new Map<string, number>();
+    let lastColorPassIdx = -1;
+    for (let i = 0; i < postPasses.length; i++) {
+      const meta = postPasses[i].spec.postMeta;
+      if (meta?.passKind === 'color') lastColorPassIdx = i;
+      if (meta?.passKind === 'mask' && meta.maskName) {
+        maskIndexByName.set(meta.maskName, maskNames.length);
+        maskNames.push(meta.maskName);
+      }
+    }
+    return { prePasses, postPasses, preNamedBufNames, maskNames, maskIndexByName, lastColorPassIdx };
+  }
+
+  private getPostPassPartition(): PostPassPartition | null {
+    return this.cachedPartition;
   }
 
   /**
@@ -858,7 +979,7 @@ export class WebGl2FieldRenderer {
       this.canvas.width = u.width;
       this.canvas.height = u.height;
     }
-    const namedBufNames = part.prePasses.slice(0, -1).map((p) => p.spec.name);
+    const namedBufNames = part.preNamedBufNames;
     if (namedBufNames.length > 0 && !this.ensureNamedBuffers(namedBufNames, u.width, u.height)) {
       return false;
     }
@@ -866,7 +987,8 @@ export class WebGl2FieldRenderer {
       return false;
     }
 
-    const writtenThisFrame = new Set<string>();
+    const writtenThisFrame = this.writtenBufScratch;
+    writtenThisFrame.clear();
     gl.bindVertexArray(this.vao);
     gl.viewport(0, 0, u.width, u.height);
 
@@ -904,7 +1026,7 @@ export class WebGl2FieldRenderer {
         }
       }
       gl.activeTexture(gl.TEXTURE0);
-      this.bindCommonUniforms(locs, u);
+      this.bindCommonUniforms(cached, u);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
       if (targetPair) {
@@ -939,12 +1061,8 @@ export class WebGl2FieldRenderer {
 
     const origTex = this.postColorTex[0]!;
     let readSlot = 0;
-    let lastColorPassIdx = -1;
-    for (let i = 0; i < part.postPasses.length; i++) {
-      if (part.postPasses[i].spec.postMeta?.passKind === 'color') lastColorPassIdx = i;
-    }
-    const maskIndexByName = new Map<string, number>();
-    part.maskNames.forEach((mn, idx) => maskIndexByName.set(mn, idx));
+    const lastColorPassIdx = part.lastColorPassIdx;
+    const maskIndexByName = part.maskIndexByName;
 
     gl.bindVertexArray(this.vao);
     gl.viewport(0, 0, u.width, u.height);
@@ -1007,7 +1125,7 @@ export class WebGl2FieldRenderer {
         }
       }
       gl.activeTexture(gl.TEXTURE0);
-      this.bindCommonUniforms(locs, u);
+      this.bindCommonUniforms(cached, u);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
       if (meta.passKind === 'color' && i !== lastColorPassIdx) {
@@ -1037,11 +1155,12 @@ export class WebGl2FieldRenderer {
       const part = this.getPostPassPartition();
       if (part) {
         if (u.skipPost) {
-          const namedBufNames = part.prePasses.slice(0, -1).map((p) => p.spec.name);
+          const namedBufNames = part.preNamedBufNames;
           if (namedBufNames.length > 0 && !this.ensureNamedBuffers(namedBufNames, u.width, u.height)) {
             return;
           }
-          const writtenThisFrame = new Set<string>();
+          const writtenThisFrame = this.writtenBufScratch;
+          writtenThisFrame.clear();
           gl.bindVertexArray(this.vao);
           gl.viewport(0, 0, u.width, u.height);
           for (let pi = 0; pi < part.prePasses.length; pi++) {
@@ -1075,7 +1194,7 @@ export class WebGl2FieldRenderer {
               }
             }
             gl.activeTexture(gl.TEXTURE0);
-            this.bindCommonUniforms(locs, u);
+            this.bindCommonUniforms(cached, u);
             gl.drawArrays(gl.TRIANGLES, 0, 3);
             if (targetPair) {
               writtenThisFrame.add(spec.name);
@@ -1101,11 +1220,12 @@ export class WebGl2FieldRenderer {
         return;
       }
 
-      const bufNames = this.activePasses.filter((p) => !p.spec.isMain).map((p) => p.spec.name);
+      const bufNames = this.activeBufNames;
       if (bufNames.length > 0 && !this.ensureNamedBuffers(bufNames, u.width, u.height)) {
         return;
       }
-      const writtenThisFrame = new Set<string>();
+      const writtenThisFrame = this.writtenBufScratch;
+      writtenThisFrame.clear();
       gl.bindVertexArray(this.vao);
       gl.viewport(0, 0, u.width, u.height);
 
@@ -1144,7 +1264,7 @@ export class WebGl2FieldRenderer {
           }
         }
         gl.activeTexture(gl.TEXTURE0);
-        this.bindCommonUniforms(locs, u);
+        this.bindCommonUniforms(cached, u);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
 
         if (targetPair) {
@@ -1187,7 +1307,7 @@ export class WebGl2FieldRenderer {
     }
 
     gl.viewport(0, 0, u.width, u.height);
-    this.bindCommonUniforms(locs, u);
+    this.bindCommonUniforms(active, u);
 
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
@@ -1223,6 +1343,8 @@ export class WebGl2FieldRenderer {
     this.disposeAsciiTextures();
     this.disposeKernelTextures();
     this.activePasses = null;
+    this.cachedPartition = null;
+    this.activeBufNames = [];
     this.dryPassIndex = -1;
     if (this.userTex) {
       gl.deleteTexture(this.userTex);

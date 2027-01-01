@@ -1650,6 +1650,9 @@ export function parseMsls(
       } else if (key === 'clamp') {
         const val = parseValueToken().toLowerCase();
         render.clampOutput = val !== 'false' && val !== '0' && val !== 'off';
+      } else if (key === 'fast_math' || key === 'fastmath') {
+        const val = parseValueToken().toLowerCase();
+        render.fastMath = val !== 'false' && val !== '0' && val !== 'off';
       } else if (key === 'targets' || key === 'output' || key === 'channels') {
         const list: string[] = [];
         list.push(parseValueToken());
@@ -2083,6 +2086,7 @@ export function serializeMsls(program: FbmslProgram): string {
   if (r.disp && r.disp.length > 0) lines.push(`  disp: ${r.disp.join(' ')};`);
   if (r.gamma !== 1.0) lines.push(`  gamma: ${r.gamma};`);
   if (r.exposure !== 1.0) lines.push(`  exposure: ${r.exposure};`);
+  if (r.fastMath) lines.push(`  fast_math: true;`);
   lines.push(`  clamp: ${r.clampOutput};`);
   lines.push('}');
 

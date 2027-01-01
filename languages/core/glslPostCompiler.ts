@@ -84,17 +84,20 @@ function edgeModeCode(expr: FbmslExpr | undefined): number {
   return 0; // clamp
 }
 
-const POST_HELPERS = `
-float fb_clamp01(float v) { return clamp(v, 0.0, 1.0); }
-float fb_div(float a, float b) { return abs(b) < 1e-12 ? 0.0 : a / b; }
-float fb_mod(float a, float b) {
+const POST_HELPER_DEFS: Record<string, { code: string; deps?: string[] }> = {
+  fb_clamp01: { code: 'float fb_clamp01(float v) { return clamp(v, 0.0, 1.0); }' },
+  fb_div: { code: 'float fb_div(float a, float b) { return abs(b) < 1e-12 ? 0.0 : a / b; }' },
+  fb_mod: {
+    code: `float fb_mod(float a, float b) {
   float ab = abs(b);
   if (ab < 1e-12) return 0.0;
   float r = mod(a, ab);
   if (r < 0.0) r += ab;
   return r >= ab ? 0.0 : r;
-}
-float fb_pow(float a, float b) {
+}`,
+  },
+  fb_pow: {
+    code: `float fb_pow(float a, float b) {
   if (a == 0.0) return b == 0.0 ? 1.0 : 0.0;
   if (a < 0.0) {
     float rb = floor(b + 0.5);
@@ -105,35 +108,39 @@ float fb_pow(float a, float b) {
     return 0.0;
   }
   return pow(a, b);
-}
-float fb_smoothstep(float e0, float e1, float x) {
+}`,
+  },
+  fb_smoothstep: {
+    code: `float fb_smoothstep(float e0, float e1, float x) {
   if (e0 == e1) return x < e0 ? 0.0 : 1.0;
   float u = clamp((x - e0) / (e1 - e0), 0.0, 1.0);
   return u * u * (3.0 - 2.0 * u);
-}
-float fb_luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
-float fb_luma(float r, float g, float b) { return 0.2126 * r + 0.7152 * g + 0.0722 * b; }
-float fb_saturate(float x, float d) { float dd = max(0.1, d); float n = tanh(dd); return n > 1e-6 ? tanh(x * dd) / n : x; }
-float fb_limiter(float x, float c) {
+}`,
+  },
+  fb_luma: {
+    code: `float fb_luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+float fb_luma(float r, float g, float b) { return 0.2126 * r + 0.7152 * g + 0.0722 * b; }`,
+  },
+  fb_saturate: {
+    code: 'float fb_saturate(float x, float d) { float dd = max(0.1, d); float n = tanh(dd); return n > 1e-6 ? tanh(x * dd) / n : x; }',
+  },
+  fb_limiter: {
+    code: `float fb_limiter(float x, float c) {
   float cc = clamp(c, 0.05, 1.0);
   if (abs(x) <= cc) return x;
   return sign(x) * (cc + (1.0 - cc) * tanh((abs(x) - cc) / max(0.05, 1.0 - cc)));
-}
-vec3 fb_hsv_to_rgb(float h, float s, float v) {
-  float hh = fb_mod(h, 1.0) * 6.0;
-  float ss = fb_clamp01(s);
-  float c = v * ss;
-  float x = c * (1.0 - abs(mod(hh, 2.0) - 1.0));
-  float m = v - c;
-  vec3 rgb = hh < 1.0 ? vec3(c, x, 0.0)
-    : hh < 2.0 ? vec3(x, c, 0.0)
-    : hh < 3.0 ? vec3(0.0, c, x)
-    : hh < 4.0 ? vec3(0.0, x, c)
-    : hh < 5.0 ? vec3(x, 0.0, c)
-    : vec3(c, 0.0, x);
-  return clamp(rgb + m, 0.0, 1.0);
-}
-vec3 fb_rgb_to_hsv(vec3 c) {
+}`,
+  },
+  fb_hsv_to_rgb: {
+    code: `vec3 fb_hsv_to_rgb(float h, float s, float v) {
+  float hue = fract(h);
+  float sat = clamp(s, 0.0, 1.0);
+  vec3 k = clamp(abs(mod(hue * 6.0 + vec3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0);
+  return clamp(v * mix(vec3(1.0), k, sat), 0.0, 1.0);
+}`,
+  },
+  fb_rgb_to_hsv: {
+    code: `vec3 fb_rgb_to_hsv(vec3 c) {
   float mx = max(c.r, max(c.g, c.b));
   float mn = min(c.r, min(c.g, c.b));
   float d = mx - mn;
@@ -146,23 +153,20 @@ vec3 fb_rgb_to_hsv(vec3 c) {
     h /= 6.0;
   }
   return vec3(h, s, mx);
-}
-vec3 fb_hsl_to_rgb(float h, float s, float l) {
-  float hh = fb_mod(h, 1.0) * 6.0;
-  float ss = fb_clamp01(s);
-  float ll = fb_clamp01(l);
+}`,
+  },
+  fb_hsl_to_rgb: {
+    code: `vec3 fb_hsl_to_rgb(float h, float s, float l) {
+  float hue = fract(h);
+  float ss = clamp(s, 0.0, 1.0);
+  float ll = clamp(l, 0.0, 1.0);
   float c = (1.0 - abs(2.0 * ll - 1.0)) * ss;
-  float x = c * (1.0 - abs(mod(hh, 2.0) - 1.0));
-  float m = ll - 0.5 * c;
-  vec3 rgb = hh < 1.0 ? vec3(c, x, 0.0)
-    : hh < 2.0 ? vec3(x, c, 0.0)
-    : hh < 3.0 ? vec3(0.0, c, x)
-    : hh < 4.0 ? vec3(0.0, x, c)
-    : hh < 5.0 ? vec3(x, 0.0, c)
-    : vec3(c, 0.0, x);
-  return clamp(rgb + m, 0.0, 1.0);
-}
-vec3 fb_rgb_to_hsl(vec3 c) {
+  vec3 k = clamp(abs(mod(hue * 6.0 + vec3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0);
+  return clamp(ll + c * (k - 0.5), 0.0, 1.0);
+}`,
+  },
+  fb_rgb_to_hsl: {
+    code: `vec3 fb_rgb_to_hsl(vec3 c) {
   float mx = max(c.r, max(c.g, c.b));
   float mn = min(c.r, min(c.g, c.b));
   float l = (mx + mn) * 0.5;
@@ -174,24 +178,35 @@ vec3 fb_rgb_to_hsl(vec3 c) {
   else if (mx == c.g) h = (c.b - c.r) / d + 2.0;
   else h = (c.r - c.g) / d + 4.0;
   return vec3(h / 6.0, s, l);
-}
-vec3 fb_yuv_to_rgb(float y, float u, float v) {
+}`,
+  },
+  fb_yuv_to_rgb: {
+    code: `vec3 fb_yuv_to_rgb(float y, float u, float v) {
   return clamp(vec3(y + 1.13983 * v, y - 0.39465 * u - 0.58060 * v, y + 2.03211 * u), 0.0, 1.0);
-}
-vec3 fb_rgb_to_yuv(vec3 c) {
+}`,
+  },
+  fb_rgb_to_yuv: {
+    code: `vec3 fb_rgb_to_yuv(vec3 c) {
   float y = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
   return vec3(y, (c.b - y) * 0.493, (c.r - y) * 0.877);
-}
-vec3 fb_cmyk_to_rgb(float c, float m, float y, float k) {
-  return clamp(vec3((1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k)), 0.0, 1.0);
-}
-vec4 fb_rgb_to_cmyk(vec3 c) {
+}`,
+  },
+  fb_cmyk_to_rgb: {
+    code: `vec3 fb_cmyk_to_rgb(float c, float m, float y, float k) {
+  float ik = 1.0 - k;
+  return clamp(vec3((1.0 - c) * ik, (1.0 - m) * ik, (1.0 - y) * ik), 0.0, 1.0);
+}`,
+  },
+  fb_rgb_to_cmyk: {
+    code: `vec4 fb_rgb_to_cmyk(vec3 c) {
   float k = 1.0 - max(c.r, max(c.g, c.b));
   if (k >= 0.9999) return vec4(0.0, 0.0, 0.0, 1.0);
   float d = 1.0 - k;
   return vec4((1.0 - c.r - k) / d, (1.0 - c.g - k) / d, (1.0 - c.b - k) / d, k);
-}
-vec4 fb_sample_edge(sampler2D tex, vec2 uv, int mode) {
+}`,
+  },
+  fb_sample_edge: {
+    code: `vec4 fb_sample_edge(sampler2D tex, vec2 uv, int mode) {
   if (mode == 3) {
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec4(0.0);
     return texture(tex, uv);
@@ -202,8 +217,11 @@ vec4 fb_sample_edge(sampler2D tex, vec2 uv, int mode) {
     return texture(tex, mix(m, 2.0 - m, step(1.0, m)));
   }
   return texture(tex, clamp(uv, 0.0, 1.0));
-}
-float fb_edge_mag(sampler2D tex, vec2 uv, vec2 texel) {
+}`,
+  },
+  fb_edge_mag: {
+    deps: ['fb_luma'],
+    code: `float fb_edge_mag(sampler2D tex, vec2 uv, vec2 texel) {
   float tl = fb_luma(texture(tex, clamp(uv + vec2(-texel.x, texel.y), 0.0, 1.0)).rgb);
   float tc = fb_luma(texture(tex, clamp(uv + vec2(0.0, texel.y), 0.0, 1.0)).rgb);
   float tr = fb_luma(texture(tex, clamp(uv + vec2(texel.x, texel.y), 0.0, 1.0)).rgb);
@@ -215,75 +233,88 @@ float fb_edge_mag(sampler2D tex, vec2 uv, vec2 texel) {
   float gx = -tl + tr - 2.0 * ml + 2.0 * mr - bl + br;
   float gy = -tl - 2.0 * tc - tr + bl + 2.0 * bc + br;
   return clamp(sqrt(gx * gx + gy * gy), 0.0, 1.0);
-}
-float fb_ascii_sample(sampler2D atlas, float glyphCount, float val, float cellSize, vec2 fragPx, vec2 res, float inv) {
+}`,
+  },
+  fb_ascii_sample: {
+    code: `float fb_ascii_sample(sampler2D atlas, float glyphCount, float val, float cellSize, vec2 fragPx, vec2 res, float inv) {
   float t = clamp(val, 0.0, 1.0);
   if (inv > 0.5) t = 1.0 - t;
   float gi = clamp(floor(t * (glyphCount - 1.0) + 0.5), 0.0, glyphCount - 1.0);
   float rawCs = (cellSize > 0.0 && cellSize < 1.0) ? cellSize * min(res.x, res.y) : cellSize;
   float cs = clamp(rawCs, 2.0, 256.0);
   vec2 cell = fract(fragPx / cs);
-  // Flip Y because atlas row 0 is top of glyph while fragPx.y increases upward
   vec2 auv = vec2((gi + clamp(cell.x, 0.01, 0.99)) / max(glyphCount, 1.0), clamp(1.0 - cell.y, 0.01, 0.99));
   return texture(atlas, auv).r;
-}
-float fb_ascii_sample_at(sampler2D atlas, float glyphCount, float val, float cellSize, float au, float av, vec2 res, float inv) {
+}`,
+  },
+  fb_ascii_sample_at: {
+    deps: ['fb_ascii_sample'],
+    code: `float fb_ascii_sample_at(sampler2D atlas, float glyphCount, float val, float cellSize, float au, float av, vec2 res, float inv) {
   return fb_ascii_sample(atlas, glyphCount, val, cellSize, vec2(au * res.x, (1.0 - av) * res.y), res, inv);
-}
-float fb_bayer4(ivec2 px) {
-  int idx = (px.y & 3) * 4 + (px.x & 3);
-  if (idx == 0) return 0.0 / 16.0;
-  if (idx == 1) return 8.0 / 16.0;
-  if (idx == 2) return 2.0 / 16.0;
-  if (idx == 3) return 10.0 / 16.0;
-  if (idx == 4) return 12.0 / 16.0;
-  if (idx == 5) return 4.0 / 16.0;
-  if (idx == 6) return 14.0 / 16.0;
-  if (idx == 7) return 6.0 / 16.0;
-  if (idx == 8) return 3.0 / 16.0;
-  if (idx == 9) return 11.0 / 16.0;
-  if (idx == 10) return 1.0 / 16.0;
-  if (idx == 11) return 9.0 / 16.0;
-  if (idx == 12) return 15.0 / 16.0;
-  if (idx == 13) return 7.0 / 16.0;
-  if (idx == 14) return 13.0 / 16.0;
-  return 5.0 / 16.0;
-}
-float fb_blue_noise(vec2 px) {
+}`,
+  },
+  fb_bayer4: {
+    code: `float fb_bayer4(ivec2 px) {
+  const float m[16] = float[16](
+    0.0, 0.5, 0.125, 0.625,
+    0.75, 0.25, 0.875, 0.375,
+    0.1875, 0.6875, 0.0625, 0.5625,
+    0.9375, 0.4375, 0.8125, 0.3125
+  );
+  return m[(px.y & 3) * 4 + (px.x & 3)];
+}`,
+  },
+  fb_blue_noise: {
+    code: `float fb_blue_noise(vec2 px) {
   return fract(52.9829189 * fract(dot(floor(px), vec2(0.06711056, 0.00583715))));
-}
-vec4 fb_dither_apply(vec4 c, float levels, float strength, float threshold) {
+}`,
+  },
+  fb_dither_apply: {
+    code: `vec4 fb_dither_apply(vec4 c, float levels, float strength, float threshold) {
   float lv = max(2.0, floor(levels + 0.5));
   float st = clamp(strength, 0.0, 2.0);
   float offset = (threshold - 0.5) * (st / (lv - 1.0));
   vec3 q = floor(clamp(c.rgb + offset, 0.0, 1.0) * (lv - 1.0) + 0.5) / (lv - 1.0);
   return vec4(q, c.a);
-}
-vec4 fb_grad_map2(vec4 c, vec3 c0, vec3 c1) {
+}`,
+  },
+  fb_grad_map2: {
+    deps: ['fb_luma'],
+    code: `vec4 fb_grad_map2(vec4 c, vec3 c0, vec3 c1) {
   float t = clamp(fb_luma(c.rgb), 0.0, 1.0);
   return vec4(mix(c0, c1, t), c.a);
-}
-vec4 fb_grad_map3(vec4 c, vec3 c0, vec3 c1, vec3 c2) {
+}`,
+  },
+  fb_grad_map3: {
+    deps: ['fb_luma'],
+    code: `vec4 fb_grad_map3(vec4 c, vec3 c0, vec3 c1, vec3 c2) {
   float t = clamp(fb_luma(c.rgb), 0.0, 1.0);
   vec3 col = t < 0.5 ? mix(c0, c1, t * 2.0) : mix(c1, c2, (t - 0.5) * 2.0);
   return vec4(col, c.a);
-}
-vec4 fb_grad_map4(vec4 c, vec3 c0, vec3 c1, vec3 c2, vec3 c3) {
+}`,
+  },
+  fb_grad_map4: {
+    deps: ['fb_luma'],
+    code: `vec4 fb_grad_map4(vec4 c, vec3 c0, vec3 c1, vec3 c2, vec3 c3) {
   float t = clamp(fb_luma(c.rgb), 0.0, 1.0) * 3.0;
   vec3 col = t < 1.0 ? mix(c0, c1, t)
     : t < 2.0 ? mix(c1, c2, t - 1.0)
     : mix(c2, c3, t - 2.0);
   return vec4(col, c.a);
-}
-vec4 fb_chroma_ab(sampler2D tex, vec2 uv, vec2 res, float amount, float angle) {
+}`,
+  },
+  fb_chroma_ab: {
+    code: `vec4 fb_chroma_ab(sampler2D tex, vec2 uv, vec2 res, float amount, float angle) {
   float scale = (abs(amount) > 0.0 && abs(amount) < 0.25) ? amount * min(res.x, res.y) : amount;
   vec2 dir = vec2(cos(angle), sin(angle)) * (scale / max(res, 1.0));
   float r = texture(tex, clamp(uv + dir, 0.0, 1.0)).r;
   vec4 c = texture(tex, clamp(uv, 0.0, 1.0));
   float b = texture(tex, clamp(uv - dir, 0.0, 1.0)).b;
   return vec4(r, c.g, b, c.a);
-}
-vec4 fb_morph_1d(sampler2D tex, vec2 uv, vec2 texel, int radius, bool isMax, bool horizontal) {
+}`,
+  },
+  fb_morph_1d: {
+    code: `vec4 fb_morph_1d(sampler2D tex, vec2 uv, vec2 texel, int radius, bool isMax, bool horizontal) {
   int r = clamp(radius, 1, 8);
   vec4 acc = texture(tex, clamp(uv, 0.0, 1.0));
   vec3 best = acc.rgb;
@@ -295,8 +326,10 @@ vec4 fb_morph_1d(sampler2D tex, vec2 uv, vec2 texel, int radius, bool isMax, boo
     best = isMax ? max(best, max(a, b)) : min(best, min(a, b));
   }
   return vec4(best, acc.a);
-}
-vec4 fb_morph_2d(sampler2D tex, vec2 uv, vec2 texel, int radius, bool isMax) {
+}`,
+  },
+  fb_morph_2d: {
+    code: `vec4 fb_morph_2d(sampler2D tex, vec2 uv, vec2 texel, int radius, bool isMax) {
   int r = clamp(radius, 1, 8);
   vec4 acc = texture(tex, clamp(uv, 0.0, 1.0));
   vec3 best = acc.rgb;
@@ -310,8 +343,10 @@ vec4 fb_morph_2d(sampler2D tex, vec2 uv, vec2 texel, int radius, bool isMax) {
     }
   }
   return vec4(best, acc.a);
-}
-float fb_med9(float v[9]) {
+}`,
+  },
+  fb_med9: {
+    code: `float fb_med9(float v[9]) {
   for (int i = 0; i < 5; i++) {
     int minIdx = i;
     for (int j = i + 1; j < 9; j++) {
@@ -320,8 +355,11 @@ float fb_med9(float v[9]) {
     float tmp = v[i]; v[i] = v[minIdx]; v[minIdx] = tmp;
   }
   return v[4];
-}
-vec4 fb_median3(sampler2D tex, vec2 uv, vec2 texel) {
+}`,
+  },
+  fb_median3: {
+    deps: ['fb_med9'],
+    code: `vec4 fb_median3(sampler2D tex, vec2 uv, vec2 texel) {
   float rr[9]; float gg[9]; float bb[9];
   int k = 0;
   for (int dy = -1; dy <= 1; dy++) {
@@ -331,8 +369,10 @@ vec4 fb_median3(sampler2D tex, vec2 uv, vec2 texel) {
     }
   }
   return vec4(fb_med9(rr), fb_med9(gg), fb_med9(bb), texture(tex, clamp(uv, 0.0, 1.0)).a);
-}
-float fb_med25(float v[25]) {
+}`,
+  },
+  fb_med25: {
+    code: `float fb_med25(float v[25]) {
   for (int i = 0; i < 13; i++) {
     int minIdx = i;
     for (int j = i + 1; j < 25; j++) {
@@ -341,8 +381,11 @@ float fb_med25(float v[25]) {
     float tmp = v[i]; v[i] = v[minIdx]; v[minIdx] = tmp;
   }
   return v[12];
-}
-vec4 fb_median5(sampler2D tex, vec2 uv, vec2 texel) {
+}`,
+  },
+  fb_median5: {
+    deps: ['fb_med25'],
+    code: `vec4 fb_median5(sampler2D tex, vec2 uv, vec2 texel) {
   float rr[25]; float gg[25]; float bb[25];
   int k = 0;
   for (int dy = -2; dy <= 2; dy++) {
@@ -352,8 +395,10 @@ vec4 fb_median5(sampler2D tex, vec2 uv, vec2 texel) {
     }
   }
   return vec4(fb_med25(rr), fb_med25(gg), fb_med25(bb), texture(tex, clamp(uv, 0.0, 1.0)).a);
-}
-vec4 fb_bilateral(sampler2D tex, vec2 uv, vec2 texel, int radius, float sigmaSpace, float sigmaColor) {
+}`,
+  },
+  fb_bilateral: {
+    code: `vec4 fb_bilateral(sampler2D tex, vec2 uv, vec2 texel, int radius, float sigmaSpace, float sigmaColor) {
   int r = clamp(radius, 1, 4);
   float ss = max(0.2, sigmaSpace);
   float sc = max(0.02, sigmaColor);
@@ -375,8 +420,10 @@ vec4 fb_bilateral(sampler2D tex, vec2 uv, vec2 texel, int radius, float sigmaSpa
     }
   }
   return vec4(wsum > 1e-6 ? acc / wsum : center.rgb, center.a);
-}
-vec3 fb_spectrum(float nm) {
+}`,
+  },
+  fb_spectrum: {
+    code: `vec3 fb_spectrum(float nm) {
   float w = clamp(nm, 380.0, 780.0);
   float r = 0.0; float g = 0.0; float b = 0.0;
   if (w < 440.0) { r = -(w - 440.0) / 60.0; b = 1.0; }
@@ -389,8 +436,10 @@ vec3 fb_spectrum(float nm) {
   if (w < 420.0) att = 0.3 + 0.7 * (w - 380.0) / 40.0;
   else if (w > 700.0) att = 0.3 + 0.7 * (780.0 - w) / 80.0;
   return pow(clamp(vec3(r, g, b) * att, 0.0, 1.0), vec3(0.8));
-}
-vec3 fb_thin_film(float thicknessNm, float cosTheta, float ior) {
+}`,
+  },
+  fb_thin_film: {
+    code: `vec3 fb_thin_film(float thicknessNm, float cosTheta, float ior) {
   float c = clamp(abs(cosTheta), 0.0, 1.0);
   float n = max(1.0, ior);
   float sin2 = max(0.0, 1.0 - c * c) / (n * n);
@@ -401,26 +450,36 @@ vec3 fb_thin_film(float thicknessNm, float cosTheta, float ior) {
     0.5 - 0.5 * cos(6.28318530718 * opd / 532.0),
     0.5 - 0.5 * cos(6.28318530718 * opd / 450.0)
   );
-}
-float fb_fresnel(float cosTheta, float f0) {
+}`,
+  },
+  fb_fresnel: {
+    code: `float fb_fresnel(float cosTheta, float f0) {
   float c = clamp(cosTheta, 0.0, 1.0);
   float f = clamp(f0, 0.0, 1.0);
-  return f + (1.0 - f) * pow(1.0 - c, 5.0);
-}
-float fb_caustics(float x, float y, float t, float scale) {
+  float m = 1.0 - c;
+  float m2 = m * m;
+  return f + (1.0 - f) * m2 * m2 * m;
+}`,
+  },
+  fb_caustics: {
+    code: `float fb_caustics(float x, float y, float t, float scale) {
   float s = scale > 0.0 ? scale : 2.0;
   float px = x * s; float py = y * s; float acc = 0.0;
   for (int i = 1; i <= 3; i++) {
     float fi = float(i);
     float nx = px + 0.65 * sin(py * 1.7 + t * (0.9 + fi * 0.2));
     float ny = py + 0.65 * cos(px * 1.7 - t * (0.7 + fi * 0.15));
-    float v = abs(sin(nx + ny));
-    acc += pow(1.0 - v, 4.0) / fi;
+    float v = 1.0 - abs(sin(nx + ny));
+    float v2 = v * v;
+    acc += (v2 * v2) / fi;
     px = nx * 1.32; py = ny * 1.32;
   }
   return clamp(acc * 0.85, 0.0, 1.0);
-}
-vec4 fb_dispersion(sampler2D tex, vec2 uv, vec2 res, float amount, float angle) {
+}`,
+  },
+  fb_dispersion: {
+    deps: ['fb_spectrum'],
+    code: `vec4 fb_dispersion(sampler2D tex, vec2 uv, vec2 res, float amount, float angle) {
   float scale = amount * min(res.x, res.y);
   vec2 dir = vec2(cos(angle), sin(angle)) * (scale / max(res, vec2(1.0)));
   vec3 acc = vec3(0.0); vec3 wsum = vec3(0.0);
@@ -432,15 +491,20 @@ vec4 fb_dispersion(sampler2D tex, vec2 uv, vec2 res, float amount, float angle) 
     acc += s * w; wsum += w;
   }
   return vec4(acc / max(wsum, vec3(1e-5)), texture(tex, clamp(uv, 0.0, 1.0)).a);
-}
-vec4 fb_refract_post(sampler2D tex, sampler2D htex, vec2 uv, vec2 res, float strength) {
+}`,
+  },
+  fb_refract_post: {
+    deps: ['fb_luma'],
+    code: `vec4 fb_refract_post(sampler2D tex, sampler2D htex, vec2 uv, vec2 res, float strength) {
   vec2 tx = 1.0 / max(res, vec2(1.0));
   float gx = fb_luma(texture(htex, clamp(uv + vec2(tx.x, 0.0), 0.0, 1.0)).rgb) - fb_luma(texture(htex, clamp(uv - vec2(tx.x, 0.0), 0.0, 1.0)).rgb);
   float gy = fb_luma(texture(htex, clamp(uv + vec2(0.0, tx.y), 0.0, 1.0)).rgb) - fb_luma(texture(htex, clamp(uv - vec2(0.0, tx.y), 0.0, 1.0)).rgb);
   vec2 off = -vec2(gx, gy) * strength * 2.5 * min(res.x, res.y) * tx;
   return texture(tex, clamp(uv + off, 0.0, 1.0));
-}
-vec4 fb_bokeh(sampler2D tex, vec2 uv, vec2 res, float radius, float blades) {
+}`,
+  },
+  fb_bokeh: {
+    code: `vec4 fb_bokeh(sampler2D tex, vec2 uv, vec2 res, float radius, float blades) {
   int r = int(clamp(floor(radius + 0.5), 1.0, 8.0));
   float nb = clamp(floor(blades + 0.5), 3.0, 12.0);
   float sector = 6.28318530718 / nb;
@@ -464,16 +528,21 @@ vec4 fb_bokeh(sampler2D tex, vec2 uv, vec2 res, float radius, float blades) {
     }
   }
   return vec4(acc / max(cnt, 1.0), texture(tex, clamp(uv, 0.0, 1.0)).a);
-}
-float fb_ht_dot(vec2 px, float cell, float deg, float ink) {
+}`,
+  },
+  fb_ht_dot: {
+    code: `float fb_ht_dot(vec2 px, float cell, float deg, float ink) {
   float a = deg * 0.0174532925;
   float ca = cos(a); float sa = sin(a);
   vec2 rot = vec2(px.x * ca - px.y * sa, px.x * sa + px.y * ca) / max(cell, 2.0);
   vec2 f = fract(rot) - 0.5;
   float rad = sqrt(clamp(ink, 0.0, 1.0)) * 0.55;
   return length(f) <= rad ? 1.0 : 0.0;
-}
-vec4 fb_halftone_cmyk(sampler2D tex, vec2 uv, vec2 fragPx, float cell, float baseDeg) {
+}`,
+  },
+  fb_halftone_cmyk: {
+    deps: ['fb_rgb_to_cmyk', 'fb_ht_dot'],
+    code: `vec4 fb_halftone_cmyk(sampler2D tex, vec2 uv, vec2 fragPx, float cell, float baseDeg) {
   vec4 c = texture(tex, clamp(uv, 0.0, 1.0));
   vec4 k4 = fb_rgb_to_cmyk(clamp(c.rgb, 0.0, 1.0));
   float dc = fb_ht_dot(fragPx, cell, 15.0 + baseDeg, k4.x);
@@ -481,8 +550,35 @@ vec4 fb_halftone_cmyk(sampler2D tex, vec2 uv, vec2 fragPx, float cell, float bas
   float dy = fb_ht_dot(fragPx, cell, 0.0 + baseDeg, k4.z);
   float dk = fb_ht_dot(fragPx, cell, 45.0 + baseDeg, k4.w);
   return vec4(vec3(1.0 - dc, 1.0 - dm, 1.0 - dy) * (1.0 - dk), c.a);
+}`,
+  },
+};
+
+function emitUsedPostHelpers(src: string): string {
+  const needed = new Set<string>();
+  const requireFn = (name: string) => {
+    if (needed.has(name)) return;
+    const def = POST_HELPER_DEFS[name];
+    if (!def) return;
+    needed.add(name);
+    def.deps?.forEach(requireFn);
+  };
+  for (const name of Object.keys(POST_HELPER_DEFS)) {
+    if (src.includes(`${name}(`)) requireFn(name);
+  }
+  const emitted = new Set<string>();
+  const out: string[] = [];
+  const emitFn = (name: string) => {
+    if (emitted.has(name) || !needed.has(name)) return;
+    const def = POST_HELPER_DEFS[name];
+    if (!def) return;
+    def.deps?.forEach(emitFn);
+    emitted.add(name);
+    out.push(def.code);
+  };
+  for (const name of Object.keys(POST_HELPER_DEFS)) emitFn(name);
+  return out.join('\n');
 }
-`;
 
 /**
  * Generates an inline GLSL function computing a convolution over `texName`.
@@ -652,6 +748,65 @@ function exprIsVecLike(expr: FbmslExpr, vecVars: Set<string>): boolean {
   return false;
 }
 
+const SPATIAL_POST_FNS = new Set([
+  'blur', 'motion_blur', 'convolve', 'convolve_x', 'convolve_y', 'convolve_luma',
+  'dilate', 'erode', 'dilate_x', 'dilate_y', 'erode_x', 'erode_y',
+  'median', 'bilateral', 'edge_mag', 'chroma_ab', 'dispersion',
+  'refract_post', 'bokeh', 'halftone_cmyk', 'ascii_mask', 'ascii_mask_at',
+]);
+
+function exprUsesSpatialPostOp(expr: FbmslExpr | undefined): boolean {
+  if (!expr) return false;
+  switch (expr.type) {
+    case 'call':
+      if (SPATIAL_POST_FNS.has(expr.name)) return true;
+      return expr.args.some(exprUsesSpatialPostOp);
+    case 'unary':
+      return exprUsesSpatialPostOp(expr.operand);
+    case 'binary':
+      return exprUsesSpatialPostOp(expr.left) || exprUsesSpatialPostOp(expr.right);
+    case 'ternary':
+      return exprUsesSpatialPostOp(expr.condition) || exprUsesSpatialPostOp(expr.consequent) || exprUsesSpatialPostOp(expr.alternate);
+    case 'array':
+      return expr.elements.some(exprUsesSpatialPostOp);
+    case 'index':
+      return exprUsesSpatialPostOp(expr.target) || exprUsesSpatialPostOp(expr.index);
+    case 'member':
+      return exprUsesSpatialPostOp(expr.object);
+    case 'compose':
+      return expr.steps.some((s) => exprUsesSpatialPostOp(s.expr));
+    default:
+      return false;
+  }
+}
+
+function opsArePointwise(ops: FbmslOperation[]): boolean {
+  for (const op of ops) {
+    if (op.kind === 'kernel') return false;
+    if (op.kind === 'if') {
+      if (op.branches?.some((br) => exprUsesSpatialPostOp(br.condition) || !opsArePointwise(br.body))) return false;
+      if (op.elseBody && !opsArePointwise(op.elseBody)) return false;
+      continue;
+    }
+    if (op.kind === 'for') {
+      if (op.body && !opsArePointwise(op.body)) return false;
+      continue;
+    }
+    if (op.kind !== 'break' && op.kind !== 'continue') {
+      if (exprUsesSpatialPostOp(op.expr)) return false;
+    }
+  }
+  return true;
+}
+
+interface PostStageBundle {
+  name: string;
+  ops: FbmslOperation[];
+  maskExpr?: FbmslExpr;
+  maskMode: 'blend' | 'isolate';
+  channels?: string[];
+}
+
 export function compilePostGlslPasses(
   program: FbmslProgram,
   paramNames: string[]
@@ -661,6 +816,7 @@ export function compilePostGlslPasses(
     return { hasVisualPost: false, passes: [], asciiAtlases: [], kernelTextures: [] };
   }
 
+  const fastMath = Boolean(program.render.fastMath);
   const cs = program.init.identity.colorSpace.toUpperCase();
   const paramUniformMap = new Map<string, string>();
   paramNames.forEach((n, idx) => paramUniformMap.set(n, `u_p${idx}`));
@@ -717,7 +873,8 @@ export function compilePostGlslPasses(
     maskExpr: FbmslExpr | undefined,
     maskMode: 'blend' | 'isolate',
     channels: string[] | undefined,
-    isFinalPass: boolean
+    isFinalPass: boolean,
+    fusedStages?: PostStageBundle[]
   ): GlslPostPassSpec => {
     const convFns: string[] = [];
     let convIdx = 0;
@@ -727,9 +884,9 @@ export function compilePostGlslPasses(
     let readsOrig = false;
     let usesAudioReactive = false;
 
-    const declaredScalars = new Set<string>();
-    const declaredVecs = new Set<string>();
-    const declaredSet = new Set<string>();
+    let declaredScalars = new Set<string>();
+    let declaredVecs = new Set<string>();
+    let declaredSet = new Set<string>();
     const bodyLines: string[] = [];
 
     const maskUniformIndex = (name: string): number => {
@@ -818,9 +975,19 @@ export function compilePostGlslPasses(
             if (expr.op === '+') return `vec4(${lRgb} + ${rRgb}, ${aSrc})`;
             if (expr.op === '-') return `vec4(${lRgb} - ${rRgb}, ${aSrc})`;
             if (expr.op === '*') return `vec4(${lRgb} * ${rRgb}, ${aSrc})`;
-            if (expr.op === '/') return `vec4(vec3(fb_div(${lRgb}.r, ${rRgb}.r), fb_div(${lRgb}.g, ${rRgb}.g), fb_div(${lRgb}.b, ${rRgb}.b)), ${aSrc})`;
-            if (expr.op === '^') return `vec4(vec3(fb_pow(${lRgb}.r, ${rRgb}.r), fb_pow(${lRgb}.g, ${rRgb}.g), fb_pow(${lRgb}.b, ${rRgb}.b)), ${aSrc})`;
-            return `vec4(vec3(fb_mod(${lRgb}.r, ${rRgb}.r), fb_mod(${lRgb}.g, ${rRgb}.g), fb_mod(${lRgb}.b, ${rRgb}.b)), ${aSrc})`;
+            if (expr.op === '/') {
+              return fastMath
+                ? `vec4(${lRgb} / ${rRgb}, ${aSrc})`
+                : `vec4(vec3(fb_div(${lRgb}.r, ${rRgb}.r), fb_div(${lRgb}.g, ${rRgb}.g), fb_div(${lRgb}.b, ${rRgb}.b)), ${aSrc})`;
+            }
+            if (expr.op === '^') {
+              return fastMath
+                ? `vec4(pow(${lRgb}, ${rRgb}), ${aSrc})`
+                : `vec4(vec3(fb_pow(${lRgb}.r, ${rRgb}.r), fb_pow(${lRgb}.g, ${rRgb}.g), fb_pow(${lRgb}.b, ${rRgb}.b)), ${aSrc})`;
+            }
+            return fastMath
+              ? `vec4(mod(${lRgb}, ${rRgb}), ${aSrc})`
+              : `vec4(vec3(fb_mod(${lRgb}.r, ${rRgb}.r), fb_mod(${lRgb}.g, ${rRgb}.g), fb_mod(${lRgb}.b, ${rRgb}.b)), ${aSrc})`;
           }
           const l = emitFloat(expr.left, depth + 1);
           const r = emitFloat(expr.right, depth + 1);
@@ -828,9 +995,19 @@ export function compilePostGlslPasses(
             case '+': return `((${l}) + (${r}))`;
             case '-': return `((${l}) - (${r}))`;
             case '*': return `((${l}) * (${r}))`;
-            case '/': return `fb_div(${l}, ${r})`;
-            case '%': return `fb_mod(${l}, ${r})`;
-            case '^': return `fb_pow(${l}, ${r})`;
+            case '/':
+              if (expr.right.type === 'number' && expr.right.value !== 0 && Number.isFinite(expr.right.value)) {
+                return `((${l}) * ${gf(1 / expr.right.value)})`;
+              }
+              return fastMath ? `((${l}) / (${r}))` : `fb_div(${l}, ${r})`;
+            case '%':
+              if (expr.right.type === 'number' && expr.right.value === 1) return `fract(${l})`;
+              return fastMath ? `mod(${l}, ${r})` : `fb_mod(${l}, ${r})`;
+            case '^':
+              if (expr.right.type === 'number' && expr.right.value === 2 && (expr.left.type === 'ident' || expr.left.type === 'number')) {
+                return `((${l}) * (${l}))`;
+              }
+              return fastMath ? `pow(${l}, ${r})` : `fb_pow(${l}, ${r})`;
             case '<': return `((${l}) < (${r}) ? 1.0 : 0.0)`;
             case '<=': return `((${l}) <= (${r}) ? 1.0 : 0.0)`;
             case '>': return `((${l}) > (${r}) ? 1.0 : 0.0)`;
@@ -1085,9 +1262,13 @@ export function compilePostGlslPasses(
             if (exprIsVecLike(expr.args[0], declaredVecs)) {
               const v = emitVec4(expr.args[0], depth + 1);
               const e = emitFloat(expr.args[1], depth + 1);
-              return `vec4(fb_pow((${v}).r, ${e}), fb_pow((${v}).g, ${e}), fb_pow((${v}).b, ${e}), (${v}).a)`;
+              return fastMath
+                ? `vec4(pow((${v}).rgb, vec3(${e})), (${v}).a)`
+                : `vec4(fb_pow((${v}).r, ${e}), fb_pow((${v}).g, ${e}), fb_pow((${v}).b, ${e}), (${v}).a)`;
             }
-            return `fb_pow(${emitFloat(expr.args[0], depth + 1)}, ${emitFloat(expr.args[1], depth + 1)})`;
+            return fastMath
+              ? `pow(${emitFloat(expr.args[0], depth + 1)}, ${emitFloat(expr.args[1], depth + 1)})`
+              : `fb_pow(${emitFloat(expr.args[0], depth + 1)}, ${emitFloat(expr.args[1], depth + 1)})`;
           }
           if (cn === 'abs' && expr.args.length >= 1) {
             if (exprIsVecLike(expr.args[0], declaredVecs)) {
@@ -1109,7 +1290,9 @@ export function compilePostGlslPasses(
             return `fb_limiter(${emitFloat(expr.args[0], depth + 1)}, ${expr.args[1] ? emitFloat(expr.args[1], depth + 1) : '0.92'})`;
           }
           if (cn === 'mod' && expr.args.length >= 2) {
-            return `fb_mod(${emitFloat(expr.args[0], depth + 1)}, ${emitFloat(expr.args[1], depth + 1)})`;
+            return fastMath
+              ? `mod(${emitFloat(expr.args[0], depth + 1)}, ${emitFloat(expr.args[1], depth + 1)})`
+              : `fb_mod(${emitFloat(expr.args[0], depth + 1)}, ${emitFloat(expr.args[1], depth + 1)})`;
           }
           if (cn === 'hypot' && expr.args.length >= 2) {
             return `length(vec2(${emitFloat(expr.args[0], depth + 1)}, ${emitFloat(expr.args[1], depth + 1)}))`;
@@ -1123,9 +1306,9 @@ export function compilePostGlslPasses(
           // Standard single-arg GLSL math
           if (['sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'sqrt', 'exp', 'log', 'floor', 'ceil', 'round', 'fract', 'sign', 'tanh'].includes(cn)) {
             const arg = expr.args[0] ? emitFloat(expr.args[0], depth + 1) : '0.0';
-            if (cn === 'sqrt') return `sqrt(max(${arg}, 0.0))`;
-            if (cn === 'log') return `log(max(${arg}, 1e-9))`;
-            if (cn === 'exp') return `exp(clamp(${arg}, -40.0, 40.0))`;
+            if (cn === 'sqrt') return fastMath ? `sqrt(${arg})` : `sqrt(max(${arg}, 0.0))`;
+            if (cn === 'log') return fastMath ? `log(${arg})` : `log(max(${arg}, 1e-9))`;
+            if (cn === 'exp') return fastMath ? `exp(${arg})` : `exp(clamp(${arg}, -40.0, 40.0))`;
             return `${cn}(${arg})`;
           }
           return '0.0';
@@ -1213,49 +1396,93 @@ export function compilePostGlslPasses(
       }
     };
 
+    const emitStageSuffix = (
+      stChannels: string[] | undefined,
+      stMaskExpr: FbmslExpr | undefined,
+      stMaskMode: 'blend' | 'isolate',
+      indent: string
+    ) => {
+      // Channel targeting filter
+      const targetChs = (stChannels ?? []).map((c) => c.toUpperCase()).filter((c) => c && c !== 'ALL');
+      if (targetChs.length > 0) {
+        const rgbOnly = targetChs.every((c) => ['R', 'G', 'B', 'A'].includes(c));
+        if (rgbOnly) {
+          bodyLines.push(`${indent}{`);
+          bodyLines.push(`${indent}  vec4 fb_filt = fb_prev;`);
+          if (targetChs.includes('R')) bodyLines.push(`${indent}  fb_filt.r = fb_out.r;`);
+          if (targetChs.includes('G')) bodyLines.push(`${indent}  fb_filt.g = fb_out.g;`);
+          if (targetChs.includes('B')) bodyLines.push(`${indent}  fb_filt.b = fb_out.b;`);
+          if (targetChs.includes('A')) bodyLines.push(`${indent}  fb_filt.a = fb_out.a;`);
+          bodyLines.push(`${indent}  fb_out = fb_filt;`);
+          bodyLines.push(`${indent}}`);
+        } else if (cs === 'HSL') {
+          bodyLines.push(`${indent}{ vec3 p = fb_rgb_to_hsl(fb_prev.rgb); vec3 n = fb_rgb_to_hsl(fb_out.rgb);`);
+          bodyLines.push(`${indent}  vec3 m = vec3(${targetChs.includes('H') ? 'n.x' : 'p.x'}, ${targetChs.includes('S') ? 'n.y' : 'p.y'}, ${targetChs.includes('L') ? 'n.z' : 'p.z'});`);
+          bodyLines.push(`${indent}  fb_out = vec4(fb_hsl_to_rgb(m.x, m.y, m.z), fb_prev.a); }`);
+        } else if (cs === 'HSV') {
+          bodyLines.push(`${indent}{ vec3 p = fb_rgb_to_hsv(fb_prev.rgb); vec3 n = fb_rgb_to_hsv(fb_out.rgb);`);
+          bodyLines.push(`${indent}  vec3 m = vec3(${targetChs.includes('H') ? 'n.x' : 'p.x'}, ${targetChs.includes('S') ? 'n.y' : 'p.y'}, ${targetChs.includes('V') ? 'n.z' : 'p.z'});`);
+          bodyLines.push(`${indent}  fb_out = vec4(fb_hsv_to_rgb(m.x, m.y, m.z), fb_prev.a); }`);
+        } else if (cs === 'YUV') {
+          bodyLines.push(`${indent}{ vec3 p = fb_rgb_to_yuv(fb_prev.rgb); vec3 n = fb_rgb_to_yuv(fb_out.rgb);`);
+          bodyLines.push(`${indent}  vec3 m = vec3(${targetChs.includes('Y') ? 'n.x' : 'p.x'}, ${targetChs.includes('U') ? 'n.y' : 'p.y'}, ${targetChs.includes('V') ? 'n.z' : 'p.z'});`);
+          bodyLines.push(`${indent}  fb_out = vec4(fb_yuv_to_rgb(m.x, m.y, m.z), fb_prev.a); }`);
+        }
+      }
+      if (stMaskExpr) {
+        const mVal = `fb_clamp01(${emitFloat(stMaskExpr)})`;
+        if (stMaskMode === 'isolate') {
+          bodyLines.push(`${indent}float fb_mask_w = ${mVal};`);
+          bodyLines.push(`${indent}fb_out = vec4(fb_out.rgb * fb_mask_w, fb_prev.a);`);
+        } else {
+          bodyLines.push(`${indent}float fb_mask_w = ${mVal};`);
+          bodyLines.push(`${indent}fb_out = mix(fb_prev, fb_out, fb_mask_w);`);
+        }
+      }
+    };
+
+    const csDeclFor = (tag: string, indent: string): string =>
+      cs === 'HSL' ? `${indent}${tag} = fb_rgb_to_hsl(fb_prev.rgb);`
+      : cs === 'HSV' ? `${indent}${tag} = fb_rgb_to_hsv(fb_prev.rgb);`
+      : cs === 'YUV' ? `${indent}${tag} = fb_rgb_to_yuv(fb_prev.rgb);`
+      : cs === 'CMYK' ? `${indent}${tag} = fb_rgb_to_cmyk(fb_prev.rgb);`
+      : `${indent}${tag} = fb_prev.rgb;`;
+
     if (passKind === 'mask' && ops.length === 1) {
       const mVal = emitFloat(ops[0].expr);
       bodyLines.push(`  float fb_m = fb_clamp01(${mVal});`);
       bodyLines.push('  fragColor = vec4(fb_m, fb_m, fb_m, 1.0);');
+    } else if (fusedStages && fusedStages.length > 1) {
+      for (let si = 0; si < fusedStages.length; si++) {
+        const st = fusedStages[si];
+        declaredScalars = new Set<string>();
+        declaredVecs = new Set<string>();
+        declaredSet = new Set<string>();
+        const startLineIdx = bodyLines.length;
+        bodyLines.push(`  { // fused stage: ${st.name}`);
+        const csPlaceholderIdx = bodyLines.length;
+        bodyLines.push('');
+        emitOps(st.ops, '    ');
+        emitStageSuffix(st.channels, st.maskExpr, st.maskMode, '    ');
+        const stText = bodyLines.slice(startLineIdx).join('\n');
+        if (/\bfb_cs\b/.test(stText)) {
+          bodyLines[csPlaceholderIdx] = csDeclFor(cs === 'CMYK' ? 'vec4 fb_cs' : 'vec3 fb_cs', '    ');
+        } else {
+          bodyLines.splice(csPlaceholderIdx, 1);
+        }
+        if (si < fusedStages.length - 1) {
+          bodyLines.push('    fb_prev = fb_out;');
+        }
+        bodyLines.push('  }');
+      }
+      if (isFinalPass) {
+        bodyLines.push('  fragColor = vec4(clamp(fb_out.rgb, 0.0, 1.0), clamp(fb_out.a, 0.0, 1.0));');
+      } else {
+        bodyLines.push('  fragColor = vec4(fb_out.rgb, clamp(fb_out.a, 0.0, 1.0));');
+      }
     } else {
       emitOps(ops, '  ');
-      // Channel targeting filter
-      const targetChs = (channels ?? []).map((c) => c.toUpperCase()).filter((c) => c && c !== 'ALL');
-      if (targetChs.length > 0) {
-        const rgbOnly = targetChs.every((c) => ['R', 'G', 'B', 'A'].includes(c));
-        if (rgbOnly) {
-          bodyLines.push('  {');
-          bodyLines.push('    vec4 fb_filt = fb_prev;');
-          if (targetChs.includes('R')) bodyLines.push('    fb_filt.r = fb_out.r;');
-          if (targetChs.includes('G')) bodyLines.push('    fb_filt.g = fb_out.g;');
-          if (targetChs.includes('B')) bodyLines.push('    fb_filt.b = fb_out.b;');
-          if (targetChs.includes('A')) bodyLines.push('    fb_filt.a = fb_out.a;');
-          bodyLines.push('    fb_out = fb_filt;');
-          bodyLines.push('  }');
-        } else if (cs === 'HSL') {
-          bodyLines.push('  { vec3 p = fb_rgb_to_hsl(fb_prev.rgb); vec3 n = fb_rgb_to_hsl(fb_out.rgb);');
-          bodyLines.push(`    vec3 m = vec3(${targetChs.includes('H') ? 'n.x' : 'p.x'}, ${targetChs.includes('S') ? 'n.y' : 'p.y'}, ${targetChs.includes('L') ? 'n.z' : 'p.z'});`);
-          bodyLines.push('    fb_out = vec4(fb_hsl_to_rgb(m.x, m.y, m.z), fb_prev.a); }');
-        } else if (cs === 'HSV') {
-          bodyLines.push('  { vec3 p = fb_rgb_to_hsv(fb_prev.rgb); vec3 n = fb_rgb_to_hsv(fb_out.rgb);');
-          bodyLines.push(`    vec3 m = vec3(${targetChs.includes('H') ? 'n.x' : 'p.x'}, ${targetChs.includes('S') ? 'n.y' : 'p.y'}, ${targetChs.includes('V') ? 'n.z' : 'p.z'});`);
-          bodyLines.push('    fb_out = vec4(fb_hsv_to_rgb(m.x, m.y, m.z), fb_prev.a); }');
-        } else if (cs === 'YUV') {
-          bodyLines.push('  { vec3 p = fb_rgb_to_yuv(fb_prev.rgb); vec3 n = fb_rgb_to_yuv(fb_out.rgb);');
-          bodyLines.push(`    vec3 m = vec3(${targetChs.includes('Y') ? 'n.x' : 'p.x'}, ${targetChs.includes('U') ? 'n.y' : 'p.y'}, ${targetChs.includes('V') ? 'n.z' : 'p.z'});`);
-          bodyLines.push('    fb_out = vec4(fb_yuv_to_rgb(m.x, m.y, m.z), fb_prev.a); }');
-        }
-      }
-      if (maskExpr) {
-        const mVal = `fb_clamp01(${emitFloat(maskExpr)})`;
-        if (maskMode === 'isolate') {
-          bodyLines.push(`  float fb_mask_w = ${mVal};`);
-          bodyLines.push('  fb_out = vec4(fb_out.rgb * fb_mask_w, fb_prev.a);');
-        } else {
-          bodyLines.push(`  float fb_mask_w = ${mVal};`);
-          bodyLines.push('  fb_out = mix(fb_prev, fb_out, fb_mask_w);');
-        }
-      }
+      emitStageSuffix(channels, maskExpr, maskMode, '  ');
       if (isFinalPass) {
         bodyLines.push('  fragColor = vec4(clamp(fb_out.rgb, 0.0, 1.0), clamp(fb_out.a, 0.0, 1.0));');
       } else {
@@ -1266,59 +1493,79 @@ export function compilePostGlslPasses(
     const maskUniformDecls = Array.from(usedMasks).map((mn) => `uniform sampler2D u_mask_${definedMasks.indexOf(mn)};`);
     const atlasUniformDecls = Array.from(usedAtlases).map((id) => `uniform sampler2D u_ascii_${id};`);
     const kernelUniformDecls = Array.from(usedKernelTextures).map((id) => `uniform sampler2D u_kernel_${id};`);
-    const csInitLine =
-      cs === 'HSL' ? 'vec3 fb_cs = fb_rgb_to_hsl(fb_prev.rgb);'
-      : cs === 'HSV' ? 'vec3 fb_cs = fb_rgb_to_hsv(fb_prev.rgb);'
-      : cs === 'YUV' ? 'vec3 fb_cs = fb_rgb_to_yuv(fb_prev.rgb);'
-      : cs === 'CMYK' ? 'vec4 fb_cs = fb_rgb_to_cmyk(fb_prev.rgb);'
-      : 'vec3 fb_cs = fb_prev.rgb;';
+    const bodyText = bodyLines.join('\n');
+    const usesCs = !(fusedStages && fusedStages.length > 1) && /\bfb_cs\b/.test(bodyText);
+    const csInitLine = !usesCs
+      ? ''
+      : cs === 'HSL' ? '  vec3 fb_cs = fb_rgb_to_hsl(fb_prev.rgb);'
+      : cs === 'HSV' ? '  vec3 fb_cs = fb_rgb_to_hsv(fb_prev.rgb);'
+      : cs === 'YUV' ? '  vec3 fb_cs = fb_rgb_to_yuv(fb_prev.rgb);'
+      : cs === 'CMYK' ? '  vec4 fb_cs = fb_rgb_to_cmyk(fb_prev.rgb);'
+      : '  vec3 fb_cs = fb_prev.rgb;';
+
+    const usesR = /\bv_r\b/.test(bodyText);
+    const usesTheta = /\bv_theta\b/.test(bodyText);
+    const usesX = usesR || usesTheta || /\bv_x\b/.test(bodyText);
+    const usesY = usesR || usesTheta || /\bv_y\b/.test(bodyText);
+    const usesTimeAlias = /\bv_time\b/.test(bodyText);
+    const usesFrame = /\bv_frame\b/.test(bodyText);
+    const usesT = usesTimeAlias || usesFrame || /\bv_t\b/.test(bodyText);
+    const usesOrig = readsOrig && /\bfb_orig\b/.test(bodyText);
+    const usesHasOut = /\bfb_has_out\b/.test(bodyText);
+    const convBlock = convFns.join('\n');
+    const prunedHelpers = emitUsedPostHelpers(`${csInitLine}\n${convBlock}\n${bodyText}`);
+
+    const prelude: string[] = [
+      '  vec2 fragPx = gl_FragCoord.xy - 0.5;',
+      '  float v_u = u_res.x > 1.0 ? fragPx.x / (u_res.x - 1.0) : 0.0;',
+      '  float v_v = u_res.y > 1.0 ? 1.0 - (fragPx.y / (u_res.y - 1.0)) : 0.0;',
+      '  vec2 fb_uv = vec2(v_u, 1.0 - v_v);',
+    ];
+    if (usesX) prelude.push('  float fb_scaleX = u_res.x >= u_res.y ? u_res.x / max(u_res.y, 1.0) : 1.0;');
+    if (usesY) prelude.push('  float fb_scaleY = u_res.y > u_res.x ? u_res.y / max(u_res.x, 1.0) : 1.0;');
+    if (usesX || usesY) prelude.push('  float fb_zoom = max(u_viewZoom, 1e-4);');
+    if (usesX) prelude.push('  float v_x = ((2.0 * v_u - 1.0) * fb_scaleX) / fb_zoom + u_viewCenter.x + u_offsets.x;');
+    if (usesY) prelude.push('  float v_y = ((1.0 - 2.0 * v_v) * fb_scaleY) / fb_zoom + u_viewCenter.y + u_offsets.y;');
+    if (usesT) prelude.push('  float v_t = u_time + u_offsets.z;');
+    if (usesTimeAlias) prelude.push('  float v_time = v_t;');
+    if (usesFrame) prelude.push('  float v_frame = floor(v_t * u_fps) + u_offsets.w;');
+    if (usesR) prelude.push('  float v_r = length(vec2(v_x, v_y));');
+    if (usesTheta) prelude.push('  float v_theta = atan(v_y, v_x);');
+    prelude.push('  vec4 fb_prev = texture(u_post_prev, clamp(fb_uv, 0.0, 1.0));');
+    if (usesOrig) prelude.push('  vec4 fb_orig = texture(u_post_orig, clamp(fb_uv, 0.0, 1.0));');
+    if (passKind !== 'mask' || ops.length !== 1) prelude.push('  vec4 fb_out = fb_prev;');
+    if (usesHasOut) prelude.push('  bool fb_has_out = false;');
+    if (csInitLine) prelude.push(csInitLine);
+
+    const allSrcForUniforms = `${prelude.join('\n')}\n${convBlock}\n${bodyText}`;
+    const stdUniforms: string[] = ['uniform vec2 u_res;'];
+    if (/\bu_time\b/.test(allSrcForUniforms)) stdUniforms.push('uniform float u_time;');
+    if (/\bu_fps\b/.test(allSrcForUniforms)) stdUniforms.push('uniform float u_fps;');
+    if (/\bu_offsets\b/.test(allSrcForUniforms)) stdUniforms.push('uniform vec4 u_offsets;');
+    if (/\bu_viewZoom\b/.test(allSrcForUniforms)) stdUniforms.push('uniform float u_viewZoom;');
+    if (/\bu_viewCenter\b/.test(allSrcForUniforms)) stdUniforms.push('uniform vec2 u_viewCenter;');
+    stdUniforms.push('uniform sampler2D u_post_prev;');
+    if (readsOrig) stdUniforms.push('uniform sampler2D u_post_orig;');
+
+    const extraUniforms = [
+      ...maskUniformDecls,
+      ...atlasUniformDecls,
+      ...kernelUniformDecls,
+      ...(usesAudioReactive ? ['uniform float u_rms;', 'uniform float u_bass;', 'uniform float u_mid;', 'uniform float u_high;'] : []),
+      ...paramNames.map((_, idx) => `uniform float u_p${idx};`),
+    ].join('\n');
 
     const fragmentShader = `#version 300 es
 precision highp float;
 
-uniform vec2 u_res;
-uniform float u_time;
-uniform float u_fps;
-uniform vec4 u_offsets;
-uniform float u_exposure;
-uniform float u_gamma;
-uniform float u_viewZoom;
-uniform vec2 u_viewCenter;
-uniform sampler2D u_post_prev;
-${readsOrig ? 'uniform sampler2D u_post_orig;' : ''}
-${maskUniformDecls.join('\n')}
-${atlasUniformDecls.join('\n')}
-${kernelUniformDecls.join('\n')}
-${usesAudioReactive ? 'uniform float u_rms;\nuniform float u_bass;\nuniform float u_mid;\nuniform float u_high;' : ''}
-${paramNames.map((_, idx) => `uniform float u_p${idx};`).join('\n')}
-
+${stdUniforms.join('\n')}
+${extraUniforms ? `${extraUniforms}\n` : ''}
 out vec4 fragColor;
-${POST_HELPERS}
-${convFns.join('\n')}
-
+${prunedHelpers ? `${prunedHelpers}\n` : ''}${convBlock ? `${convBlock}\n` : ''}
 void main() {
-  vec2 fragPx = gl_FragCoord.xy - 0.5;
-  float v_u = u_res.x > 1.0 ? fragPx.x / (u_res.x - 1.0) : 0.0;
-  float v_v = u_res.y > 1.0 ? 1.0 - (fragPx.y / (u_res.y - 1.0)) : 0.0;
-  vec2 fb_uv = vec2(v_u, 1.0 - v_v);
-  float fb_scaleX = u_res.x >= u_res.y ? u_res.x / max(u_res.y, 1.0) : 1.0;
-  float fb_scaleY = u_res.y > u_res.x ? u_res.y / max(u_res.x, 1.0) : 1.0;
-  float fb_zoom = max(u_viewZoom, 1e-4);
-  float v_x = ((2.0 * v_u - 1.0) * fb_scaleX) / fb_zoom + u_viewCenter.x + u_offsets.x;
-  float v_y = ((1.0 - 2.0 * v_v) * fb_scaleY) / fb_zoom + u_viewCenter.y + u_offsets.y;
-  float v_t = u_time + u_offsets.z;
-  float v_time = v_t;
-  float v_frame = floor(v_t * u_fps) + u_offsets.w;
-  float v_r = length(vec2(v_x, v_y));
-  float v_theta = atan(v_y, v_x);
+${prelude.join('\n')}
 
-  vec4 fb_prev = texture(u_post_prev, clamp(fb_uv, 0.0, 1.0));
-  ${readsOrig ? 'vec4 fb_orig = texture(u_post_orig, clamp(fb_uv, 0.0, 1.0));' : ''}
-  vec4 fb_out = fb_prev;
-  bool fb_has_out = false;
-  ${csInitLine}
-
-${bodyLines.join('\n')}
+${bodyText}
 }
 `;
 
@@ -1373,8 +1620,45 @@ ${bodyLines.join('\n')}
     if (it.kind === 'stage' || it.kind === 'op') lastColorIdx = idx;
   });
 
+  let pendingPointwise: PostStageBundle[] = [];
+  const flushPendingPointwise = (isFinalFlush: boolean) => {
+    if (pendingPointwise.length === 0) return;
+    if (pendingPointwise.length === 1) {
+      const only = pendingPointwise[0];
+      passes.push(
+        compileStageExprPass(
+          only.name,
+          'color',
+          undefined,
+          only.ops,
+          only.maskExpr,
+          only.maskMode,
+          only.channels,
+          isFinalFlush
+        )
+      );
+    } else {
+      const fusedName = pendingPointwise.map((s) => s.name).join('_');
+      passes.push(
+        compileStageExprPass(
+          `fused_${fusedName}`,
+          'color',
+          undefined,
+          [],
+          undefined,
+          'blend',
+          undefined,
+          isFinalFlush,
+          pendingPointwise
+        )
+      );
+    }
+    pendingPointwise = [];
+  };
+
   visualItems.forEach((item, idx) => {
     if (item.kind === 'kernel' && item.kernel) {
+      flushPendingPointwise(false);
       const ev = evalConstArrayOrScalar(item.kernel.expr, constEnv);
       if (isArrayValue(ev)) {
         kernels.set(item.kernel.name, ev);
@@ -1383,6 +1667,7 @@ ${bodyLines.join('\n')}
       return;
     }
     if (item.kind === 'mask' && item.mask) {
+      flushPendingPointwise(false);
       const fakeOp: FbmslOperation = {
         kind: 'mask',
         target: item.mask.name,
@@ -1402,6 +1687,20 @@ ${bodyLines.join('\n')}
     const isFinal = idx === lastColorIdx;
     const ops = item.kind === 'stage' ? item.operations ?? [] : item.op ? [item.op] : [];
     if (ops.length === 0) return;
+
+    // Fuse consecutive pointwise color stages into a single fullscreen pass!
+    if (opsArePointwise(ops) && !exprUsesSpatialPostOp(item.maskExpr)) {
+      pendingPointwise.push({
+        name: item.name || `post_${idx}`,
+        ops,
+        maskExpr: item.maskExpr,
+        maskMode: item.maskMode ?? 'blend',
+        channels: item.channels,
+      });
+      if (isFinal) flushPendingPointwise(true);
+      return;
+    }
+    flushPendingPointwise(false);
 
     // Auto-expand pure single-op `out = blur(in, r, s)`, 1D `out = convolve(in, k)`,
     // and `out = dilate(in, r)` / `erode(in, r)` into 2 separable ping-pong passes!
@@ -1503,6 +1802,7 @@ ${bodyLines.join('\n')}
     );
     passes.push(pass);
   });
+  flushPendingPointwise(true);
 
   // Mark only the very last color pass as isMain
   const hasAnyColor = passes.some((p) => p.postMeta.passKind === 'color');

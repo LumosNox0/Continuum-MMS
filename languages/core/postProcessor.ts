@@ -336,7 +336,7 @@ export function computeEdgeMagBuffer(
           gy += lum * syK[ki];
         }
       }
-      out[y * width + x] = clamp01(Math.hypot(gx, gy));
+      out[y * width + x] = clamp01(Math.sqrt(gx * gx + gy * gy));
     }
   }
   return out;

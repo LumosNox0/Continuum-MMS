@@ -923,7 +923,10 @@ render {
   assert.equal(rt.diagnostics.filter((d) => d.severity === 'error').length, 0);
   const glsl = compileFbmslToGlsl(prog);
   assert.equal(glsl.success, true, glsl.error);
-  assert.ok(glsl.fragmentShader!.includes('for (int fb_i_0 = 0; fb_i_0 < 256; fb_i_0++)'));
+  assert.ok(
+    glsl.fragmentShader!.includes('for (int fb_i_0 = 1; fb_i_0 <= 5; fb_i_0 += 2)'),
+    `Expected native constant-bound int loop, got:\n${glsl.fragmentShader}`
+  );
 
   // Animated visual must NOT be flagged static
   const anim = compileFbmsl('process { execute { R = sin(t) * 0.5 + 0.5; G = 0; B = 0; } }', 'msls');
@@ -1290,7 +1293,11 @@ test('24. Mandatory video duration in init, exact IR optimizer parity, dead-help
   assert.equal(mandelGlsl.fragmentShader!.includes('fb_fbm'), false, 'Unused fb_fbm should be pruned from Mandelbrot shader');
   assert.equal(mandelGlsl.fragmentShader!.includes('fb_noise'), false, 'Unused fb_noise should be pruned from Mandelbrot shader');
   assert.equal(mandelGlsl.fragmentShader!.includes('fb_yuv_to_rgb'), false, 'Unused fb_yuv_to_rgb should be pruned');
-  assert.ok(mandelGlsl.fragmentShader!.includes('== 0.0) break;'), 'Expected exact early-exit break in Mandelbrot loop');
+  assert.ok(
+    mandelGlsl.fragmentShader!.includes('== 0.0) break;') ||
+      /if \(\(\(v_escaped\)\s*!=\s*\(0\.0\)\)\) break;/.test(mandelGlsl.fragmentShader!),
+    'Expected exact early-exit break in Mandelbrot loop'
+  );
 
   const rose = PRESET_PROGRAMS.find((p) => p.id === 'preset-mslc-art-rose-window')!;
   const roseGlsl = compileFbmslToGlsl(parseMslc(rose.code).program!);
@@ -5347,6 +5354,109 @@ test('99. Synthwave Fuji Sunset (MSLC) parses cleanly, compiles to GLSL, and ani
     'Expected battery parameter to modulate image'
   );
 });
+
+test('100. Language-level optimizations: pure fn hoisting, range analysis + fast_math, constant loops, bool locals, branchless palettes, in-bounds indexing, frame uniforms, and pointwise post fusion', () => {
+  // 1) Pure user function hoisting drastically shrinks multi-call shaders (3D Formula Raymarcher)
+  const rayPreset = PRESET_PROGRAMS.find((p) => p.name === '3D Formula Raymarcher');
+  assert.ok(rayPreset, 'Missing 3D Formula Raymarcher preset');
+  const rayCompiled = compileFbmsl(rayPreset!.code, rayPreset!.variant);
+  assert.equal(rayCompiled.success, true);
+  const rayGlsl = compileFbmslToGlsl(rayCompiled.parseResult.program!);
+  assert.equal(rayGlsl.success, true);
+  assert.ok(rayGlsl.fragmentShader!.includes('float fb_fn_'), 'Expected hoisted fb_fn_ pure function in raymarcher');
+  assert.ok(
+    rayGlsl.fragmentShader!.length < 18000,
+    `Expected hoisted raymarcher GLSL < 18KB (was 46KB), got ${rayGlsl.fragmentShader!.length} B`
+  );
+
+  // 2) Optional fast_math round-trips in MSLS <-> MSLC and removes safety guards
+  const fmMsls = `
+program FastMathDemo
+init {
+  identity { colorspace: RGB; resolution: 128x128; duration: 2; }
+  palette grad { 0.0: "#000000"; 0.5: "#ff8800"; 1.0: "#ffffff"; }
+  define {
+    phase = sin(t * 2.0) + cos(t * 3.0);
+    safe_r = sqrt(x * x + y * y);
+    tbl = [0.1, 0.4, 0.7, 1.0];
+  }
+}
+process {
+  execute {
+    let flag = x > 0 && y > 0;
+    let a = sqrt(x * x + 1.0);
+    let b = tbl[2];
+    let c = log(abs(phase) + 1.0);
+    let d = a / (abs(phase) + 0.5);
+    let val = flag ? b : 0.0;
+    let pal = palette(grad, clamp(val + c * 0.1 + d * 0.1 + safe_r * 0.1, 0.0, 1.0));
+    R = pal.r;
+    G = pal.g;
+    B = pal.b;
+  }
+}
+post {
+  stage gain blend { out = in * 1.1; }
+  stage curve blend { out = pow(max(in, 0.0), 0.9); }
+  stage bias blend { out = in + 0.02; }
+}
+render {
+  mode: visual;
+  clamp: true;
+  fast_math: true;
+}`;
+  const fmParsed = compileFbmsl(fmMsls, 'msls');
+  assert.equal(fmParsed.success, true, JSON.stringify(fmParsed.diagnostics));
+  assert.equal(fmParsed.parseResult.program!.render.fastMath, true);
+  // MSLS <-> MSLC round-trip preserves fast_math
+  const asMslc = serializeMslc(fmParsed.parseResult.program!);
+  assert.ok(asMslc.includes('fast_math=on'), `Expected fast_math=on in MSLC:\n${asMslc}`);
+  const fmMslcParsed = compileFbmsl(asMslc, 'mslc');
+  assert.equal(fmMslcParsed.success, true);
+  assert.equal(fmMslcParsed.parseResult.program!.render.fastMath, true);
+  const backToMsls = serializeMsls(fmMslcParsed.parseResult.program!);
+  assert.ok(backToMsls.includes('fast_math: true;'), `Expected fast_math: true; in MSLS:\n${backToMsls}`);
+
+  // Safe default mode (fast_math off) still drops proven-safe guards, in-bounds clamps, bool round-trips, branches in 3-stop palettes, and fuses pointwise post passes
+  const safeProg = { ...fmParsed.parseResult.program!, render: { ...fmParsed.parseResult.program!.render, fastMath: false } };
+  const safeGlsl = compileFbmslToGlsl(safeProg, { hoistFrameUniforms: true });
+  assert.equal(safeGlsl.success, true);
+  const mainSrc = safeGlsl.fragmentShader!;
+  assert.ok(!mainSrc.includes('fb_div('), 'Expected proven non-zero divisor to skip fb_div');
+  assert.ok(!mainSrc.includes('sqrt(max('), 'Expected proven non-negative sqrt to skip max(..., 0.0)');
+  assert.ok(!mainSrc.includes('log(max('), 'Expected proven positive log to skip max(..., 1e-9)');
+  assert.ok(!mainSrc.includes('clamp(floor('), 'Expected constant in-bounds array index to skip clamp(floor(...))');
+  assert.ok(mainSrc.includes('bool v_flag ='), 'Expected native GLSL bool local for pure-bool var');
+  assert.ok(!mainSrc.includes('if (tt <= '), 'Expected branchless 3-stop palette helper');
+  assert.ok(mainSrc.includes('uniform float u_fu0;'), 'Expected hoisted frame uniform u_fu0');
+  assert.ok(safeGlsl.frameUniforms && safeGlsl.frameUniforms.length >= 1, 'Expected frameUniforms metadata');
+
+  // Verify pointwise post-FX fusion collapses 3 consecutive pointwise stages into 1 pass
+  const postPasses = (safeGlsl.passes ?? []).filter((p) => p.postMeta?.isPost);
+  assert.equal(postPasses.length, 1, `Expected 3 pointwise post stages fused into 1 pass, got ${postPasses.length}`);
+  assert.ok(postPasses[0].name.startsWith('fused_'), `Expected fused pass name, got ${postPasses[0].name}`);
+
+  // Verify fast_math mode emits raw unguarded ops even when inputs are unknown
+  const unguardedSrc = `
+@init
+cs=RGB
+@p=0.5[-2..2:0.1]
+@process
+v = sqrt(p) + log(p) + (x / p)
+R = v
+G = v
+B = v
+@render
+out=visual fast_math=on`;
+  const ugRes = compileFbmsl(unguardedSrc, 'mslc');
+  assert.equal(ugRes.success, true);
+  const ugGlsl = compileFbmslToGlsl(ugRes.parseResult.program!);
+  assert.equal(ugGlsl.success, true);
+  assert.ok(!ugGlsl.fragmentShader!.includes('fb_div('), 'fast_math should skip fb_div');
+  assert.ok(!ugGlsl.fragmentShader!.includes('sqrt(max('), 'fast_math should skip sqrt(max)');
+  assert.ok(!ugGlsl.fragmentShader!.includes('log(max('), 'fast_math should skip log(max)');
+});
+
 
 
 

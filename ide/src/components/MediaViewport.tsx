@@ -3256,7 +3256,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
       >
         {/* Minimal Viewport Header */}
         <div
-          className="flex items-center justify-between gap-2 px-3 h-9 border-b shrink-0"
+          className="continuum-pane-header flex items-center justify-between gap-2 px-2.5 sm:px-3 border-b shrink-0"
           style={{
             backgroundColor: isFullscreen ? 'rgba(10, 14, 20, 0.88)' : 'var(--bg-panel)',
             borderColor: isFullscreen ? 'rgba(255,255,255,0.08)' : 'var(--border-subtle)',
@@ -3270,7 +3270,7 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
               {isFullscreen ? programName : 'Output'}
             </span>
             <span
-              className="font-mono-code text-[11px] tabular-nums whitespace-nowrap shrink-0 truncate"
+              className="font-mono-code text-[11px] tabular-nums whitespace-nowrap min-w-0 truncate"
               style={{ color: isFullscreen ? '#94a3b8' : 'var(--text-muted)' }}
               title="Configured in source code (read-only)"
             >
@@ -3300,14 +3300,14 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                 onClick={() => (userImageName ? handleClearUserImage() : imgInputRef.current?.click())}
                 title={userImageName ? `Loaded image: ${userImageName} (click to clear)` : 'Load local image texture for sample_img(u, v)'}
                 aria-label={userImageName ? 'Clear image input' : 'Load image input'}
-                className="flex items-center justify-center w-6 h-6 rounded border transition-colors shrink-0 cursor-pointer"
+                className="continuum-pane-icon-btn flex items-center justify-center rounded border transition-colors shrink-0 cursor-pointer"
                 style={{
                   backgroundColor: userImageName ? 'var(--accent-soft)' : 'var(--bg-surface)',
                   borderColor: userImageName ? 'var(--accent-primary)' : 'var(--border-strong)',
                   color: userImageName ? 'var(--accent-primary)' : 'var(--text-secondary)',
                 }}
               >
-                <ImageIcon className="w-3 h-3" />
+                <ImageIcon className="continuum-pane-icon" />
               </button>
             )}
 
@@ -3316,14 +3316,14 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
               onClick={() => (userAudioName ? handleClearUserAudio() : audioInputRef.current?.click())}
               title={userAudioName ? `Loaded track: ${userAudioName} (click to clear)` : 'Load local audio track for FFT bands'}
               aria-label={userAudioName ? 'Clear audio track' : 'Load audio track'}
-              className="flex items-center justify-center w-6 h-6 rounded border transition-colors shrink-0 cursor-pointer"
+              className="continuum-pane-icon-btn flex items-center justify-center rounded border transition-colors shrink-0 cursor-pointer"
               style={{
                 backgroundColor: userAudioName ? 'var(--accent-soft)' : 'var(--bg-surface)',
                 borderColor: userAudioName ? 'var(--accent-primary)' : 'var(--border-strong)',
                 color: userAudioName ? 'var(--accent-primary)' : 'var(--text-secondary)',
               }}
             >
-              <Music className="w-3 h-3" />
+              <Music className="continuum-pane-icon" />
             </button>
 
             <button
@@ -3331,14 +3331,14 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
               onClick={() => void handleToggleMic()}
               title={micError ?? (micActive ? 'Stop live microphone FFT input' : 'Enable live microphone FFT input')}
               aria-label="Toggle microphone input"
-              className="flex items-center justify-center w-6 h-6 rounded border transition-colors shrink-0 cursor-pointer"
+              className="continuum-pane-icon-btn flex items-center justify-center rounded border transition-colors shrink-0 cursor-pointer"
               style={{
                 backgroundColor: micActive ? 'var(--accent-soft)' : 'var(--bg-surface)',
                 borderColor: micActive ? 'var(--accent-primary)' : 'var(--border-strong)',
                 color: micActive ? 'var(--accent-primary)' : 'var(--text-secondary)',
               }}
             >
-              {micActive ? <Mic className="w-3 h-3" /> : <MicOff className="w-3 h-3" />}
+              {micActive ? <Mic className="continuum-pane-icon" /> : <MicOff className="continuum-pane-icon" />}
             </button>
 
             {domain === 'av' && (
@@ -3365,14 +3365,14 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                   onClick={() => setShowSpectrum((s) => !s)}
                   title={showSpectrum ? 'Hide live FFT spectrum overlay' : 'Show live FFT spectrum overlay'}
                   aria-label="Toggle live audio spectrum"
-                  className="flex items-center justify-center w-6 h-6 rounded border transition-colors shrink-0 cursor-pointer"
+                  className="continuum-pane-icon-btn flex items-center justify-center rounded border transition-colors shrink-0 cursor-pointer"
                   style={{
                     backgroundColor: showSpectrum ? 'var(--accent-soft)' : 'var(--bg-surface)',
                     borderColor: showSpectrum ? 'var(--accent-primary)' : 'var(--border-strong)',
                     color: showSpectrum ? 'var(--accent-primary)' : 'var(--text-secondary)',
                   }}
                 >
-                  <Activity className="w-3 h-3" />
+                  <Activity className="continuum-pane-icon" />
                 </button>
                 {hasAudio && (
                   <div className="hidden sm:flex items-center gap-1 mr-0.5">
@@ -3415,14 +3415,14 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                   onClick={() => setFxOpen((v) => !v)}
                   title="Non-destructive Post-FX grading (exposure, gamma, saturation, bloom, vignette, grain)"
                   aria-label="Post-FX grading"
-                  className="flex items-center justify-center w-6 h-6 rounded border transition-colors shrink-0 cursor-pointer"
+                  className="continuum-pane-icon-btn flex items-center justify-center rounded border transition-colors shrink-0 cursor-pointer"
                   style={{
                     backgroundColor: (ppEnabled && isPostFxActive(postFx)) || fxOpen ? 'var(--accent-soft)' : 'var(--bg-surface)',
                     borderColor: (ppEnabled && isPostFxActive(postFx)) || fxOpen ? 'var(--accent-primary)' : 'var(--border-strong)',
                     color: (ppEnabled && isPostFxActive(postFx)) || fxOpen ? 'var(--accent-primary)' : 'var(--text-secondary)',
                   }}
                 >
-                  <Sliders className="w-3 h-3" />
+                  <Sliders className="continuum-pane-icon" />
                 </button>
                 {fxOpen && (
                   <div
@@ -3506,14 +3506,14 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                 onClick={handleToggleCompareSnapshot}
                 title={compareActive ? 'Clear A/B compare snapshot' : 'Pin current frame for A/B wipe compare'}
                 aria-label="Toggle A/B compare snapshot"
-                className="flex items-center justify-center w-6 h-6 rounded border transition-colors shrink-0 cursor-pointer"
+                className="continuum-pane-icon-btn flex items-center justify-center rounded border transition-colors shrink-0 cursor-pointer"
                 style={{
                   backgroundColor: compareActive ? 'var(--accent-soft)' : 'var(--bg-surface)',
                   borderColor: compareActive ? 'var(--accent-primary)' : 'var(--border-strong)',
                   color: compareActive ? 'var(--accent-primary)' : 'var(--text-secondary)',
                 }}
               >
-                <Columns2 className="w-3 h-3" />
+                <Columns2 className="continuum-pane-icon" />
               </button>
             )}
 
@@ -3524,14 +3524,14 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
                 aria-expanded={fsSidebarOpen}
                 aria-label={fsSidebarOpen ? 'Hide fullscreen sidebar' : 'Show fullscreen sidebar'}
                 title={fsSidebarOpen ? 'Hide properties, parameters & inspector' : 'Show properties, parameters & inspector'}
-                className="flex items-center justify-center w-6 h-6 rounded border transition-colors shrink-0 cursor-pointer"
+                className="continuum-pane-icon-btn flex items-center justify-center rounded border transition-colors shrink-0 cursor-pointer"
                 style={{
                   backgroundColor: fsSidebarOpen ? 'var(--accent-soft)' : 'var(--bg-surface)',
                   borderColor: fsSidebarOpen ? 'var(--accent-primary)' : 'var(--border-strong)',
                   color: fsSidebarOpen ? 'var(--accent-primary)' : '#f1f5f9',
                 }}
               >
-                {fsSidebarOpen ? <PanelRightClose className="w-3 h-3" /> : <PanelRightOpen className="w-3 h-3" />}
+                {fsSidebarOpen ? <PanelRightClose className="continuum-pane-icon" /> : <PanelRightOpen className="continuum-pane-icon" />}
               </button>
             )}
 
@@ -3540,14 +3540,14 @@ export const MediaViewport = forwardRef<MediaViewportHandle, MediaViewportProps>
               onClick={() => setIsFullscreen((f) => !f)}
               title={isFullscreen ? 'Exit fullscreen (Esc)' : 'Enter fullscreen inspection'}
               aria-label={isFullscreen ? 'Exit fullscreen output' : 'Enter fullscreen output'}
-              className="flex items-center justify-center w-6 h-6 rounded border transition-colors shrink-0 cursor-pointer"
+              className="continuum-pane-icon-btn flex items-center justify-center rounded border transition-colors shrink-0 cursor-pointer"
               style={{
                 backgroundColor: 'var(--bg-surface)',
                 borderColor: 'var(--border-strong)',
                 color: isFullscreen ? '#f1f5f9' : 'var(--text-secondary)',
               }}
             >
-              {isFullscreen ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
+              {isFullscreen ? <Minimize2 className="continuum-pane-icon" /> : <Maximize2 className="continuum-pane-icon" />}
             </button>
           </div>
         </div>

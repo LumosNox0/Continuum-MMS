@@ -121,14 +121,14 @@ export const FileExportMenu: React.FC<FileExportMenuProps> = ({
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
         aria-label="File & Export"
-        className="flex items-center gap-1.5 h-8 px-2.5 sm:px-3 rounded-md text-xs font-medium text-white continuum-btn-press hover:bg-[var(--accent-hover)] whitespace-nowrap shrink-0 cursor-pointer"
+        className="continuum-header-btn flex items-center gap-1.5 px-2 sm:px-3 rounded-md text-xs font-medium text-white continuum-btn-press hover:bg-[var(--accent-hover)] whitespace-nowrap shrink-0 cursor-pointer"
         style={{ backgroundColor: 'var(--accent-primary)' }}
       >
-        <Download className="w-3.5 h-3.5" />
+        <Download className="continuum-header-icon" />
         <span className="hidden sm:inline">File &amp; Export</span>
         <span className="sm:hidden">File</span>
         <ChevronDown
-          className="w-3.5 h-3.5 opacity-80 transition-transform duration-150"
+          className="continuum-header-icon opacity-80 transition-transform duration-150"
           style={{
             transform: open ? 'rotate(180deg)' : 'rotate(0deg)',
             transitionTimingFunction: 'var(--ease-out-snappy)',

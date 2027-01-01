@@ -1385,7 +1385,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   className="p-1 rounded continuum-accent-hover continuum-btn-press cursor-pointer"
                   style={{ color: openedFolder ? 'var(--accent-primary)' : 'var(--text-secondary)' }}
                 >
-                  <FolderOpen className="w-3.5 h-3.5" />
+                  <FolderOpen className="continuum-sidebar-icon" />
                 </button>
               )}
               <button
@@ -1404,7 +1404,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 className="p-1 rounded continuum-accent-hover continuum-btn-press cursor-pointer"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                <FilePlus className="w-3.5 h-3.5" />
+                <FilePlus className="continuum-sidebar-icon" />
               </button>
               <button
                 type="button"
@@ -1422,7 +1422,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 className="p-1 rounded continuum-accent-hover continuum-btn-press cursor-pointer"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                <FolderPlus className="w-3.5 h-3.5" />
+                <FolderPlus className="continuum-sidebar-icon" />
               </button>
               <button
                 type="button"
@@ -1438,7 +1438,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   color: filterOpen || filterQuery ? 'var(--accent-primary)' : 'var(--text-secondary)',
                 }}
               >
-                <Search className="w-3.5 h-3.5" />
+                <Search className="continuum-sidebar-icon" />
               </button>
               <button
                 type="button"
@@ -1447,7 +1447,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 className="p-1 rounded continuum-accent-hover continuum-btn-press cursor-pointer"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                <ListCollapse className="w-3.5 h-3.5" />
+                <ListCollapse className="continuum-sidebar-icon" />
               </button>
             </div>
           </div>

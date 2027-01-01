@@ -1,10 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BookOpen,
   Check,
   ChevronDown,
-  Code2,
-  LayoutGrid,
   RotateCcw,
   Search,
   Settings,
@@ -381,7 +378,10 @@ const FontDropdown: React.FC<FontDropdownProps> = ({
           <ShowcaseSpheres swatches={swatches} />
           <span
             className="text-[11px] font-medium truncate"
-            style={{ fontFamily: previewFont }}
+            style={{
+              fontFamily: previewFont,
+              fontVariationSettings: selected.variationSettings ?? 'normal',
+            }}
           >
             {selected.label}
           </span>
@@ -432,7 +432,10 @@ const FontDropdown: React.FC<FontDropdownProps> = ({
                   <ShowcaseSpheres swatches={swatches} />
                   <span
                     className="text-[11px] truncate"
-                    style={{ fontFamily: opt.stack || themeDefaultStack }}
+                    style={{
+                      fontFamily: opt.stack || themeDefaultStack,
+                      fontVariationSettings: opt.variationSettings ?? 'normal',
+                    }}
                   >
                     {opt.label}
                   </span>
@@ -491,7 +494,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
         title="Settings (Themes, Fonts & Editor)"
         aria-label="Open workspace settings"
         aria-expanded={open}
-        className="flex items-center justify-center w-8 h-8 rounded-md border continuum-btn-press cursor-pointer"
+        className="continuum-header-icon-btn flex items-center justify-center rounded-md border continuum-btn-press cursor-pointer"
         style={{
           backgroundColor: open ? 'var(--bg-elevated)' : 'var(--bg-surface)',
           borderColor: open ? 'var(--accent-primary)' : 'var(--border-subtle)',
@@ -499,7 +502,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
         }}
       >
         <Settings
-          className="w-4 h-4 transition-transform duration-200"
+          className="continuum-header-gear transition-transform duration-200"
           style={{
             transform: open ? 'rotate(45deg)' : 'rotate(0deg)',
             transitionTimingFunction: 'var(--ease-out-snappy)',
@@ -548,59 +551,6 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
           </div>
 
           <div className="p-3.5 space-y-4 text-xs">
-            {/* Workspace View Toggles */}
-            <section className="space-y-2">
-              <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                Workspace View
-              </div>
-              <div
-                className="grid grid-cols-3 gap-1 p-1 rounded-md border"
-                style={{
-                  backgroundColor: 'var(--bg-canvas)',
-                  borderColor: 'var(--border-subtle)',
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => onUpdate({ viewMode: 'studio' })}
-                  className="flex items-center justify-center gap-1 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer"
-                  style={{
-                    backgroundColor: prefs.viewMode === 'studio' ? 'var(--bg-elevated)' : 'transparent',
-                    color: prefs.viewMode === 'studio' ? 'var(--text-primary)' : 'var(--text-muted)',
-                  }}
-                >
-                  <Code2 className="w-3.5 h-3.5" />
-                  Studio
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onUpdate({ viewMode: 'gallery' })}
-                  className="flex items-center justify-center gap-1 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer"
-                  style={{
-                    backgroundColor: prefs.viewMode === 'gallery' ? 'var(--bg-elevated)' : 'transparent',
-                    color: prefs.viewMode === 'gallery' ? 'var(--text-primary)' : 'var(--text-muted)',
-                  }}
-                >
-                  <LayoutGrid className="w-3.5 h-3.5" />
-                  Gallery
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onUpdate({ viewMode: 'reference' })}
-                  title="Language Reference"
-                  aria-label="Language Reference"
-                  className="flex items-center justify-center gap-1 py-1.5 rounded text-[11px] font-medium transition-colors cursor-pointer"
-                  style={{
-                    backgroundColor: prefs.viewMode === 'reference' ? 'var(--bg-elevated)' : 'transparent',
-                    color: prefs.viewMode === 'reference' ? 'var(--text-primary)' : 'var(--text-muted)',
-                  }}
-                >
-                  <BookOpen className="w-3.5 h-3.5" />
-                  Ref
-                </button>
-              </div>
-            </section>
-
             {/* Theme Selector Dropdown (36 full-character themes) */}
             <section className="space-y-1.5">
               <div className="flex items-center justify-between">
@@ -815,7 +765,8 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
                   style={{
                     color: 'var(--syntax-directive)',
                     fontVariantLigatures: prefs.editorLigatures ? 'normal' : 'none',
-                    fontFeatureSettings: prefs.editorLigatures ? '"liga" 1, "calt" 1' : '"liga" 0, "calt" 0',
+                    fontFeatureSettings: prefs.editorLigatures ? 'var(--editor-features)' : '"liga" 0, "calt" 0',
+                    fontVariationSettings: 'var(--editor-variations)',
                   }}
                 >
                   =&gt; -&gt; == != &lt;= &gt;= &amp;&amp;

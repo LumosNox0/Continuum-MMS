@@ -2,11 +2,11 @@ import { MATH_CONSTANTS, SCALAR_FUNCTIONS, safeMod, safePow, samplePaletteStops 
 import { registerMacroGlyph } from './asciiMask';
 import { ColorSpaceRegistry, defaultColorSpaceRegistry } from './colorSpaces';
 import { spectrumRgb, thinFilmRgb } from './optics';
-import { optimizeFbmslProgram } from './optimizer';
+import { getLoweredAndOptimized, getLoweredProgram } from './compileCache';
+import { compileJitAudioRenderer, compileJitFieldRenderer } from './jsJit';
 import { classifyPostBlock, programUsesStereoPost, runAudioPostPipeline, runAudioPostStereoPipeline, runVisualPostPipeline } from './postProcessor';
 import { analyzeDeterminismAndCost } from './verifier';
 import { CompiledExecutor, CurveStroke, FbmslExpr, FbmslFunctionDecl, FbmslOperation, FbmslProgram } from './types';
-import { lowerDictionaryAndLayers } from './layersDict';
 
 type RegEnv = Float64Array;
 type ExprThunk = (env: RegEnv) => number;
@@ -177,8 +177,9 @@ export function createFbmslExecutor(
   inputProgram: FbmslProgram,
   options: FbmslEvalOptions = {}
 ): CompiledExecutor {
-  const rawProgram = lowerDictionaryAndLayers(inputProgram);
-  const optResult = options.disableOptimization ? null : optimizeFbmslProgram(rawProgram);
+  const { lowered: rawProgram, optimized: optResult } = options.disableOptimization
+    ? { lowered: getLoweredProgram(inputProgram), optimized: null }
+    : getLoweredAndOptimized(inputProgram);
   const program = optResult ? optResult.program : rawProgram;
   const staticVarNames = optResult ? optResult.staticVarNames : new Set<string>();
   const frameUniformVarNames = optResult ? optResult.frameUniformVarNames : new Set<string>();
@@ -921,7 +922,7 @@ export function createFbmslExecutor(
           const a0 = compileExpr(expr.args[0], depth + 1);
           const a1 = compileExpr(expr.args[1], depth + 1);
           switch (expr.name) {
-            case 'hypot': return (env) => Math.hypot(a0(env), a1(env));
+            case 'hypot': return (env) => { const x = a0(env); const y = a1(env); return Math.sqrt(x * x + y * y); };
             case 'atan2': return (env) => Math.atan2(a0(env), a1(env));
             case 'min': return (env) => { const x = a0(env); const y = a1(env); return x < y ? x : y; };
             case 'max': return (env) => { const x = a0(env); const y = a1(env); return x > y ? x : y; };
@@ -1494,7 +1495,7 @@ export function createFbmslExecutor(
         glEnv[sV] = gv;
         glEnv[sX] = 2 * gu - 1;
         glEnv[sY] = 1 - 2 * gv;
-        glEnv[sR] = Math.hypot(glEnv[sX], glEnv[sY]);
+        glEnv[sR] = Math.sqrt(glEnv[sX] * glEnv[sX] + glEnv[sY] * glEnv[sY]);
         glEnv[sTheta] = Math.atan2(glEnv[sY], glEnv[sX]);
         resetCapture(glCap);
         glRunner(glEnv, glCap);
@@ -1614,7 +1615,7 @@ export function createFbmslExecutor(
     workEnv[sT] = effT;
     workEnv[sTime] = effT;
     workEnv[sFrame] = effFrame;
-    if (usesR) workEnv[sR] = Math.hypot(effX, effY);
+    if (usesR) workEnv[sR] = Math.sqrt(effX * effX + effY * effY);
     if (usesTheta) workEnv[sTheta] = Math.atan2(effY, effX);
 
     resetCapture(scratchCapture);
@@ -1678,6 +1679,50 @@ export function createFbmslExecutor(
     return false;
   };
   const usesStereo = hasStereoOutputOp(allOps) || programUsesStereoPost(rawProgram);
+
+  const jitCtx = {
+    program,
+    hotOps,
+    frameUniformOps,
+    slotMap,
+    channelSlotIds: Array.from(channelSlotIds),
+    colorSpace: id.colorSpace,
+    xOffset: id.xOffset,
+    yOffset: id.yOffset,
+    exposure: renderExposure,
+    gamma: renderGamma,
+    clampOutput: renderClamp,
+    paletteMap,
+    processMaskDecls,
+    usesR,
+    usesTheta,
+    usesHistory,
+    isAvMode,
+    hasAudioReactive: false,
+    hasSampleImg: false,
+    hasSampleBuf: Boolean(program.process.buffers && program.process.buffers.length > 0),
+    hasAudioScope: false,
+    hasPersistentState: false,
+    hasProcessVarsWithArrayOrVec: false,
+  };
+  let jitFieldCompiled = false;
+  let jitField: ReturnType<typeof compileJitFieldRenderer> = null;
+  let jitAudioCompiled = false;
+  let jitAudio: ReturnType<typeof compileJitAudioRenderer> = null;
+  const getJitField = () => {
+    if (!jitFieldCompiled) {
+      jitFieldCompiled = true;
+      jitField = compileJitFieldRenderer(jitCtx);
+    }
+    return jitField;
+  };
+  const getJitAudio = () => {
+    if (!jitAudioCompiled) {
+      jitAudioCompiled = true;
+      jitAudio = !usesStereo ? compileJitAudioRenderer(jitCtx) : null;
+    }
+    return jitAudio;
+  };
 
   const evalAudioSample = (
     effT: number,
@@ -1932,25 +1977,39 @@ export function createFbmslExecutor(
       const scaleY = height > width ? height / Math.max(1, width) : 1;
       const shouldRunPost = postInfo.hasVisualPost && !renderOpts?.skipPost;
       if (!shouldRunPost) {
-        let offset = 0;
-        for (let py = 0; py < height; py++) {
-          const v = py * invH;
-          const y = (1 - 2 * v) * scaleY;
-          for (let px = 0; px < width; px++) {
-            const u = px * invW;
-            const x = (2 * u - 1) * scaleX;
-            workRegs.set(baseRegs);
-            evalVisualPoint(x, y, u, v, effT, effFrame, workRegs, tempRgba);
-            pixels[offset++] = (clamp01(tempRgba[0]) * 255) | 0;
-            pixels[offset++] = (clamp01(tempRgba[1]) * 255) | 0;
-            pixels[offset++] = (clamp01(tempRgba[2]) * 255) | 0;
-            pixels[offset++] = (clamp01(tempRgba[3]) * 255) | 0;
+        const jf = getJitField();
+        if (jf) {
+          jf(width, height, effT, effFrame, baseRegs, pixels);
+        } else {
+          let offset = 0;
+          for (let py = 0; py < height; py++) {
+            const v = py * invH;
+            const y = (1 - 2 * v) * scaleY;
+            for (let px = 0; px < width; px++) {
+              const u = px * invW;
+              const x = (2 * u - 1) * scaleX;
+              workRegs.set(baseRegs);
+              evalVisualPoint(x, y, u, v, effT, effFrame, workRegs, tempRgba);
+              pixels[offset++] = (clamp01(tempRgba[0]) * 255) | 0;
+              pixels[offset++] = (clamp01(tempRgba[1]) * 255) | 0;
+              pixels[offset++] = (clamp01(tempRgba[2]) * 255) | 0;
+              pixels[offset++] = (clamp01(tempRgba[3]) * 255) | 0;
+            }
           }
         }
         if (nextStepThunks.length > 0) stepPersistentState(baseRegs);
         if (usesHistory || isAvMode) {
-          const snapData = new Float32Array(width * height * 4);
-          for (let i = 0; i < snapData.length; i++) snapData[i] = pixels[i] / 255;
+          const snapLen = width * height * 4;
+          const snapData =
+            !usesHistory &&
+            lastFrameSnap &&
+            lastFrameSnap.width === width &&
+            lastFrameSnap.height === height &&
+            lastFrameSnap.data.length === snapLen
+              ? lastFrameSnap.data
+              : new Float32Array(snapLen);
+          const inv255 = 1 / 255;
+          for (let i = 0; i < snapLen; i++) snapData[i] = pixels[i] * inv255;
           lastFrameSnap = { width, height, data: snapData };
           if (usesHistory) {
             historyFrames.push(lastFrameSnap);
@@ -2015,6 +2074,7 @@ export function createFbmslExecutor(
         }
       } else {
         let pOff = 0;
+        let pIdx = 0;
         for (let py = 0; py < height; py++) {
           const v = py * invH;
           const y = (1 - 2 * v) * scaleY;
@@ -2027,11 +2087,11 @@ export function createFbmslExecutor(
             processRgba[pOff++] = tempRgba[1];
             processRgba[pOff++] = tempRgba[2];
             processRgba[pOff++] = tempRgba[3];
-            const pIdx = py * width + px;
             for (let mi = 0; mi < maskSlots.length; mi++) {
               const sl = maskSlots[mi].slot;
               maskSlots[mi].plane[pIdx] = sl !== undefined ? clamp01(workRegs[sl]) : 0;
             }
+            pIdx++;
           }
         }
       }
@@ -2068,11 +2128,16 @@ export function createFbmslExecutor(
       const invSr = 1 / sampleRate;
       baseRegs[sSr] = sampleRate;
       baseRegs[sDur] = dur;
-      for (let i = 0; i < sampleCount; i++) {
-        const effT = i * invSr + id.timeOffset;
-        const effFrame = Math.floor(effT * id.fps) + id.frameOffset;
-        workRegs.set(baseRegs);
-        buf[i] = evalAudioSample(effT, effFrame, i, sampleRate, dur, workRegs);
+      const ja = getJitAudio();
+      if (ja) {
+        ja(sampleCount, sampleRate, dur, id.timeOffset, id.fps, id.frameOffset, baseRegs, buf);
+      } else {
+        for (let i = 0; i < sampleCount; i++) {
+          const effT = i * invSr + id.timeOffset;
+          const effFrame = Math.floor(effT * id.fps) + id.frameOffset;
+          workRegs.set(baseRegs);
+          buf[i] = evalAudioSample(effT, effFrame, i, sampleRate, dur, workRegs);
+        }
       }
       if (postInfo.hasAudioPost && !renderOpts?.skipPost) {
         return runAudioPostPipeline({

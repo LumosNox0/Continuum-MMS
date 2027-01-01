@@ -136,7 +136,8 @@ function gradDot3(ix: number, iy: number, iz: number, dx: number, dy: number, dz
   const h1 = hash3(ix, iy, iz) * 2 - 1;
   const h2 = hash3(ix + 13.7, iy + 29.3, iz + 53.1) * 2 - 1;
   const h3 = hash3(ix - 41.2, iy + 7.9, iz - 19.4) * 2 - 1;
-  const inv = 1 / Math.max(1e-6, Math.hypot(h1, h2, h3));
+  const len = Math.sqrt(h1 * h1 + h2 * h2 + h3 * h3);
+  const inv = 1 / (len > 1e-6 ? len : 1e-6);
   return (h1 * dx + h2 * dy + h3 * dz) * inv;
 }
 
@@ -182,12 +183,13 @@ function simplex2(x: number, y: number): number {
   const by = ay - oy + K2;
   const cx = ax - 1 + 2 * K2;
   const cy = ay - 1 + 2 * K2;
-  const contrib = (px: number, py: number, gx: number, gy: number) => {
-    const m = Math.max(0.5 - px * px - py * py, 0);
-    const m4 = m * m * m * m;
-    return m4 * gradDot2(gx, gy, px, py);
-  };
-  const val = contrib(ax, ay, ix, iy) + contrib(bx, by, ix + ox, iy + oy) + contrib(cx, cy, ix + 1, iy + 1);
+  let val = 0;
+  let m = 0.5 - ax * ax - ay * ay;
+  if (m > 0) { const m2 = m * m; val += m2 * m2 * gradDot2(ix, iy, ax, ay); }
+  m = 0.5 - bx * bx - by * by;
+  if (m > 0) { const m2 = m * m; val += m2 * m2 * gradDot2(ix + ox, iy + oy, bx, by); }
+  m = 0.5 - cx * cx - cy * cy;
+  if (m > 0) { const m2 = m * m; val += m2 * m2 * gradDot2(ix + 1, iy + 1, cx, cy); }
   return Math.max(-1, Math.min(1, 70 * val));
 }
 
@@ -212,16 +214,18 @@ function simplex3(x: number, y: number, z: number): number {
     else if (x0 < z0) { j1 = 1; j2 = 1; k2 = 1; }
     else { j1 = 1; i2 = 1; j2 = 1; }
   }
-  const c = (dx: number, dy: number, dz: number, gx: number, gy: number, gz: number) => {
-    const m = Math.max(0.6 - dx * dx - dy * dy - dz * dz, 0);
-    const m4 = m * m * m * m;
-    return m4 * gradDot3(gx, gy, gz, dx, dy, dz);
-  };
-  const v =
-    c(x0, y0, z0, ix, iy, iz) +
-    c(x0 - i1 + G3, y0 - j1 + G3, z0 - k1 + G3, ix + i1, iy + j1, iz + k1) +
-    c(x0 - i2 + 2 * G3, y0 - j2 + 2 * G3, z0 - k2 + 2 * G3, ix + i2, iy + j2, iz + k2) +
-    c(x0 - 1 + 0.5, y0 - 1 + 0.5, z0 - 1 + 0.5, ix + 1, iy + 1, iz + 1);
+  const x1 = x0 - i1 + G3, y1 = y0 - j1 + G3, z1 = z0 - k1 + G3;
+  const x2 = x0 - i2 + 2 * G3, y2 = y0 - j2 + 2 * G3, z2 = z0 - k2 + 2 * G3;
+  const x3 = x0 - 0.5, y3 = y0 - 0.5, z3 = z0 - 0.5;
+  let v = 0;
+  let m = 0.6 - x0 * x0 - y0 * y0 - z0 * z0;
+  if (m > 0) { const m2 = m * m; v += m2 * m2 * gradDot3(ix, iy, iz, x0, y0, z0); }
+  m = 0.6 - x1 * x1 - y1 * y1 - z1 * z1;
+  if (m > 0) { const m2 = m * m; v += m2 * m2 * gradDot3(ix + i1, iy + j1, iz + k1, x1, y1, z1); }
+  m = 0.6 - x2 * x2 - y2 * y2 - z2 * z2;
+  if (m > 0) { const m2 = m * m; v += m2 * m2 * gradDot3(ix + i2, iy + j2, iz + k2, x2, y2, z2); }
+  m = 0.6 - x3 * x3 - y3 * y3 - z3 * z3;
+  if (m > 0) { const m2 = m * m; v += m2 * m2 * gradDot3(ix + 1, iy + 1, iz + 1, x3, y3, z3); }
   return Math.max(-1, Math.min(1, 32 * v));
 }
 
@@ -268,26 +272,26 @@ function voronoiEval(x: number, y: number, jitter = 1.0): { f1: number; f2: numb
   const iy = Math.floor(y);
   const fx = x - ix;
   const fy = y - iy;
-  let f1 = 8.0;
-  let f2 = 8.0;
+  let f1Sq = 64.0;
+  let f2Sq = 64.0;
   let id = 0.0;
   for (let oy = -1; oy <= 1; oy++) {
     for (let ox = -1; ox <= 1; ox++) {
       const cx = ix + ox;
       const cy = iy + oy;
-      const px = ox + 0.5 + (hash2(cx, cy) - 0.5) * j;
-      const py = oy + 0.5 + (hash2(cx + 17.3, cy - 31.7) - 0.5) * j;
-      const d = Math.hypot(px - fx, py - fy);
-      if (d < f1) {
-        f2 = f1;
-        f1 = d;
+      const dx = ox + 0.5 + (hash2(cx, cy) - 0.5) * j - fx;
+      const dy = oy + 0.5 + (hash2(cx + 17.3, cy - 31.7) - 0.5) * j - fy;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < f1Sq) {
+        f2Sq = f1Sq;
+        f1Sq = d2;
         id = hash2(cx - 11.1, cy + 43.9);
-      } else if (d < f2) {
-        f2 = d;
+      } else if (d2 < f2Sq) {
+        f2Sq = d2;
       }
     }
   }
-  return { f1, f2, id };
+  return { f1: Math.sqrt(f1Sq), f2: Math.sqrt(f2Sq), id };
 }
 
 function warpNoise(x: number, y: number, strength = 1.2, octaves = 4): number {
@@ -409,6 +413,28 @@ export function samplePaletteStops(
   return [last.r, last.g, last.b];
 }
 
+const MUSICAL_SCALES: ReadonlyArray<ReadonlyArray<number>> = [
+  [0, 2, 4, 5, 7, 9, 11], // 0: major
+  [0, 2, 3, 5, 7, 8, 10], // 1: minor
+  [0, 1, 3, 5, 7, 8, 10], // 2: phrygian
+  [0, 2, 3, 5, 7, 9, 10], // 3: dorian
+  [0, 3, 5, 7, 10],       // 4: minor pentatonic
+  [0, 2, 3, 5, 7, 8, 11], // 5: harmonic minor
+  [0, 2, 3, 7, 8],        // 6: hirajoshi
+];
+
+const MUSICAL_CHORDS: ReadonlyArray<ReadonlyArray<number>> = [
+  [0, 4, 7],         // 0: maj
+  [0, 3, 7],         // 1: min
+  [0, 4, 7, 11],     // 2: maj7
+  [0, 3, 7, 10],     // 3: min7
+  [0, 3, 7, 10, 14], // 4: min9
+  [0, 4, 7, 10],     // 5: dom7
+  [0, 3, 6],         // 6: dim
+  [0, 5, 7],         // 7: sus4
+  [0, 7, 12],        // 8: power
+];
+
 export type ScalarFn = (...args: number[]) => number;
 
 export const SCALAR_FUNCTIONS: Record<string, { minArgs: number; maxArgs: number; fn: ScalarFn }> = {
@@ -436,18 +462,18 @@ export const SCALAR_FUNCTIONS: Record<string, { minArgs: number; maxArgs: number
   pow: { minArgs: 2, maxArgs: 2, fn: safePow },
   exp: { minArgs: 1, maxArgs: 1, fn: (x) => Math.exp(clamp(x, -40, 40)) },
   log: { minArgs: 1, maxArgs: 1, fn: (x) => Math.log(Math.max(1e-9, x)) },
-  hypot: { minArgs: 2, maxArgs: 2, fn: (a, b) => Math.hypot(a, b) },
+  hypot: { minArgs: 2, maxArgs: 2, fn: (a, b) => Math.sqrt(a * a + b * b) },
   dot2: { minArgs: 4, maxArgs: 4, fn: (x1, y1, x2, y2) => x1 * x2 + y1 * y2 },
   dot3: { minArgs: 6, maxArgs: 6, fn: (x1, y1, z1, x2, y2, z2) => x1 * x2 + y1 * y2 + z1 * z2 },
-  len2: { minArgs: 2, maxArgs: 2, fn: (x, y) => Math.hypot(x, y) },
-  len3: { minArgs: 3, maxArgs: 3, fn: (x, y, z) => Math.hypot(x, y, z) },
-  dist2: { minArgs: 4, maxArgs: 4, fn: (x1, y1, x2, y2) => Math.hypot(x2 - x1, y2 - y1) },
-  dist3: { minArgs: 6, maxArgs: 6, fn: (x1, y1, z1, x2, y2, z2) => Math.hypot(x2 - x1, y2 - y1, z2 - z1) },
-  norm2x: { minArgs: 2, maxArgs: 2, fn: (x, y) => { const l = Math.hypot(x, y); return l > 1e-12 ? x / l : 0; } },
-  norm2y: { minArgs: 2, maxArgs: 2, fn: (x, y) => { const l = Math.hypot(x, y); return l > 1e-12 ? y / l : 0; } },
-  norm3x: { minArgs: 3, maxArgs: 3, fn: (x, y, z) => { const l = Math.hypot(x, y, z); return l > 1e-12 ? x / l : 0; } },
-  norm3y: { minArgs: 3, maxArgs: 3, fn: (x, y, z) => { const l = Math.hypot(x, y, z); return l > 1e-12 ? y / l : 0; } },
-  norm3z: { minArgs: 3, maxArgs: 3, fn: (x, y, z) => { const l = Math.hypot(x, y, z); return l > 1e-12 ? z / l : 0; } },
+  len2: { minArgs: 2, maxArgs: 2, fn: (x, y) => Math.sqrt(x * x + y * y) },
+  len3: { minArgs: 3, maxArgs: 3, fn: (x, y, z) => Math.sqrt(x * x + y * y + z * z) },
+  dist2: { minArgs: 4, maxArgs: 4, fn: (x1, y1, x2, y2) => { const dx = x2 - x1; const dy = y2 - y1; return Math.sqrt(dx * dx + dy * dy); } },
+  dist3: { minArgs: 6, maxArgs: 6, fn: (x1, y1, z1, x2, y2, z2) => { const dx = x2 - x1; const dy = y2 - y1; const dz = z2 - z1; return Math.sqrt(dx * dx + dy * dy + dz * dz); } },
+  norm2x: { minArgs: 2, maxArgs: 2, fn: (x, y) => { const l = Math.sqrt(x * x + y * y); return l > 1e-12 ? x / l : 0; } },
+  norm2y: { minArgs: 2, maxArgs: 2, fn: (x, y) => { const l = Math.sqrt(x * x + y * y); return l > 1e-12 ? y / l : 0; } },
+  norm3x: { minArgs: 3, maxArgs: 3, fn: (x, y, z) => { const l = Math.sqrt(x * x + y * y + z * z); return l > 1e-12 ? x / l : 0; } },
+  norm3y: { minArgs: 3, maxArgs: 3, fn: (x, y, z) => { const l = Math.sqrt(x * x + y * y + z * z); return l > 1e-12 ? y / l : 0; } },
+  norm3z: { minArgs: 3, maxArgs: 3, fn: (x, y, z) => { const l = Math.sqrt(x * x + y * y + z * z); return l > 1e-12 ? z / l : 0; } },
   cross3x: { minArgs: 6, maxArgs: 6, fn: (_ax, ay, az, _bx, by, bz) => ay * bz - az * by },
   cross3y: { minArgs: 6, maxArgs: 6, fn: (ax, _ay, az, bx, _by, bz) => az * bx - ax * bz },
   cross3z: { minArgs: 6, maxArgs: 6, fn: (ax, ay, _az, bx, by, _bz) => ax * by - ay * bx },
@@ -565,24 +591,40 @@ export const SCALAR_FUNCTIONS: Record<string, { minArgs: number; maxArgs: number
       const g2 = a2 * tilt2 * 1.12;
       const g3 = a3 * tilt3 * 1.05;
       // Alternating/staggered onset phases emulate cascade vocal-tract coupling and reduce spikiness
-      let d1 = Math.exp(-b1 * p * invF0);
-      let d2 = Math.exp(-b2 * p * invF0);
-      let d3 = Math.exp(-b3 * p * invF0);
-      let d4 = Math.exp(-b4 * p * invF0);
-      let d5 = Math.exp(-b5 * p * invF0);
+      const invF0p = p * invF0;
+      let d1 = Math.exp(-b1 * invF0p);
+      let d2 = Math.exp(-b2 * invF0p);
+      let d3 = Math.exp(-b3 * invF0p);
+      let d4 = Math.exp(-b4 * invF0p);
+      let d5 = d4 > 0.001 ? Math.exp(-b5 * invF0p) : 0;
       const e1 = Math.exp(-b1 * invF0);
       const e2 = Math.exp(-b2 * invF0);
       const e3 = Math.exp(-b3 * invF0);
-      const e4 = Math.exp(-b4 * invF0);
-      const e5 = Math.exp(-b5 * invF0);
+      const e4 = d4 > 0.001 ? Math.exp(-b4 * invF0) : 0;
+      const e5 = d5 > 0.001 ? Math.exp(-b5 * invF0) : 0;
+
+      // Exact phasor recurrence for k = 0..4 replaces ~20 Math.sin calls/sample with multiplies
+      const ph1 = w1 * invF0p;
+      const ph2 = w2 * invF0p + 0.55;
+      const ph3 = w3 * invF0p + 1.25;
+      const st1 = w1 * invF0;
+      const st2 = w2 * invF0;
+      const st3 = w3 * invF0;
+      let s1 = Math.sin(ph1), c1 = Math.cos(ph1);
+      const ss1 = Math.sin(st1), cs1 = Math.cos(st1);
+      let s2 = Math.sin(ph2), c2 = Math.cos(ph2);
+      const ss2 = Math.sin(st2), cs2 = Math.cos(st2);
+      let s3 = Math.sin(ph3), c3 = Math.cos(ph3);
+      const ss3 = Math.sin(st3), cs3 = Math.cos(st3);
+
       let acc = 0;
+      let tau = invF0p;
       for (let k = 0; k < 5; k++) {
-        const tau = (p + k) * invF0;
         if (tau > 0.048 || (k > 0 && d1 < 0.004 && d2 < 0.004 && d3 < 0.004)) break;
         const tailFade = tau > 0.036 ? 1 - (tau - 0.036) / 0.012 : 1;
         const attLo = tau < attDurF1 ? 0.5 * (1 - Math.cos((Math.PI * tau) / attDurF1)) : 1;
-        const low = g1 * attLo * d1 * Math.sin(w1 * tau);
-        let hi = g2 * d2 * Math.sin(w2 * tau + 0.55) + g3 * d3 * Math.sin(w3 * tau + 1.25);
+        const low = g1 * attLo * d1 * s1;
+        let hi = g2 * d2 * s2 + g3 * d3 * s3;
         if (d4 > 0.001) {
           hi += 0.052 * d4 * Math.sin(w4 * tau + 2.0);
           if (d5 > 0.001) {
@@ -591,15 +633,24 @@ export const SCALAR_FUNCTIONS: Record<string, { minArgs: number; maxArgs: number
         }
         const attHi = tau < attDur ? 0.5 * (1 - Math.cos((Math.PI * tau) / attDur)) : 1;
         acc += tailFade * (low + attHi * hi);
-        d1 *= e1;
-        d2 *= e2;
-        d3 *= e3;
-        d4 *= e4;
-        d5 *= e5;
+        d1 *= e1; d2 *= e2; d3 *= e3; d4 *= e4; d5 *= e5;
+        let ns = s1 * cs1 + c1 * ss1; c1 = c1 * cs1 - s1 * ss1; s1 = ns;
+        ns = s2 * cs2 + c2 * ss2; c2 = c2 * cs2 - s2 * ss2; s2 = ns;
+        ns = s3 * cs3 + c3 * ss3; c3 = c3 * cs3 - s3 * ss3; s3 = ns;
+        tau += invF0;
       }
-      // Smooth LF-inspired chest fundamental for natural body without harsh harmonic buzz
+      // Smooth LF-inspired chest fundamental via exact double/triple-angle identities
       const ang = Math.PI * 2 * p;
-      const chest = 0.24 * Math.sin(ang) + 0.055 * Math.sin(ang * 2 - 0.45) - 0.010 * Math.sin(ang * 3 - 0.85);
+      const sa = Math.sin(ang);
+      const ca = Math.cos(ang);
+      const s2a = 2 * sa * ca;
+      const c2a = ca * ca - sa * sa;
+      const s3a = s2a * ca + c2a * sa;
+      const c3a = c2a * ca - s2a * sa;
+      const chest =
+        0.24 * sa +
+        0.055 * (s2a * 0.9004471023526769 - c2a * 0.43496553411123023) -
+        0.01 * (s3a * 0.6599831458849821 - c3a * 0.7512804051402927);
       return (acc * 0.44 + chest) * 0.82;
     },
   },
@@ -638,7 +689,7 @@ export const SCALAR_FUNCTIONS: Record<string, { minArgs: number; maxArgs: number
   audio_stft: { minArgs: 2, maxArgs: 2, fn: () => 0 },
   audio_view: { minArgs: 2, maxArgs: 3, fn: () => 0 },
   // 3D SDF & domain primitives
-  sd_sphere: { minArgs: 4, maxArgs: 4, fn: (x, y, z, r) => Math.hypot(x, y, z) - r },
+  sd_sphere: { minArgs: 4, maxArgs: 4, fn: (x, y, z, r) => Math.sqrt(x * x + y * y + z * z) - r },
   sd_box: {
     minArgs: 6,
     maxArgs: 6,
@@ -646,9 +697,10 @@ export const SCALAR_FUNCTIONS: Record<string, { minArgs: number; maxArgs: number
       const qx = Math.abs(x) - bx;
       const qy = Math.abs(y) - by;
       const qz = Math.abs(z) - bz;
-      const outD = Math.hypot(Math.max(qx, 0), Math.max(qy, 0), Math.max(qz, 0));
-      const inD = Math.min(Math.max(qx, qy, qz), 0);
-      return outD + inD;
+      const ox = qx > 0 ? qx : 0;
+      const oy = qy > 0 ? qy : 0;
+      const oz = qz > 0 ? qz : 0;
+      return Math.sqrt(ox * ox + oy * oy + oz * oz) + Math.min(Math.max(qx, qy, qz), 0);
     },
   },
   sd_round_box: {
@@ -658,26 +710,29 @@ export const SCALAR_FUNCTIONS: Record<string, { minArgs: number; maxArgs: number
       const qx = Math.abs(x) - bx;
       const qy = Math.abs(y) - by;
       const qz = Math.abs(z) - bz;
-      const outD = Math.hypot(Math.max(qx, 0), Math.max(qy, 0), Math.max(qz, 0));
-      const inD = Math.min(Math.max(qx, qy, qz), 0);
-      return outD + inD - r;
+      const ox = qx > 0 ? qx : 0;
+      const oy = qy > 0 ? qy : 0;
+      const oz = qz > 0 ? qz : 0;
+      return Math.sqrt(ox * ox + oy * oy + oz * oz) + Math.min(Math.max(qx, qy, qz), 0) - r;
     },
   },
   sd_torus: {
     minArgs: 5,
     maxArgs: 5,
     fn: (x, y, z, maj, min) => {
-      const qx = Math.hypot(x, z) - maj;
-      return Math.hypot(qx, y) - min;
+      const qx = Math.sqrt(x * x + z * z) - maj;
+      return Math.sqrt(qx * qx + y * y) - min;
     },
   },
   sd_cylinder: {
     minArgs: 5,
     maxArgs: 5,
     fn: (x, y, z, r, h) => {
-      const dx = Math.abs(Math.hypot(x, z)) - r;
+      const dx = Math.sqrt(x * x + z * z) - r;
       const dy = Math.abs(y) - h;
-      return Math.min(Math.max(dx, dy), 0) + Math.hypot(Math.max(dx, 0), Math.max(dy, 0));
+      const ox = dx > 0 ? dx : 0;
+      const oy = dy > 0 ? dy : 0;
+      return Math.min(Math.max(dx, dy), 0) + Math.sqrt(ox * ox + oy * oy);
     },
   },
   sd_octahedron: {
@@ -707,7 +762,9 @@ export const SCALAR_FUNCTIONS: Record<string, { minArgs: number; maxArgs: number
         return m * 0.57735027;
       }
       const k = clamp(0.5 * (qz - qy + s), 0, s);
-      return Math.hypot(qx, qy - s + k, qz - k);
+      const dy = qy - s + k;
+      const dz = qz - k;
+      return Math.sqrt(qx * qx + dy * dy + dz * dz);
     },
   },
   sd_capsule: {
@@ -722,14 +779,17 @@ export const SCALAR_FUNCTIONS: Record<string, { minArgs: number; maxArgs: number
       const baz = bz - az;
       const baba = bax * bax + bay * bay + baz * baz;
       const h = baba > 1e-12 ? clamp((pax * bax + pay * bay + paz * baz) / baba, 0, 1) : 0;
-      return Math.hypot(pax - bax * h, pay - bay * h, paz - baz * h) - r;
+      const dx = pax - bax * h;
+      const dy = pay - bay * h;
+      const dz = paz - baz * h;
+      return Math.sqrt(dx * dx + dy * dy + dz * dz) - r;
     },
   },
   sd_plane: {
     minArgs: 7,
     maxArgs: 7,
     fn: (px, py, pz, nx, ny, nz, h) => {
-      const l = Math.hypot(nx, ny, nz);
+      const l = Math.sqrt(nx * nx + ny * ny + nz * nz);
       if (l < 1e-12) return py + h;
       return (px * nx + py * ny + pz * nz) / l + h;
     },
@@ -912,17 +972,7 @@ export const SCALAR_FUNCTIONS: Record<string, { minArgs: number; maxArgs: number
     minArgs: 2,
     maxArgs: 3,
     fn: (scaleIdx, degree, rootMidi = 60) => {
-      // Scale intervals selected by numeric index (compile-time string names resolved in namedArgs/executor)
-      const scales = [
-        [0, 2, 4, 5, 7, 9, 11], // 0: major
-        [0, 2, 3, 5, 7, 8, 10], // 1: minor
-        [0, 1, 3, 5, 7, 8, 10], // 2: phrygian
-        [0, 2, 3, 5, 7, 9, 10], // 3: dorian
-        [0, 3, 5, 7, 10],       // 4: minor pentatonic
-        [0, 2, 3, 5, 7, 8, 11], // 5: harmonic minor
-        [0, 2, 3, 7, 8],        // 6: hirajoshi
-      ];
-      const sc = scales[Math.abs(Math.round(scaleIdx)) % scales.length];
+      const sc = MUSICAL_SCALES[Math.abs(Math.round(scaleIdx)) % MUSICAL_SCALES.length];
       const d = Math.round(degree);
       const oct = Math.floor(d / sc.length);
       const step = ((d % sc.length) + sc.length) % sc.length;
@@ -933,18 +983,7 @@ export const SCALAR_FUNCTIONS: Record<string, { minArgs: number; maxArgs: number
     minArgs: 2,
     maxArgs: 3,
     fn: (chordIdx, voiceIdx, rootMidi = 60) => {
-      const chords = [
-        [0, 4, 7],        // 0: maj
-        [0, 3, 7],        // 1: min
-        [0, 4, 7, 11],    // 2: maj7
-        [0, 3, 7, 10],    // 3: min7
-        [0, 3, 7, 10, 14],// 4: min9
-        [0, 4, 7, 10],    // 5: dom7
-        [0, 3, 6],        // 6: dim
-        [0, 5, 7],        // 7: sus4
-        [0, 7, 12],       // 8: power
-      ];
-      const ch = chords[Math.abs(Math.round(chordIdx)) % chords.length];
+      const ch = MUSICAL_CHORDS[Math.abs(Math.round(chordIdx)) % MUSICAL_CHORDS.length];
       const v = Math.floor(voiceIdx);
       const oct = Math.floor(v / ch.length);
       const step = ((v % ch.length) + ch.length) % ch.length;

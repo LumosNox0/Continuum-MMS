@@ -1,5 +1,19 @@
 import { MATH_CONSTANTS } from './stdlib';
-import { optimizeFbmslProgram } from './optimizer';
+import { getLoweredAndOptimized, getLoweredProgram } from './compileCache';
+import {
+  collectFrameInvariantInitVars,
+  countExprNodes,
+  getConstInt,
+  getConstLoopBounds,
+  getHoistablePureFunctions,
+  inferExprRange,
+  isNonNegativeExpr,
+  isNonZeroExpr,
+  isPureBoolExpr,
+  isStrictlyPositiveExpr,
+  type FrameUniformSpec,
+  type RangeInfo,
+} from './rangeAnalyzer';
 import {
   compilePostGlslPasses,
   type GlslAsciiAtlasSpec,
@@ -7,7 +21,6 @@ import {
   type GlslPostPassMeta,
 } from './glslPostCompiler';
 import { FbmslExpr, FbmslFunctionDecl, FbmslOperation, FbmslProgram } from './types';
-import { lowerDictionaryAndLayers } from './layersDict';
 
 export interface GlslPassSpec {
   name: string;
@@ -41,12 +54,15 @@ export interface GlslCompileResult {
   dryPassIndex?: number;
   asciiAtlases?: GlslAsciiAtlasSpec[];
   kernelTextures?: GlslKernelTextureSpec[];
+  frameUniforms?: FrameUniformSpec[];
   passes?: GlslPassSpec[];
   error?: string;
 }
 
 export interface GlslCompileOptions {
   skipOptimize?: boolean;
+  /** Opt-in: hoist frame-invariant scalar init vars into `u_fu*` uniforms (caller must upload them). */
+  hoistFrameUniforms?: boolean;
 }
 
 const VERTEX_SHADER_SOURCE = `#version 300 es
@@ -109,7 +125,7 @@ const GLSL_HELPER_DEFS: Record<string, HelperDef> = {
   },
   fb_pow: {
     code: `float fb_pow(float a, float b) {
-  if (a == 0.0) return b == 0.0 ? 1.0 : (b > 0.0 ? 0.0 : 0.0);
+  if (a == 0.0) return b == 0.0 ? 1.0 : 0.0;
   if (a < 0.0) {
     float rb = floor(b + 0.5);
     if (abs(b - rb) < 1e-9) {
@@ -165,7 +181,7 @@ const GLSL_HELPER_DEFS: Record<string, HelperDef> = {
   float b = fb_hash2(ix + 1.0, iy);
   float c = fb_hash2(ix, iy + 1.0);
   float d = fb_hash2(ix + 1.0, iy + 1.0);
-  return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+  return mix(mix(a, b, ux), mix(c, d, ux), uy);
 }`,
   },
   fb_fbm: {
@@ -183,7 +199,7 @@ const GLSL_HELPER_DEFS: Record<string, HelperDef> = {
     freq *= 2.02;
     amp *= 0.5;
   }
-  return norm > 0.0 ? value / norm : 0.0;
+  return value / norm;
 }`,
   },
   fb_hash3: {
@@ -341,7 +357,7 @@ const GLSL_HELPER_DEFS: Record<string, HelperDef> = {
     freq *= 2.02;
     amp *= 0.5;
   }
-  return norm > 0.0 ? value / norm : 0.0;
+  return value / norm;
 }`,
   },
   fb_ridged: {
@@ -357,7 +373,7 @@ const GLSL_HELPER_DEFS: Record<string, HelperDef> = {
     freq *= 2.05;
     amp *= 0.5;
   }
-  return norm > 0.0 ? value / norm : 0.0;
+  return value / norm;
 }`,
   },
   fb_turbulence: {
@@ -372,7 +388,7 @@ const GLSL_HELPER_DEFS: Record<string, HelperDef> = {
     freq *= 2.02;
     amp *= 0.5;
   }
-  return norm > 0.0 ? value / norm : 0.0;
+  return value / norm;
 }`,
   },
   fb_voronoi_core: {
@@ -381,25 +397,29 @@ const GLSL_HELPER_DEFS: Record<string, HelperDef> = {
   float j = clamp(jitter, 0.0, 1.0);
   float ix = floor(x), iy = floor(y);
   float fx = x - ix, fy = y - iy;
-  float f1 = 8.0, f2 = 8.0, id = 0.0;
+  float f1Sq = 64.0, f2Sq = 64.0, id = 0.0;
   for (int oy = -1; oy <= 1; oy++) {
     for (int ox = -1; ox <= 1; ox++) {
       float cx = ix + float(ox);
       float cy = iy + float(oy);
-      float px = float(ox) + 0.5 + (fb_hash2(cx, cy) - 0.5) * j;
-      float py = float(oy) + 0.5 + (fb_hash2(cx + 17.3, cy - 31.7) - 0.5) * j;
-      float d = length(vec2(px - fx, py - fy));
-      if (d < f1) {
-        f2 = f1;
-        f1 = d;
+      float dx = float(ox) + 0.5 + (fb_hash2(cx, cy) - 0.5) * j - fx;
+      float dy = float(oy) + 0.5 + (fb_hash2(cx + 17.3, cy - 31.7) - 0.5) * j - fy;
+      float dSq = dx * dx + dy * dy;
+      if (dSq < f1Sq) {
+        f2Sq = f1Sq;
+        f1Sq = dSq;
         id = fb_hash2(cx - 11.1, cy + 43.9);
-      } else if (d < f2) {
-        f2 = d;
+      } else if (dSq < f2Sq) {
+        f2Sq = dSq;
       }
     }
   }
-  return vec3(f1, f2, id);
+  return vec3(sqrt(f1Sq), sqrt(f2Sq), id);
 }`,
+  },
+  fb_voronoi_edge: {
+    deps: ['fb_voronoi_core'],
+    code: 'float fb_voronoi_edge(float x, float y, float jitter) { vec3 v = fb_voronoi_core(x, y, jitter); return v.y - v.x; }',
   },
   fb_warp_noise: {
     deps: ['fb_fbm'],
@@ -667,23 +687,12 @@ const GLSL_HELPER_DEFS: Record<string, HelperDef> = {
     code: 'float fb_pan_r(float p) { return sin((clamp(p, -1.0, 1.0) * 0.5 + 0.5) * FB_PI * 0.5); }',
   },
   fb_hsv_to_rgb: {
-    deps: ['fb_mod'],
     code: `vec3 fb_hsv_to_rgb(float h, float s, float v) {
-  float hue = fb_mod(h, 1.0);
+  float hue = fract(h);
   float sat = clamp(s, 0.0, 1.0);
   float val = clamp(v, 0.0, 1.0);
-  float i = floor(hue * 6.0);
-  float f = hue * 6.0 - i;
-  float p = val * (1.0 - sat);
-  float q = val * (1.0 - f * sat);
-  float t = val * (1.0 - (1.0 - f) * sat);
-  int sector = int(fb_mod(i, 6.0));
-  if (sector == 0) return vec3(val, t, p);
-  if (sector == 1) return vec3(q, val, p);
-  if (sector == 2) return vec3(p, val, t);
-  if (sector == 3) return vec3(p, q, val);
-  if (sector == 4) return vec3(t, p, val);
-  return vec3(val, p, q);
+  vec3 k = clamp(abs(mod(hue * 6.0 + vec3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0);
+  return val * mix(vec3(1.0), k, sat);
 }`,
   },
   fb_hue2rgb: {
@@ -698,9 +707,9 @@ const GLSL_HELPER_DEFS: Record<string, HelperDef> = {
 }`,
   },
   fb_hsl_to_rgb: {
-    deps: ['fb_mod', 'fb_hue2rgb'],
+    deps: ['fb_hue2rgb'],
     code: `vec3 fb_hsl_to_rgb(float h, float s, float l) {
-  float hue = fb_mod(h, 1.0);
+  float hue = fract(h);
   float sat = clamp(s, 0.0, 1.0);
   float lig = clamp(l, 0.0, 1.0);
   if (sat == 0.0) return vec3(lig);
@@ -784,7 +793,9 @@ const GLSL_HELPER_DEFS: Record<string, HelperDef> = {
     code: `float fb_fresnel(float cosTheta, float f0) {
   float c = clamp(cosTheta, 0.0, 1.0);
   float f = clamp(f0, 0.0, 1.0);
-  return f + (1.0 - f) * pow(1.0 - c, 5.0);
+  float m = 1.0 - c;
+  float m2 = m * m;
+  return f + (1.0 - f) * m2 * m2 * m;
 }`,
   },
   fb_caustics: {
@@ -795,8 +806,9 @@ const GLSL_HELPER_DEFS: Record<string, HelperDef> = {
     float fi = float(i);
     float nx = px + 0.65 * sin(py * 1.7 + t * (0.9 + fi * 0.2));
     float ny = py + 0.65 * cos(px * 1.7 - t * (0.7 + fi * 0.15));
-    float v = abs(sin(nx + ny));
-    acc += pow(1.0 - v, 4.0) / fi;
+    float v = 1.0 - abs(sin(nx + ny));
+    float v2 = v * v;
+    acc += (v2 * v2) / fi;
     px = nx * 1.32; py = ny * 1.32;
   }
   return clamp(acc * 0.85, 0.0, 1.0);
@@ -826,8 +838,6 @@ function emitUsedHelpers(bodyCode: string): string {
     def.deps?.forEach(requireSymbol);
   };
 
-  // fb_clamp01 is always used by fb_tone / final fragColor
-  requireSymbol('fb_clamp01');
   for (const sym of Object.keys(GLSL_CONST_DEFS)) {
     if (bodyCode.includes(sym)) requireSymbol(sym);
   }
@@ -906,8 +916,16 @@ export function compileFbmslToGlsl(
   inputProgram: FbmslProgram,
   options: GlslCompileOptions = {}
 ): GlslCompileResult {
-  const rawProgram = lowerDictionaryAndLayers(inputProgram);
-  const program = options.skipOptimize ? rawProgram : optimizeFbmslProgram(rawProgram).program;
+  let rawProgram: FbmslProgram;
+  let program: FbmslProgram;
+  if (options.skipOptimize) {
+    rawProgram = getLoweredProgram(inputProgram);
+    program = rawProgram;
+  } else {
+    const cached = getLoweredAndOptimized(inputProgram);
+    rawProgram = cached.lowered;
+    program = cached.optimized.program;
+  }
 
   if (program.render.mode !== 'visual' && program.render.mode !== 'av') {
     return {
@@ -934,6 +952,8 @@ export function compileFbmslToGlsl(
     paramUniformMap.set(name, `u_p${idx}`);
   });
 
+  const fastMath = Boolean(program.render.fastMath);
+
   const fnMap = new Map<string, FbmslFunctionDecl>();
   for (const fn of program.process.functions) {
     fnMap.set(fn.name, fn);
@@ -951,6 +971,22 @@ export function compileFbmslToGlsl(
       const s = stops[0];
       paletteHelperLines.push(
         `vec3 ${fnName}(float t) { return vec3(${glslFloat(s.r)}, ${glslFloat(s.g)}, ${glslFloat(s.b)}); }`
+      );
+    } else if (stops.length === 2) {
+      const a = stops[0];
+      const b = stops[1];
+      const invSpan = 1 / Math.max(b.pos - a.pos, 1e-6);
+      paletteHelperLines.push(
+        `vec3 ${fnName}(float t) { return mix(vec3(${glslFloat(a.r)}, ${glslFloat(a.g)}, ${glslFloat(a.b)}), vec3(${glslFloat(b.r)}, ${glslFloat(b.g)}, ${glslFloat(b.b)}), clamp((t - ${glslFloat(a.pos)}) * ${glslFloat(invSpan)}, 0.0, 1.0)); }`
+      );
+    } else if (stops.length === 3) {
+      const a = stops[0];
+      const b = stops[1];
+      const c = stops[2];
+      const inv0 = 1 / Math.max(b.pos - a.pos, 1e-6);
+      const inv1 = 1 / Math.max(c.pos - b.pos, 1e-6);
+      paletteHelperLines.push(
+        `vec3 ${fnName}(float t) { float f0 = clamp((t - ${glslFloat(a.pos)}) * ${glslFloat(inv0)}, 0.0, 1.0); float f1 = clamp((t - ${glslFloat(b.pos)}) * ${glslFloat(inv1)}, 0.0, 1.0); return mix(mix(vec3(${glslFloat(a.r)}, ${glslFloat(a.g)}, ${glslFloat(a.b)}), vec3(${glslFloat(b.r)}, ${glslFloat(b.g)}, ${glslFloat(b.b)}), f0), vec3(${glslFloat(c.r)}, ${glslFloat(c.g)}, ${glslFloat(c.b)}), f1); }`
       );
     } else {
       const lines: string[] = [`vec3 ${fnName}(float t) {`, '  float tt = clamp(t, 0.0, 1.0);'];
@@ -994,13 +1030,33 @@ export function compileFbmslToGlsl(
   const stateDecls = program.init.states ?? [];
   const stateNameSet = new Set(stateDecls.map((st) => st.name));
 
+  // Pre-compute hoistable pure user functions (topologically ordered)
+  const hoistablePureFns = getHoistablePureFunctions(program, new Set(paramNames));
+  const hoistedFnMap = new Map<string, string>();
+  const hoistedFnDefs = new Map<string, string>();
+  const hoistedFnDeps = new Map<string, string[]>();
+  const safeHoistName = (name: string): string => {
+    const cleaned = name.replace(/[^a-zA-Z0-9_]/g, '_').replace(/^_+/, '').replace(/__+/g, '_');
+    return `fb_fn_${cleaned || 'fn'}`;
+  };
+
+  // Optional frame-invariant uniform hoisting
+  const frameUniformSpecs: FrameUniformSpec[] = options.hoistFrameUniforms
+    ? collectFrameInvariantInitVars(program, new Set(hoistablePureFns.map((f) => f.name)))
+    : [];
+  const frameUniformMap = new Map<string, string>();
+  for (const spec of frameUniformSpecs) frameUniformMap.set(spec.varName, spec.uniformName);
+
   const compilePass = (passName: string, passOps: FbmslOperation[], isMainPass: boolean): GlslPassSpec => {
     let preStmts: string[] = [];
     let tempCounter = 0;
     const declaredLocals = new Set<string>();
     const varArrayMeta = new Map<string, { glslName: string; length: number }>();
     const varVecMeta = new Map<string, { glslName: string; dim: number }>();
-    const loopStepStack: Array<{ lv: string; stepVar: string }> = [];
+    const loopStepStack: Array<{ lv: string; stepVar: string; isNativeFor?: boolean }> = [];
+    const rangeEnv = new Map<string, RangeInfo>();
+    const boolVars = new Set<string>();
+    let allowHoistEmit = true;
 
     let usesFeedback = false;
     let usesHistoryLocal = false;
@@ -1039,6 +1095,65 @@ export function compileFbmslToGlsl(
     const local: string[] = [];
     preStmts = local;
     const code = emitExpr(expr, bindings, scopeSet, depth);
+    preStmts = prev;
+    return { code, stmts: local };
+  };
+
+  const NEGATE_CMP: Record<string, string> = {
+    '<': '>=',
+    '<=': '>',
+    '>': '<=',
+    '>=': '<',
+    '==': '!=',
+    '!=': '==',
+  };
+
+  const emitBoolExpr = (
+    expr: FbmslExpr,
+    bindings: Map<string, string>,
+    scopeSet: Set<string>,
+    depth = 0,
+    negate = false
+  ): string => {
+    if (depth > 48) return negate ? 'true' : 'false';
+    if (expr.type === 'ident' && boolVars.has(expr.name) && !bindings.has(expr.name)) {
+      const id = safeIdent(expr.name);
+      return negate ? `(!${id})` : id;
+    }
+    if (expr.type === 'unary' && expr.op === '!') {
+      return emitBoolExpr(expr.operand, bindings, scopeSet, depth + 1, !negate);
+    }
+    if (expr.type === 'binary') {
+      if (expr.op in NEGATE_CMP) {
+        const l = emitExpr(expr.left, bindings, scopeSet, depth + 1);
+        const r = emitExpr(expr.right, bindings, scopeSet, depth + 1);
+        const opStr = negate ? NEGATE_CMP[expr.op] : expr.op;
+        return `((${l}) ${opStr} (${r}))`;
+      }
+      if (expr.op === '&&' || expr.op === '||') {
+        const l = emitBoolExpr(expr.left, bindings, scopeSet, depth + 1, negate);
+        const right = emitBoolExprTo(expr.right, bindings, scopeSet, depth + 1, negate);
+        if (right.stmts.length === 0) {
+          const opStr = negate ? (expr.op === '&&' ? '||' : '&&') : expr.op;
+          return `((${l}) ${opStr} (${right.code}))`;
+        }
+      }
+    }
+    const v = emitExpr(expr, bindings, scopeSet, depth + 1);
+    return `((${v}) ${negate ? '==' : '!='} 0.0)`;
+  };
+
+  const emitBoolExprTo = (
+    expr: FbmslExpr,
+    bindings: Map<string, string>,
+    scopeSet: Set<string>,
+    depth: number,
+    negate = false
+  ): { code: string; stmts: string[] } => {
+    const prev = preStmts;
+    const local: string[] = [];
+    preStmts = local;
+    const code = emitBoolExpr(expr, bindings, scopeSet, depth, negate);
     preStmts = prev;
     return { code, stmts: local };
   };
@@ -1185,6 +1300,8 @@ export function compileFbmslToGlsl(
         }
         const pUni = paramUniformMap.get(expr.name);
         if (pUni) return pUni;
+        const fuUni = frameUniformMap.get(expr.name);
+        if (fuUni) return fuUni;
         if (
           expr.name === 'x' || expr.name === 'y' || expr.name === 'u' || expr.name === 'v' ||
           expr.name === 't' || expr.name === 'time' || expr.name === 'frame' ||
@@ -1192,6 +1309,9 @@ export function compileFbmslToGlsl(
           expr.name === 'i' || expr.name === 'sr' || expr.name === 'dur'
         ) {
           return safeIdent(expr.name);
+        }
+        if (boolVars.has(expr.name)) {
+          return `(${safeIdent(expr.name)} ? 1.0 : 0.0)`;
         }
         if (scopeSet.has(expr.name) || declaredLocals.has(expr.name)) {
           return safeIdent(expr.name);
@@ -1212,52 +1332,92 @@ export function compileFbmslToGlsl(
 
       case 'unary': {
         const inner = emitExpr(expr.operand, bindings, scopeSet, depth + 1);
-        if (expr.op === '-') return `(-(${inner}))`;
+        if (expr.op === '-') {
+          if (expr.operand.type === 'number' && expr.operand.value >= 0) return `-${inner}`;
+          if (expr.operand.type === 'ident') return `(-${inner})`;
+          return `(-(${inner}))`;
+        }
         return `((${inner}) == 0.0 ? 1.0 : 0.0)`;
       }
 
       case 'binary': {
         if (expr.op === '&&' || expr.op === '||') {
-          const l = emitExpr(expr.left, bindings, scopeSet, depth + 1);
-          const right = emitExprTo(expr.right, bindings, scopeSet, depth + 1);
+          const l = emitBoolExpr(expr.left, bindings, scopeSet, depth + 1);
+          const right = emitBoolExprTo(expr.right, bindings, scopeSet, depth + 1);
           if (right.stmts.length > 0) {
             const tmp = `tmp_sc${tempCounter++}`;
             if (expr.op === '&&') {
               preStmts.push(`  float ${tmp} = 0.0;`);
-              preStmts.push(`  if ((${l}) != 0.0) {`);
+              preStmts.push(`  if (${l}) {`);
               for (const s of right.stmts) preStmts.push(`  ${s}`);
-              preStmts.push(`    ${tmp} = (${right.code}) != 0.0 ? 1.0 : 0.0;`);
+              preStmts.push(`    ${tmp} = (${right.code}) ? 1.0 : 0.0;`);
               preStmts.push('  }');
             } else {
               preStmts.push(`  float ${tmp} = 1.0;`);
-              preStmts.push(`  if ((${l}) == 0.0) {`);
+              preStmts.push(`  if (!(${l})) {`);
               for (const s of right.stmts) preStmts.push(`  ${s}`);
-              preStmts.push(`    ${tmp} = (${right.code}) != 0.0 ? 1.0 : 0.0;`);
+              preStmts.push(`    ${tmp} = (${right.code}) ? 1.0 : 0.0;`);
               preStmts.push('  }');
             }
             return tmp;
           }
           return expr.op === '&&'
-            ? `(((${l}) != 0.0 && (${right.code}) != 0.0) ? 1.0 : 0.0)`
-            : `(((${l}) != 0.0 || (${right.code}) != 0.0) ? 1.0 : 0.0)`;
+            ? `(((${l}) && (${right.code})) ? 1.0 : 0.0)`
+            : `(((${l}) || (${right.code})) ? 1.0 : 0.0)`;
         }
 
         const l = emitExpr(expr.left, bindings, scopeSet, depth + 1);
         const r = emitExpr(expr.right, bindings, scopeSet, depth + 1);
+        const lAtom = expr.left.type === 'ident' || (expr.left.type === 'number' && expr.left.value >= 0) ? l : `(${l})`;
+        const rAtom = expr.right.type === 'ident' || (expr.right.type === 'number' && expr.right.value >= 0) ? r : `(${r})`;
         switch (expr.op) {
-          case '+': return `((${l}) + (${r}))`;
-          case '-': return `((${l}) - (${r}))`;
-          case '*': return `((${l}) * (${r}))`;
+          case '+': return `(${lAtom} + ${rAtom})`;
+          case '-': return `(${lAtom} - ${rAtom})`;
+          case '*': return `(${lAtom} * ${rAtom})`;
           case '/':
             // Strength reduction: multiply by reciprocal for non-zero literal divisors
             if (expr.right.type === 'number' && expr.right.value !== 0 && Number.isFinite(expr.right.value)) {
-              return `((${l}) * ${glslFloat(1 / expr.right.value)})`;
+              return `(${lAtom} * ${glslFloat(1 / expr.right.value)})`;
+            }
+            if (fastMath || isNonZeroExpr(expr.right, rangeEnv)) {
+              return `(${lAtom} / ${rAtom})`;
             }
             return `fb_div(${l}, ${r})`;
-          case '%': return `fb_mod(${l}, ${r})`;
+          case '%':
+            if (expr.right.type === 'number' && expr.right.value === 1) {
+              return `fract(${l})`;
+            }
+            if (fastMath || (isNonNegativeExpr(expr.left, rangeEnv) && isStrictlyPositiveExpr(expr.right, rangeEnv))) {
+              return `mod(${l}, ${r})`;
+            }
+            return `fb_mod(${l}, ${r})`;
           case '^':
-            if (expr.right.type === 'number' && expr.right.value === 0.5) {
-              return `fb_sqrt(${l})`;
+            if (expr.right.type === 'number') {
+              const ev = expr.right.value;
+              if (ev === 0) return '1.0';
+              if (ev === 1) return l;
+              if (ev === -1) {
+                return fastMath || isNonZeroExpr(expr.left, rangeEnv)
+                  ? `(1.0 / ${lAtom})`
+                  : `fb_div(1.0, ${l})`;
+              }
+              if (ev === 0.5) {
+                return fastMath || isNonNegativeExpr(expr.left, rangeEnv)
+                  ? `sqrt(${l})`
+                  : `sqrt(max(${l}, 0.0))`;
+              }
+              if (ev === 2 && (expr.left.type === 'ident' || expr.left.type === 'number')) {
+                return `(${lAtom} * ${lAtom})`;
+              }
+              if (ev === 3 && (expr.left.type === 'ident' || expr.left.type === 'number')) {
+                return `(${lAtom} * ${lAtom} * ${lAtom})`;
+              }
+              if (ev === 4 && (expr.left.type === 'ident' || expr.left.type === 'number')) {
+                return `(${lAtom} * ${lAtom} * ${lAtom} * ${lAtom})`;
+              }
+            }
+            if (fastMath || isNonNegativeExpr(expr.left, rangeEnv)) {
+              return `pow(${l}, ${r})`;
             }
             return `fb_pow(${l}, ${r})`;
           case '<': return `((${l}) < (${r}) ? 1.0 : 0.0)`;
@@ -1271,13 +1431,13 @@ export function compileFbmslToGlsl(
       }
 
       case 'ternary': {
-        const c = emitExpr(expr.condition, bindings, scopeSet, depth + 1);
+        const c = emitBoolExpr(expr.condition, bindings, scopeSet, depth + 1);
         const cons = emitExprTo(expr.consequent, bindings, scopeSet, depth + 1);
         const alt = emitExprTo(expr.alternate, bindings, scopeSet, depth + 1);
         if (cons.stmts.length > 0 || alt.stmts.length > 0) {
           const tmp = `tmp_tn${tempCounter++}`;
           preStmts.push(`  float ${tmp} = 0.0;`);
-          preStmts.push(`  if ((${c}) != 0.0) {`);
+          preStmts.push(`  if (${c}) {`);
           for (const s of cons.stmts) preStmts.push(`  ${s}`);
           preStmts.push(`    ${tmp} = ${cons.code};`);
           preStmts.push('  } else {');
@@ -1286,7 +1446,7 @@ export function compileFbmslToGlsl(
           preStmts.push('  }');
           return tmp;
         }
-        return `((${c}) != 0.0 ? (${cons.code}) : (${alt.code}))`;
+        return `(${c} ? (${cons.code}) : (${alt.code}))`;
       }
 
       case 'array': {
@@ -1299,15 +1459,22 @@ export function compileFbmslToGlsl(
       }
 
       case 'index': {
+        const constIdx = getConstInt(expr.index);
+        const idxRange = inferExprRange(expr.index, rangeEnv);
         const idxCode = emitExpr(expr.index, bindings, scopeSet, depth + 1);
+        const formatIdx = (len: number): string => {
+          if (constIdx !== null && constIdx >= 0 && constIdx < len) return `${constIdx}`;
+          if (idxRange.isInt && idxRange.min >= 0 && idxRange.max <= len - 1) return `int(${idxCode})`;
+          return `int(clamp(floor(${idxCode}), 0.0, ${glslFloat(len - 1)}))`;
+        };
         if (expr.target.type === 'ident') {
           const meta = varArrayMeta.get(expr.target.name);
           if (meta && meta.length > 0) {
-            return `${meta.glslName}[int(clamp(floor(${idxCode}), 0.0, ${glslFloat(meta.length - 1)}))]`;
+            return `${meta.glslName}[${formatIdx(meta.length)}]`;
           }
           const vm = varVecMeta.get(expr.target.name);
           if (vm) {
-            return `${vm.glslName}[int(clamp(floor(${idxCode}), 0.0, ${glslFloat(Math.max(0, vm.dim - 1))}))]`;
+            return `${vm.glslName}[${formatIdx(Math.max(1, vm.dim))}]`;
           }
         }
         if (expr.target.type === 'array' && expr.target.elements.length > 0) {
@@ -1315,7 +1482,7 @@ export function compileFbmslToGlsl(
           const elems = expr.target.elements.map((el) => emitExpr(el, bindings, scopeSet, depth + 1));
           const arrName = `tmp_arr${tempCounter++}`;
           preStmts.push(`  float ${arrName}[${n}] = float[${n}](${elems.join(', ')});`);
-          return `${arrName}[int(clamp(floor(${idxCode}), 0.0, ${glslFloat(n - 1)}))]`;
+          return `${arrName}[${formatIdx(n)}]`;
         }
         return '0.0';
       }
@@ -1367,12 +1534,18 @@ export function compileFbmslToGlsl(
             case '/':
               if (step.expr.type === 'number' && step.expr.value !== 0 && Number.isFinite(step.expr.value)) {
                 preStmts.push(`  ${varName} = ${varName} * ${glslFloat(1 / step.expr.value)};`);
+              } else if (fastMath || isNonZeroExpr(step.expr, rangeEnv)) {
+                preStmts.push(`  ${varName} = ${varName} / (${rhs});`);
               } else {
                 preStmts.push(`  ${varName} = fb_div(${varName}, ${rhs});`);
               }
               break;
-            case '%': preStmts.push(`  ${varName} = fb_mod(${varName}, ${rhs});`); break;
-            case '^': preStmts.push(`  ${varName} = fb_pow(${varName}, ${rhs});`); break;
+            case '%':
+              preStmts.push(`  ${varName} = ${fastMath ? `mod(${varName}, ${rhs})` : `fb_mod(${varName}, ${rhs})`};`);
+              break;
+            case '^':
+              preStmts.push(`  ${varName} = ${fastMath ? `pow(${varName}, ${rhs})` : `fb_pow(${varName}, ${rhs})`};`);
+              break;
           }
         }
         return varName;
@@ -1384,14 +1557,26 @@ export function compileFbmslToGlsl(
         }
         const userFn = fnMap.get(expr.name);
         if (userFn) {
+          const hoistedName = allowHoistEmit ? hoistedFnMap.get(expr.name) : undefined;
+          if (hoistedName) {
+            const hArgs = userFn.params.map((_, i) =>
+              expr.args[i] ? emitExpr(expr.args[i], bindings, scopeSet, depth + 1) : '0.0'
+            );
+            return `${hoistedName}(${hArgs.join(', ')})`;
+          }
           const nextBindings = new Map(bindings);
           for (let i = 0; i < userFn.params.length; i++) {
-            const argCode = expr.args[i]
-              ? emitExpr(expr.args[i], bindings, scopeSet, depth + 1)
+            const argExpr = expr.args[i];
+            const argCode = argExpr
+              ? emitExpr(argExpr, bindings, scopeSet, depth + 1)
               : '0.0';
-            const argVar = `tmp_a${tempCounter++}`;
-            preStmts.push(`  float ${argVar} = ${argCode};`);
-            nextBindings.set(userFn.params[i], argVar);
+            if (!argExpr || argExpr.type === 'number' || argExpr.type === 'ident') {
+              nextBindings.set(userFn.params[i], argCode);
+            } else {
+              const argVar = `tmp_a${tempCounter++}`;
+              preStmts.push(`  float ${argVar} = ${argCode};`);
+              nextBindings.set(userFn.params[i], argVar);
+            }
           }
           return emitExpr(userFn.body, nextBindings, scopeSet, depth + 1);
         }
@@ -1475,8 +1660,14 @@ export function compileFbmslToGlsl(
           case 'sin': return `sin(${args[0]})`;
           case 'cos': return `cos(${args[0]})`;
           case 'tan': return `tan(${args[0]})`;
-          case 'asin': return `fb_asin(${args[0]})`;
-          case 'acos': return `fb_acos(${args[0]})`;
+          case 'asin': {
+            const ar = inferExprRange(expr.args[0], rangeEnv);
+            return fastMath || (ar.min >= -1 && ar.max <= 1) ? `asin(${args[0]})` : `asin(clamp(${args[0]}, -1.0, 1.0))`;
+          }
+          case 'acos': {
+            const ar = inferExprRange(expr.args[0], rangeEnv);
+            return fastMath || (ar.min >= -1 && ar.max <= 1) ? `acos(${args[0]})` : `acos(clamp(${args[0]}, -1.0, 1.0))`;
+          }
           case 'atan': return `atan(${args[0]})`;
           case 'atan2': return `atan(${args[0]}, ${args[1]})`;
           case 'sinh': return `sinh(${args[0]})`;
@@ -1488,25 +1679,63 @@ export function compileFbmslToGlsl(
           case 'ceil': return `ceil(${args[0]})`;
           case 'round': return `floor(${args[0]} + 0.5)`;
           case 'fract': return `fract(${args[0]})`;
-          case 'mod': return `fb_mod(${args[0]}, ${args[1]})`;
+          case 'mod':
+            if (expr.args[1]?.type === 'number' && expr.args[1].value === 1) {
+              return `fract(${args[0]})`;
+            }
+            if (fastMath || (isNonNegativeExpr(expr.args[0], rangeEnv) && isStrictlyPositiveExpr(expr.args[1], rangeEnv))) {
+              return `mod(${args[0]}, ${args[1]})`;
+            }
+            return `fb_mod(${args[0]}, ${args[1]})`;
           case 'min': return args.reduce((acc, a) => `min(${acc}, ${a})`);
           case 'max': return args.reduce((acc, a) => `max(${acc}, ${a})`);
           case 'clamp': return `clamp(${args[0]}, ${args[1]}, ${args[2]})`;
-          case 'sqrt': return `fb_sqrt(${args[0]})`;
+          case 'sqrt':
+            return fastMath || isNonNegativeExpr(expr.args[0], rangeEnv)
+              ? `sqrt(${args[0]})`
+              : `sqrt(max(${args[0]}, 0.0))`;
           case 'pow':
-            if (expr.args[1]?.type === 'number' && expr.args[1].value === 0.5) {
-              return `fb_sqrt(${args[0]})`;
+            if (expr.args[1]?.type === 'number') {
+              const ev = expr.args[1].value;
+              if (ev === 0) return '1.0';
+              if (ev === 1) return args[0];
+              if (ev === -1) {
+                return fastMath || isNonZeroExpr(expr.args[0], rangeEnv)
+                  ? `(1.0 / (${args[0]}))`
+                  : `fb_div(1.0, ${args[0]})`;
+              }
+              if (ev === 0.5) {
+                return fastMath || isNonNegativeExpr(expr.args[0], rangeEnv)
+                  ? `sqrt(${args[0]})`
+                  : `sqrt(max(${args[0]}, 0.0))`;
+              }
+              if (ev === 2 && (expr.args[0].type === 'ident' || expr.args[0].type === 'number')) {
+                return `(${args[0]} * ${args[0]})`;
+              }
+              if (ev === 3 && (expr.args[0].type === 'ident' || expr.args[0].type === 'number')) {
+                return `(${args[0]} * ${args[0]} * ${args[0]})`;
+              }
+              if (ev === 4 && (expr.args[0].type === 'ident' || expr.args[0].type === 'number')) {
+                return `(${args[0]} * ${args[0]} * ${args[0]} * ${args[0]})`;
+              }
+            }
+            if (fastMath || isNonNegativeExpr(expr.args[0], rangeEnv)) {
+              return `pow(${args[0]}, ${args[1]})`;
             }
             return `fb_pow(${args[0]}, ${args[1]})`;
-          case 'exp': return `fb_exp(${args[0]})`;
-          case 'log': return `fb_log(${args[0]})`;
+          case 'exp':
+            return fastMath ? `exp(${args[0]})` : `exp(clamp(${args[0]}, -40.0, 40.0))`;
+          case 'log':
+            return fastMath || isStrictlyPositiveExpr(expr.args[0], rangeEnv)
+              ? `log(${args[0]})`
+              : `log(max(${args[0]}, 1e-9))`;
           case 'hypot': return `length(vec2(${args[0]}, ${args[1]}))`;
-          case 'dot2': return `fb_dot2(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}, ${args[3] ?? '0.0'})`;
-          case 'dot3': return `fb_dot3(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}, ${args[3] ?? '0.0'}, ${args[4] ?? '0.0'}, ${args[5] ?? '0.0'})`;
-          case 'len2': return `fb_len2(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'})`;
-          case 'len3': return `fb_len3(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'})`;
-          case 'dist2': return `fb_dist2(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}, ${args[3] ?? '0.0'})`;
-          case 'dist3': return `fb_dist3(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}, ${args[3] ?? '0.0'}, ${args[4] ?? '0.0'}, ${args[5] ?? '0.0'})`;
+          case 'dot2': return `dot(vec2(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}), vec2(${args[2] ?? '0.0'}, ${args[3] ?? '0.0'}))`;
+          case 'dot3': return `dot(vec3(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}), vec3(${args[3] ?? '0.0'}, ${args[4] ?? '0.0'}, ${args[5] ?? '0.0'}))`;
+          case 'len2': return `length(vec2(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}))`;
+          case 'len3': return `length(vec3(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}))`;
+          case 'dist2': return `distance(vec2(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}), vec2(${args[2] ?? '0.0'}, ${args[3] ?? '0.0'}))`;
+          case 'dist3': return `distance(vec3(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'}), vec3(${args[3] ?? '0.0'}, ${args[4] ?? '0.0'}, ${args[5] ?? '0.0'}))`;
           case 'norm2x': return `fb_norm2x(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'})`;
           case 'norm2y': return `fb_norm2y(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'})`;
           case 'norm3x': return `fb_norm3x(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '0.0'})`;
@@ -1520,8 +1749,16 @@ export function compileFbmslToGlsl(
           case 'mix':
           case 'lerp':
             return `mix(${args[0]}, ${args[1]}, ${args[2]})`;
-          case 'step': return `fb_step(${args[0]}, ${args[1]})`;
-          case 'smoothstep': return `fb_smoothstep(${args[0]}, ${args[1]}, ${args[2]})`;
+          case 'step': return `step(${args[0]}, ${args[1]})`;
+          case 'smoothstep':
+            if (
+              expr.args[0]?.type === 'number' &&
+              expr.args[1]?.type === 'number' &&
+              expr.args[0].value < expr.args[1].value
+            ) {
+              return `smoothstep(${args[0]}, ${args[1]}, ${args[2]})`;
+            }
+            return `fb_smoothstep(${args[0]}, ${args[1]}, ${args[2]})`;
           case 'tri': return `fb_tri(${args[0]})`;
           case 'saw': return `fb_saw(${args[0]})`;
           case 'square': return `fb_square(${args[0]})`;
@@ -1546,10 +1783,8 @@ export function compileFbmslToGlsl(
           case 'voronoi':
           case 'worley':
             return `fb_voronoi_core(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '1.0'}).x`;
-          case 'voronoi_edge': {
-            const vExpr = `fb_voronoi_core(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '1.0'})`;
-            return `((${vExpr}).y - (${vExpr}).x)`;
-          }
+          case 'voronoi_edge':
+            return `fb_voronoi_edge(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '1.0'})`;
           case 'voronoi_id':
             return `fb_voronoi_core(${args[0] ?? '0.0'}, ${args[1] ?? '0.0'}, ${args[2] ?? '1.0'}).z`;
           case 'warp_noise':
@@ -1662,6 +1897,18 @@ export function compileFbmslToGlsl(
         bodyLines.push(`${indent}${id} = ${vName}.x;`);
       } else {
         bodyLines.push(`${indent}float ${id} = ${vName}.x;`);
+        scopeDeclared.add(targetName);
+      }
+      return;
+    }
+
+    if (boolVars.has(targetName)) {
+      const bVal = emitBoolExpr(expr, emptyBindings, scopeDeclared);
+      flushPreTo(indent);
+      if (scopeDeclared.has(targetName)) {
+        bodyLines.push(`${indent}${id} = ${bVal};`);
+      } else {
+        bodyLines.push(`${indent}bool ${id} = ${bVal};`);
         scopeDeclared.add(targetName);
       }
       return;
@@ -1826,6 +2073,40 @@ export function compileFbmslToGlsl(
     return { ops: keptRev, liveIn: live };
   };
 
+  // Compile hoistable pure user functions once (topological order, only if preStmts-free and non-trivial)
+  if (hoistedFnDefs.size === 0 && hoistablePureFns.length > 0) {
+    allowHoistEmit = false;
+    for (const fn of hoistablePureFns) {
+      if (countExprNodes(fn.body) <= 4) continue;
+      const fnBindings = new Map<string, string>();
+      fnBindings.set('t', '(u_time + u_offsets.z)');
+      fnBindings.set('time', '(u_time + u_offsets.z)');
+      fnBindings.set('frame', '(floor((u_time + u_offsets.z) * u_fps) + u_offsets.w)');
+      fnBindings.set('sr', glslFloat(program.init.identity.sampleRate));
+      fnBindings.set('dur', glslFloat(program.init.identity.duration));
+      const paramDecls: string[] = [];
+      for (let i = 0; i < fn.params.length; i++) {
+        fnBindings.set(fn.params[i], `p${i}`);
+        paramDecls.push(`float p${i}`);
+      }
+      // Allow calling already-hoisted functions cleanly
+      allowHoistEmit = true;
+      const emitted = emitExprTo(fn.body, fnBindings, new Set(), 0);
+      allowHoistEmit = false;
+      if (emitted.stmts.length === 0) {
+        const gName = safeHoistName(fn.name);
+        const deps: string[] = [];
+        for (const [otherName, otherGlsl] of hoistedFnMap) {
+          if (emitted.code.includes(`${otherGlsl}(`)) deps.push(otherName);
+        }
+        hoistedFnMap.set(fn.name, gName);
+        hoistedFnDeps.set(fn.name, deps);
+        hoistedFnDefs.set(fn.name, `float ${gName}(${paramDecls.join(', ')}) { return ${emitted.code}; }`);
+      }
+    }
+    allowHoistEmit = true;
+  }
+
   // Initialize channels
   const channelNames = new Set(program.init.channels.map((ch) => ch.variableName));
   for (const ch of program.init.channels) {
@@ -1852,8 +2133,61 @@ export function compileFbmslToGlsl(
     }
   }
   keptInitVarsRev.reverse();
+
+  // Pre-scan variable write counts and pure-bool eligibility for range analysis + native bool locals
+  const writeCounts = new Map<string, number>();
+  const nonBoolWrites = new Set<string>();
+  const allBoolWrites = new Set<string>();
+  const boolCondReads = new Set<string>();
+  const recordWrite = (name: string, expr: FbmslExpr | null) => {
+    writeCounts.set(name, (writeCounts.get(name) ?? 0) + 1);
+    if (expr && isPureBoolExpr(expr)) allBoolWrites.add(name);
+    else nonBoolWrites.add(name);
+  };
+  const scanBoolCondReads = (e: FbmslExpr) => {
+    if (e.type === 'ident') boolCondReads.add(e.name);
+    else if (e.type === 'unary' && e.op === '!') scanBoolCondReads(e.operand);
+    else if (e.type === 'binary' && (e.op === '&&' || e.op === '||')) {
+      scanBoolCondReads(e.left);
+      scanBoolCondReads(e.right);
+    }
+  };
+  const scanOpMeta = (list: FbmslOperation[]) => {
+    for (const op of list) {
+      if (op.kind === 'for' && op.loop) {
+        recordWrite(op.loop.varName, null);
+        if (op.body) scanOpMeta(op.body);
+      } else if (op.kind === 'if') {
+        op.branches?.forEach((br) => {
+          scanBoolCondReads(br.condition);
+          scanOpMeta(br.body);
+        });
+        if (op.elseBody) scanOpMeta(op.elseBody);
+      } else if (op.kind === 'variable' || op.kind === 'channel' || op.kind === 'mask') {
+        recordWrite(op.target, op.expr);
+        if (op.expr.type === 'ternary') scanBoolCondReads(op.expr.condition);
+      }
+    }
+  };
+  for (const v of keptInitVarsRev) recordWrite(v.name, v.expr);
+  scanOpMeta(ops);
+  for (const nm of allBoolWrites) {
+    if (!nonBoolWrites.has(nm) && !channelNames.has(nm) && !frameUniformMap.has(nm) && boolCondReads.has(nm)) {
+      boolVars.add(nm);
+    }
+  }
+
   for (const v of keptInitVarsRev) {
+    if (frameUniformMap.has(v.name)) continue;
+    if ((writeCounts.get(v.name) ?? 0) === 1) {
+      rangeEnv.set(v.name, inferExprRange(v.expr, rangeEnv));
+    }
     emitBinding(v.name, v.expr, declaredLocals, '  ');
+  }
+  for (const op of ops) {
+    if (op.kind === 'variable' && (writeCounts.get(op.target) ?? 0) === 1) {
+      rangeEnv.set(op.target, inferExprRange(op.expr, rangeEnv));
+    }
   }
 
   const hasAnyColorOutput = (list: typeof ops): boolean => {
@@ -1925,7 +2259,9 @@ export function compileFbmslToGlsl(
       if (op.kind === 'continue') {
         if (loopStepStack.length > 0) {
           const top = loopStepStack[loopStepStack.length - 1];
-          bodyLines.push(`${indent}${top.lv} = ${top.lv} + ${top.stepVar};`);
+          if (!top.isNativeFor) {
+            bodyLines.push(`${indent}${top.lv} = ${top.lv} + ${top.stepVar};`);
+          }
           bodyLines.push(`${indent}continue;`);
         }
         continue;
@@ -1945,18 +2281,18 @@ export function compileFbmslToGlsl(
         let curIndent = indent;
         let openElseBraces = 0;
         op.branches.forEach((br, idx) => {
-          const cond = emitExpr(br.condition, emptyBindings, scopeDeclared);
+          const cond = emitBoolExpr(br.condition, emptyBindings, scopeDeclared);
           if (idx === 0) {
             flushPreTo(curIndent);
-            bodyLines.push(`${curIndent}if ((${cond}) != 0.0) {`);
+            bodyLines.push(`${curIndent}if (${cond}) {`);
           } else if (preStmts.length > 0) {
             bodyLines.push(`${curIndent}} else {`);
             curIndent += '  ';
             openElseBraces++;
             flushPreTo(curIndent);
-            bodyLines.push(`${curIndent}if ((${cond}) != 0.0) {`);
+            bodyLines.push(`${curIndent}if (${cond}) {`);
           } else {
-            bodyLines.push(`${curIndent}} else if ((${cond}) != 0.0) {`);
+            bodyLines.push(`${curIndent}} else if (${cond}) {`);
           }
           emitOpList(br.body, new Set(scopeDeclared), curIndent + '  ');
         });
@@ -1973,11 +2309,44 @@ export function compileFbmslToGlsl(
       }
       if (op.kind === 'for' && op.loop) {
         const lid = loopCounter++;
+        const lv = safeIdent(op.loop.varName);
+        const constBounds = getConstLoopBounds(op.loop);
+        if (constBounds) {
+          if (constBounds.iterations === 0) continue;
+          const idxVar = `fb_i_${lid}`;
+          const cmpOp = constBounds.step > 0
+            ? (constBounds.isCountLoop ? '<' : '<=')
+            : (constBounds.isCountLoop ? '>' : '>=');
+          const incExpr = constBounds.step === 1
+            ? `${idxVar}++`
+            : constBounds.step === -1
+              ? `${idxVar}--`
+              : constBounds.step > 0
+                ? `${idxVar} += ${constBounds.step}`
+                : `${idxVar} -= ${-constBounds.step}`;
+          const alreadyDecl = scopeDeclared.has(op.loop.varName);
+          bodyLines.push(`${indent}for (int ${idxVar} = ${constBounds.start}; ${idxVar} ${cmpOp} ${constBounds.end}; ${incExpr}) {`);
+          bodyLines.push(`${indent}  ${alreadyDecl ? '' : 'float '}${lv} = float(${idxVar});`);
+          const loopDeclared = new Set(scopeDeclared);
+          loopDeclared.add(op.loop.varName);
+          loopStepStack.push({ lv, stepVar: '', isNativeFor: true });
+          const earlyExit = getExactEarlyExitGuard(op);
+          if (earlyExit) {
+            const cond = emitBoolExpr(earlyExit.condition, emptyBindings, loopDeclared, 0, true);
+            flushPreTo(`${indent}  `);
+            bodyLines.push(`${indent}  if (${cond}) break;`);
+            emitOpList(earlyExit.body, loopDeclared, indent + '  ');
+          } else {
+            emitOpList(op.body ?? [], loopDeclared, indent + '  ');
+          }
+          loopStepStack.pop();
+          bodyLines.push(`${indent}}`);
+          continue;
+        }
         const startCode = emitExpr(op.loop.start, emptyBindings, scopeDeclared);
         const endCode = emitExpr(op.loop.end, emptyBindings, scopeDeclared);
         const stepCode = op.loop.step ? emitExpr(op.loop.step, emptyBindings, scopeDeclared) : '1.0';
         flushPreTo(indent);
-        const lv = safeIdent(op.loop.varName);
         const stepVar = `fb_step_${lid}`;
         bodyLines.push(`${indent}{`);
         bodyLines.push(`${indent}  float ${lv} = ${startCode};`);
@@ -1997,9 +2366,9 @@ export function compileFbmslToGlsl(
         loopStepStack.push({ lv, stepVar });
         const earlyExit = getExactEarlyExitGuard(op);
         if (earlyExit) {
-          const cond = emitExpr(earlyExit.condition, emptyBindings, loopDeclared);
+          const cond = emitBoolExpr(earlyExit.condition, emptyBindings, loopDeclared, 0, true);
           flushPreTo(`${indent}      `);
-          bodyLines.push(`${indent}      if ((${cond}) == 0.0) break;`);
+          bodyLines.push(`${indent}      if (${cond}) break;`);
           emitOpList(earlyExit.body, loopDeclared, indent + '      ');
         } else {
           emitOpList(op.body ?? [], loopDeclared, indent + '      ');
@@ -2189,72 +2558,111 @@ vec4 fb_audio_view(float u, float v, float style) {
 }`
     : '';
 
-  const helpersBlock = [emitUsedHelpers(fullRefText), feedbackHeader, imageHeader, audioScopeHeader, ...bufferHelperLines, ...paletteHelperLines]
+  // Collect only hoisted user functions actually referenced in this pass (plus their transitive deps)
+  const neededHoisted = new Set<string>();
+  const requireHoisted = (fnName: string) => {
+    if (neededHoisted.has(fnName)) return;
+    neededHoisted.add(fnName);
+    for (const d of hoistedFnDeps.get(fnName) ?? []) requireHoisted(d);
+  };
+  for (const [fnName, gName] of hoistedFnMap) {
+    if (fullRefText.includes(`${gName}(`)) requireHoisted(fnName);
+  }
+  const hoistedLines: string[] = [];
+  for (const fn of hoistablePureFns) {
+    if (neededHoisted.has(fn.name) && hoistedFnDefs.has(fn.name)) {
+      hoistedLines.push(hoistedFnDefs.get(fn.name)!);
+    }
+  }
+  const hoistedCode = hoistedLines.join('\n');
+  const helpersScanText = `${fullRefText}\n${hoistedCode}`;
+
+  const helpersBlock = [emitUsedHelpers(helpersScanText), hoistedCode, feedbackHeader, imageHeader, audioScopeHeader, ...bufferHelperLines, ...paletteHelperLines]
     .filter(Boolean)
     .join('\n');
   const stateUniformLines = stateDecls.map(
     (st) => `uniform vec4 u_state_${st.name.replace(/[^a-zA-Z0-9_]/g, '_')};`
   );
+  const frameUniformLines: string[] = [];
+  for (const spec of frameUniformSpecs) {
+    if (new RegExp(`\\b${spec.uniformName}\\b`).test(helpersScanText)) {
+      frameUniformLines.push(`uniform float ${spec.uniformName};`);
+    }
+  }
   const uniformDecls = [
     ...audioUniformLines,
     ...bufferUniformLines,
     ...stateUniformLines,
     ...paramNames.map((_, idx) => `uniform float u_p${idx};`),
+    ...frameUniformLines,
   ].join('\n');
-  const clampFlag = program.render.clampOutput ? '1.0' : '0.0';
   const fragOutputStmt = isMainPass
-    ? `fragColor = vec4(
-    fb_tone(raw.r),
-    fb_tone(raw.g),
-    fb_tone(raw.b),
-    fb_clamp01(raw.a)
-  );`
-    : `fragColor = vec4(
-    fb_clamp01(raw.r),
-    fb_clamp01(raw.g),
-    fb_clamp01(raw.b),
-    fb_clamp01(raw.a)
-  );`;
+    ? `fragColor = vec4(fb_tone3(raw.rgb), clamp(raw.a, 0.0, 1.0));`
+    : `fragColor = clamp(raw, 0.0, 1.0);`;
+
+  const mainRefSrc = `${bodyBlock}\n${outColorExpr}\n${fragOutputStmt}`;
+  const usesR = /\bv_r\b/.test(mainRefSrc);
+  const usesTheta = /\bv_theta\b/.test(mainRefSrc);
+  const usesX = usesR || usesTheta || /\bv_x\b/.test(mainRefSrc);
+  const usesY = usesR || usesTheta || /\bv_y\b/.test(mainRefSrc);
+  const usesU = usesX || /\bv_u\b/.test(mainRefSrc);
+  const usesV = usesY || /\bv_v\b/.test(mainRefSrc);
+  const usesTimeAlias = /\bv_time\b/.test(mainRefSrc);
+  const usesFrame = /\bv_frame\b/.test(mainRefSrc);
+  const usesT = usesTimeAlias || usesFrame || /\bv_t\b/.test(mainRefSrc);
+  const isAvMode = program.render.mode === 'av';
+  const usesI = isAvMode || /\bv_i\b/.test(mainRefSrc);
+  const usesSr = isAvMode || /\bv_sr\b/.test(mainRefSrc);
+  const usesDur = isAvMode || /\bv_dur\b/.test(mainRefSrc);
+
+  const mainPrelude: string[] = [];
+  if (usesU || usesV) mainPrelude.push('  vec2 fragPx = gl_FragCoord.xy - 0.5;');
+  if (usesU) mainPrelude.push('  float v_u = u_res.x > 1.0 ? fragPx.x / (u_res.x - 1.0) : 0.0;');
+  if (usesV) mainPrelude.push('  float v_v = u_res.y > 1.0 ? 1.0 - (fragPx.y / (u_res.y - 1.0)) : 0.0;');
+  if (usesX) mainPrelude.push('  float fb_scaleX = u_res.x >= u_res.y ? u_res.x / max(u_res.y, 1.0) : 1.0;');
+  if (usesY) mainPrelude.push('  float fb_scaleY = u_res.y > u_res.x ? u_res.y / max(u_res.x, 1.0) : 1.0;');
+  if (usesX || usesY) mainPrelude.push('  float fb_zoom = max(u_viewZoom, 1e-4);');
+  if (usesX) mainPrelude.push('  float v_x = ((2.0 * v_u - 1.0) * fb_scaleX) / fb_zoom + u_viewCenter.x + u_offsets.x;');
+  if (usesY) mainPrelude.push('  float v_y = ((1.0 - 2.0 * v_v) * fb_scaleY) / fb_zoom + u_viewCenter.y + u_offsets.y;');
+  if (usesT) mainPrelude.push('  float v_t = u_time + u_offsets.z;');
+  if (usesTimeAlias) mainPrelude.push('  float v_time = v_t;');
+  if (usesFrame) mainPrelude.push('  float v_frame = floor(v_t * u_fps) + u_offsets.w;');
+  if (usesR) mainPrelude.push('  float v_r = length(vec2(v_x, v_y));');
+  if (usesTheta) mainPrelude.push('  float v_theta = atan(v_y, v_x);');
+  if (usesI) mainPrelude.push('  float v_i = 0.0;');
+  if (usesSr) mainPrelude.push(`  float v_sr = ${glslFloat(program.init.identity.sampleRate)};`);
+  if (usesDur) mainPrelude.push(`  float v_dur = ${glslFloat(program.init.identity.duration)};`);
+
+  const toneBlock = isMainPass
+    ? `vec3 fb_tone3(vec3 v) {
+  vec3 val = v * u_exposure;
+${program.render.clampOutput ? '  val = clamp(val, 0.0, 1.0);\n' : ''}  if (abs(u_gamma - 1.0) > 1e-4) val = pow(max(val, vec3(0.0)), vec3(1.0 / max(u_gamma, 0.05)));
+  return clamp(val, 0.0, 1.0);
+}\n`
+    : '';
+
+  const allCodeForUniformCheck = `${mainPrelude.join('\n')}\n${helpersBlock}\n${toneBlock}\n${bodyBlock}`;
+  const stdUniformLines: string[] = [];
+  if (/\bu_res\b/.test(allCodeForUniformCheck)) stdUniformLines.push('uniform vec2 u_res;');
+  if (/\bu_time\b/.test(allCodeForUniformCheck)) stdUniformLines.push('uniform float u_time;');
+  if (/\bu_fps\b/.test(allCodeForUniformCheck)) stdUniformLines.push('uniform float u_fps;');
+  if (/\bu_offsets\b/.test(allCodeForUniformCheck)) stdUniformLines.push('uniform vec4 u_offsets;');
+  if (/\bu_exposure\b/.test(allCodeForUniformCheck)) stdUniformLines.push('uniform float u_exposure;');
+  if (/\bu_gamma\b/.test(allCodeForUniformCheck)) stdUniformLines.push('uniform float u_gamma;');
+  if (/\bu_viewZoom\b/.test(allCodeForUniformCheck)) stdUniformLines.push('uniform float u_viewZoom;');
+  if (/\bu_viewCenter\b/.test(allCodeForUniformCheck)) stdUniformLines.push('uniform vec2 u_viewCenter;');
+
+  const allUniformBlock = [...stdUniformLines, uniformDecls].filter(Boolean).join('\n');
 
   const fragmentShader = `#version 300 es
 precision highp float;
 
-uniform vec2 u_res;
-uniform float u_time;
-uniform float u_fps;
-uniform vec4 u_offsets; // x, y, time, frame
-uniform float u_exposure;
-uniform float u_gamma;
-uniform float u_viewZoom;
-uniform vec2 u_viewCenter;
-${uniformDecls}
+${allUniformBlock}
 
 out vec4 fragColor;
-${helpersBlock}
-float fb_tone(float v) {
-  float val = v * u_exposure;
-  if (${clampFlag} > 0.5) val = fb_clamp01(val);
-  if (abs(u_gamma - 1.0) > 1e-4) val = pow(max(val, 0.0), 1.0 / max(u_gamma, 0.05));
-  return fb_clamp01(val);
-}
-
+${helpersBlock ? `${helpersBlock}\n` : ''}${toneBlock}
 void main() {
-  vec2 fragPx = gl_FragCoord.xy - 0.5;
-  float v_u = u_res.x > 1.0 ? fragPx.x / (u_res.x - 1.0) : 0.0;
-  float v_v = u_res.y > 1.0 ? 1.0 - (fragPx.y / (u_res.y - 1.0)) : 0.0;
-  float fb_scaleX = u_res.x >= u_res.y ? u_res.x / max(u_res.y, 1.0) : 1.0;
-  float fb_scaleY = u_res.y > u_res.x ? u_res.y / max(u_res.x, 1.0) : 1.0;
-  float fb_zoom = max(u_viewZoom, 1e-4);
-  float v_x = ((2.0 * v_u - 1.0) * fb_scaleX) / fb_zoom + u_viewCenter.x + u_offsets.x;
-  float v_y = ((1.0 - 2.0 * v_v) * fb_scaleY) / fb_zoom + u_viewCenter.y + u_offsets.y;
-  float v_t = u_time + u_offsets.z;
-  float v_time = v_t;
-  float v_frame = floor(v_t * u_fps) + u_offsets.w;
-  float v_r = length(vec2(v_x, v_y));
-  float v_theta = atan(v_y, v_x);
-  float v_i = 0.0;
-  float v_sr = ${glslFloat(program.init.identity.sampleRate)};
-  float v_dur = ${glslFloat(program.init.identity.duration)};
+${mainPrelude.join('\n')}
 
 ${bodyBlock}
 
@@ -2310,8 +2718,125 @@ ${bodyBlock}
     ...(stateNames.length > 0 ? { stateNames } : {}),
     hasPost: Boolean(rawProgram.post?.present && rawProgram.post.items.length > 0),
     hasVisualPost: postCompiled.hasVisualPost,
+    ...(frameUniformSpecs.length > 0 ? { frameUniforms: frameUniformSpecs } : {}),
     ...(hasMultiPass ? { dryPassIndex, passes: allPasses } : {}),
     ...(postCompiled.asciiAtlases.length > 0 ? { asciiAtlases: postCompiled.asciiAtlases } : {}),
     ...(postCompiled.kernelTextures.length > 0 ? { kernelTextures: postCompiled.kernelTextures } : {}),
   };
+}
+
+/**
+ * Compiles a lightweight once-per-frame JS evaluator for hoisted `frameUniforms`
+ * returned by `compileFbmslToGlsl(program, { hoistFrameUniforms: true })`.
+ */
+export function compileFrameUniformEvaluator(
+  specs: FrameUniformSpec[],
+  paramNames: string[],
+  userFns: FbmslFunctionDecl[] = []
+): ((
+  t: number,
+  frame: number,
+  sr: number,
+  dur: number,
+  params: Record<string, number>,
+  out: Float32Array
+) => void) | null {
+  if (specs.length === 0) return null;
+  const fnMap = new Map<string, FbmslFunctionDecl>();
+  for (const fn of userFns) fnMap.set(fn.name, fn);
+  const pIdx = new Map<string, number>();
+  paramNames.forEach((n, i) => pIdx.set(n, i));
+  const vRef = new Map<string, string>();
+  const toJs = (e: FbmslExpr, scope: Map<string, string> | null, depth = 0): string | null => {
+    if (depth > 32) return null;
+    switch (e.type) {
+      case 'number': return Number.isFinite(e.value) ? `${e.value}` : '0';
+      case 'ident':
+        if (scope?.has(e.name)) return scope.get(e.name)!;
+        if (e.name in MATH_CONSTANTS) return `${MATH_CONSTANTS[e.name]}`;
+        if (e.name === 't' || e.name === 'time') return '_t';
+        if (e.name === 'frame') return '_f';
+        if (e.name === 'sr') return '_sr';
+        if (e.name === 'dur') return '_dur';
+        if (vRef.has(e.name)) return vRef.get(e.name)!;
+        if (pIdx.has(e.name)) return `_p${pIdx.get(e.name)!}`;
+        return '0';
+      case 'unary': {
+        const inner = toJs(e.operand, scope, depth + 1);
+        if (inner === null) return null;
+        return e.op === '-' ? `(-(${inner}))` : `((${inner})===0?1:0)`;
+      }
+      case 'binary': {
+        const l = toJs(e.left, scope, depth + 1);
+        const r = toJs(e.right, scope, depth + 1);
+        if (l === null || r === null) return null;
+        if (e.op === '^') return `Math.pow(${l},${r})`;
+        if (e.op === '/') return `((${r})!==0?(${l})/(${r}):0)`;
+        if (e.op === '==') return `((${l})===(${r})?1:0)`;
+        if (e.op === '!=') return `((${l})!==(${r})?1:0)`;
+        if (['<', '<=', '>', '>='].includes(e.op)) return `((${l})${e.op}(${r})?1:0)`;
+        if (e.op === '&&' || e.op === '||') return `(((${l})!==0${e.op}(${r})!==0)?1:0)`;
+        return `((${l})${e.op}(${r}))`;
+      }
+      case 'ternary': {
+        const c = toJs(e.condition, scope, depth + 1);
+        const a = toJs(e.consequent, scope, depth + 1);
+        const b = toJs(e.alternate, scope, depth + 1);
+        if (c === null || a === null || b === null) return null;
+        return `((${c})!==0?(${a}):(${b}))`;
+      }
+      case 'call': {
+        const args: string[] = [];
+        for (const arg of e.args) {
+          const js = toJs(arg, scope, depth + 1);
+          if (js === null) return null;
+          args.push(js);
+        }
+        if (fnMap.has(e.name)) {
+          const fn = fnMap.get(e.name)!;
+          const next = new Map(scope ?? []);
+          fn.params.forEach((pn, i) => next.set(pn, `(${args[i] ?? '0'})`));
+          return toJs(fn.body, next, depth + 1);
+        }
+        switch (e.name) {
+          case 'sin': case 'cos': case 'tan': case 'asin': case 'acos':
+          case 'atan': case 'sinh': case 'cosh': case 'tanh': case 'abs':
+          case 'floor': case 'ceil': case 'round': case 'sign': case 'min':
+          case 'max': case 'sqrt': case 'exp': case 'log': case 'atan2':
+            return `Math.${e.name}(${args.join(',')})`;
+          case 'pow': return `Math.pow(${args[0] ?? '0'},${args[1] ?? '1'})`;
+          case 'fract': return `((${args[0] ?? '0'})-Math.floor(${args[0] ?? '0'}))`;
+          case 'clamp': return `Math.max(${args[1] ?? '0'},Math.min(${args[2] ?? '1'},${args[0] ?? '0'}))`;
+          case 'mix': case 'lerp':
+            return `((${args[0] ?? '0'})+((${args[1] ?? '0'})-(${args[0] ?? '0'}))*(${args[2] ?? '0'}))`;
+          default: return null;
+        }
+      }
+      default:
+        return null;
+    }
+  };
+  const lines: string[] = [];
+  for (let i = 0; i < paramNames.length; i++) {
+    lines.push(`const _p${i} = _params[${JSON.stringify(paramNames[i])}] ?? 0;`);
+  }
+  for (let i = 0; i < specs.length; i++) {
+    const s = specs[i];
+    const rhs = toJs(s.expr, null);
+    if (rhs === null) return null;
+    lines.push(`const _u${i} = (${rhs}); _out[${i}] = Number.isFinite(_u${i}) ? _u${i} : 0;`);
+    vRef.set(s.varName, `_u${i}`);
+  }
+  try {
+    return new Function('_t', '_f', '_sr', '_dur', '_params', '_out', lines.join('\n')) as (
+      t: number,
+      frame: number,
+      sr: number,
+      dur: number,
+      params: Record<string, number>,
+      out: Float32Array
+    ) => void;
+  } catch {
+    return null;
+  }
 }

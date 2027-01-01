@@ -4,6 +4,7 @@ import { MATH_CONSTANTS, STDLIB_DOCS } from '@languages/core/stdlib';
 import { defaultColorSpaceRegistry } from '@languages/core/colorSpaces';
 import { FbmslVariant } from '@languages/core/types';
 import { EMMET_CATALOG, EmmetCategory, expandEmmetAbbreviation } from '../editor/emmet';
+import { MONO_FONT_OPTIONS } from '../platform/preferences';
 
 const CopyCodeBlock: React.FC<{ title?: string; accent?: string; code: string }> = ({
   title,
@@ -54,7 +55,28 @@ const SECTIONS = [
   { id: 'stdlib', label: '09 Stdlib' },
   { id: 'emmet', label: '10 Emmet' },
   { id: 'extended-features', label: '11 Extended' },
+  { id: 'ligatures', label: '12 Ligatures' },
 ];
+
+const LIGATURE_OPERATORS = [
+  { seq: '=>', role: 'MSLC output statement', example: '=> rgb(r, g, b)' },
+  { seq: '|>', role: 'Pipe operator (MSLS & MSLC)', example: 'in |> blur(2) |> dither(4)' },
+  { seq: '==  !=', role: 'Equality & inequality', example: 'if k % 2 != 0 then ...' },
+  { seq: '<=  >=', role: 'Relational comparisons', example: 'u >= 0.25 && u <= 0.75' },
+  { seq: '&&  ||', role: 'Short-circuit logical operators', example: 'abs(x) > 0.01 && r > 0.05' },
+  { seq: '**', role: 'Exponentiation (power alias of ^)', example: 'r ** 2.0' },
+  { seq: '..', role: 'Parameter & dictionary ranges', example: '@freq=6.0[1.0..20.0:0.25]' },
+  { seq: '//  /*  */  ;;', role: 'Line & block comment delimiters', example: ';; MSLC note' },
+];
+
+const LIGATURE_SAMPLE_SNIPPET = `@init
+;; Ligatures only change display — source stays plain ASCII
+@speed=1.5[0.2..4.0:0.1]
+
+@process
+ok = (abs(x) > 0.01 && r <= 0.85) || y >= 0.25
+val = ok && (floor(t) != 0 || x == 0) ? r ** 2.0 : 0.0
+=> val |> sin |> abs`;
 
 const TIPS_RECIPES = [
   {
@@ -258,6 +280,11 @@ export const DocsView: React.FC<{ samplesAvailable?: boolean }> = ({ samplesAvai
   const [emmetCategory, setEmmetCategory] = useState<'All' | EmmetCategory>('All');
   const [emmetVariant, setEmmetVariant] = useState<FbmslVariant>('msls');
   const [selectedEmmetAbbr, setSelectedEmmetAbbr] = useState<string>('vis');
+  const [ligaturePreviewOn, setLigaturePreviewOn] = useState<boolean>(true);
+  const ligatureFonts = useMemo(() => MONO_FONT_OPTIONS.filter((f) => f.id !== 'theme'), []);
+  const [ligatureFontId, setLigatureFontId] = useState<string>(ligatureFonts[0]?.id ?? 'jetbrains-mono');
+  const selectedLigatureFont =
+    ligatureFonts.find((f) => f.id === ligatureFontId) ?? ligatureFonts[0];
 
   const categories = ['All', 'Trigonometry', 'Algebra', 'Vector', 'Shaping', 'SDF', 'Synthesis', 'Noise', 'Palette', 'Post', 'Output'];
   const emmetCategories: Array<'All' | EmmetCategory> = ['All', 'Boilerplate', 'Blocks', 'Output', 'DSP & SDF'];
@@ -502,11 +529,24 @@ out=visual fmt=png clamp=on`}
             />
           </div>
 
-          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-4 py-3 text-xs text-[var(--text-secondary)]">
-            <strong className="text-[var(--text-primary)]">When to choose which:</strong> Use <strong>MSLS</strong> for
-            structured, multi-function programs with clear sections, reusable hoisted helpers, and readability.
-            Use <strong>MSLC</strong> for terse sketches, live experiments, and strict top-to-bottom linear scripts
-            where paragraph order (<code className="font-mono-code text-[var(--text-secondary)]">@init → @process → @post → @render</code>) is enforced.
+          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-4 py-3 text-xs text-[var(--text-secondary)] space-y-2">
+            <div>
+              <strong className="text-[var(--text-primary)]">When to choose which:</strong> Use <strong>MSLS</strong> for
+              structured, multi-function programs with clear sections, reusable hoisted helpers, and readability.
+              Use <strong>MSLC</strong> for terse sketches, live experiments, and strict top-to-bottom linear scripts
+              where paragraph order (<code className="font-mono-code text-[var(--text-secondary)]">@init → @process → @post → @render</code>) is enforced.
+            </div>
+            <div>
+              <strong className="text-[var(--text-primary)]">Optional <code className="font-mono-code">fast_math</code> render flag:</strong>{' '}
+              Add <code className="font-mono-code text-[var(--syntax-keyword)]">fast_math: true;</code> inside MSLS{' '}
+              <code className="font-mono-code">render {'{ ... }'}</code> (or <code className="font-mono-code text-[var(--syntax-directive)]">fast_math=on</code>{' '}
+              in MSLC <code className="font-mono-code">@render</code>) to emit raw hardware <code className="font-mono-code">/</code>,{' '}
+              <code className="font-mono-code">mod</code>, <code className="font-mono-code">pow</code>, <code className="font-mono-code">sqrt</code>,{' '}
+              <code className="font-mono-code">log</code>, and <code className="font-mono-code">exp</code> without safety guards when you know your inputs are valid.
+              By default, the compiler automatically hoists pure functions, drops guards proven safe by range analysis, emits native integer{' '}
+              <code className="font-mono-code">for</code> loops, uses native booleans, removes constant in-bounds array clamps, and fuses consecutive pointwise{' '}
+              <code className="font-mono-code">post</code> stages into a single GPU pass.
+            </div>
           </div>
         </section>
 
@@ -1524,6 +1564,149 @@ B=pulse*0.8+0.15
 @render
 out=av clamp=on`}
             />
+          </div>
+        </section>
+
+        {/* 12. Programming Font Ligatures */}
+        <section id="ligatures" className="space-y-4 scroll-mt-6">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1.5">
+              <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                12. Programming Font Ligatures
+              </h2>
+              <p className="text-xs text-[var(--text-secondary)] leading-relaxed max-w-3xl">
+                Ligatures combine multi-character ASCII operators into single typographic glyphs in the editor via OpenType{' '}
+                <code className="font-mono-code text-[var(--text-secondary)]">liga</code> and{' '}
+                <code className="font-mono-code text-[var(--text-secondary)]">calt</code> features. They are{' '}
+                <strong className="text-[var(--text-primary)]">strictly visual</strong>: your source files, cursor positions,
+                compiler AST, and exports always remain plain ASCII.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                aria-pressed={ligaturePreviewOn}
+                onClick={() => setLigaturePreviewOn((v) => !v)}
+                className={`px-2.5 py-1.5 rounded border text-xs font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                  ligaturePreviewOn
+                    ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                Preview: {ligaturePreviewOn ? 'Ligatures On' : 'Ligatures Off'}
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-4 py-3 text-xs text-[var(--text-secondary)] leading-relaxed">
+            <strong className="text-[var(--text-primary)]">Where to toggle:</strong> Open{' '}
+            <strong className="text-[var(--text-primary)]">Settings → Fonts &amp; Editor → Lig</strong>, or press{' '}
+            <kbd className="px-1.5 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] font-mono-code text-[10px]">
+              Ctrl/Cmd+K
+            </kbd>{' '}
+            and run <strong className="text-[var(--text-primary)]">Enable / Disable Font Ligatures</strong>.
+            Changes apply immediately across the code editor and settings preview.
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-5 gap-4 items-start">
+            <div className="lg:col-span-3 border border-[var(--border-subtle)] rounded-lg overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="bg-[var(--bg-panel)] border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                  <tr>
+                    <th className="py-2 px-3 font-medium">Sequence</th>
+                    <th className="py-2 px-3 font-medium">FBMSL Role</th>
+                    <th className="py-2 px-3 font-medium">Example</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-subtle)]">
+                  {LIGATURE_OPERATORS.map((op) => (
+                    <tr key={op.seq} className="hover:bg-[var(--bg-panel)]/70">
+                      <td
+                        className="py-2 px-3 font-mono-code text-[13px] text-[var(--syntax-directive)] whitespace-nowrap"
+                        style={{
+                          fontFamily: selectedLigatureFont?.stack,
+                          fontVariantLigatures: ligaturePreviewOn ? 'normal' : 'none',
+                          fontFeatureSettings: ligaturePreviewOn
+                            ? (selectedLigatureFont?.ligatureFeatures ?? '"liga" 1, "calt" 1')
+                            : '"liga" 0, "calt" 0',
+                          fontVariationSettings: selectedLigatureFont?.variationSettings ?? 'normal',
+                        }}
+                      >
+                        {op.seq}
+                      </td>
+                      <td className="py-2 px-3 text-[var(--text-secondary)]">{op.role}</td>
+                      <td
+                        className="py-2 px-3 font-mono-code text-[11px] text-[var(--syntax-keyword)] whitespace-nowrap"
+                        style={{
+                          fontFamily: selectedLigatureFont?.stack,
+                          fontVariantLigatures: ligaturePreviewOn ? 'normal' : 'none',
+                          fontFeatureSettings: ligaturePreviewOn
+                            ? (selectedLigatureFont?.ligatureFeatures ?? '"liga" 1, "calt" 1')
+                            : '"liga" 0, "calt" 0',
+                          fontVariationSettings: selectedLigatureFont?.variationSettings ?? 'normal',
+                        }}
+                      >
+                        {op.example}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="lg:col-span-2 space-y-3">
+              <div className="flex flex-wrap gap-1.5" role="group" aria-label="Preview monospace font">
+                {ligatureFonts.map((f) => {
+                  const active = f.id === selectedLigatureFont?.id;
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setLigatureFontId(f.id)}
+                      className={`px-2 py-1 rounded border text-[11px] cursor-pointer transition-colors ${
+                        active
+                          ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--text-primary)] font-medium'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-editor)] overflow-hidden">
+                <div className="flex items-center justify-between px-3 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)]">
+                  <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                    {selectedLigatureFont?.label ?? 'JetBrains Mono'} ·{' '}
+                    {ligaturePreviewOn ? 'liga/calt on' : 'raw ASCII'}
+                  </span>
+                </div>
+                <pre
+                  className="p-3.5 text-[11.5px] leading-relaxed text-[var(--text-primary)] overflow-x-auto"
+                  style={{
+                    fontFamily: selectedLigatureFont?.stack,
+                    fontVariantLigatures: ligaturePreviewOn ? 'normal' : 'none',
+                    fontFeatureSettings: ligaturePreviewOn
+                      ? (selectedLigatureFont?.ligatureFeatures ?? '"liga" 1, "calt" 1')
+                      : '"liga" 0, "calt" 0',
+                    fontVariationSettings: selectedLigatureFont?.variationSettings ?? 'normal',
+                  }}
+                >
+                  {LIGATURE_SAMPLE_SNIPPET}
+                </pre>
+              </div>
+
+              <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                The {ligatureFonts.length} editor fonts include full programming-ligature faces (such as
+                JetBrains Mono, Fira Code, Cascadia Code, Victor Mono, and Monaspace’s{' '}
+                <code className="font-mono-code text-[var(--text-secondary)]">ss01–ss09</code> sets) alongside more
+                novel options whose operator coverage (especially for{' '}
+                <code className="font-mono-code text-[var(--text-secondary)]">|&gt;</code> and{' '}
+                <code className="font-mono-code text-[var(--text-secondary)]">;;</code>) varies by typeface.
+              </p>
+            </div>
           </div>
         </section>
       </div>

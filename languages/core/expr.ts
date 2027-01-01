@@ -23,33 +23,43 @@ export class FbmslParseError extends Error {
 export class FbmslTokenCursor {
   readonly tokens: FbmslToken[];
   readonly variant: FbmslVariant;
+  private readonly lastIdx: number;
   pos = 0;
 
   constructor(tokens: FbmslToken[], variant: FbmslVariant) {
     this.tokens = tokens;
     this.variant = variant;
+    this.lastIdx = tokens.length - 1;
   }
 
   peek(offset = 0): FbmslToken {
-    return this.tokens[Math.min(this.pos + offset, this.tokens.length - 1)];
+    if (offset === 0) return this.tokens[this.pos];
+    const idx = this.pos + offset;
+    return this.tokens[idx < this.lastIdx ? idx : this.lastIdx];
   }
 
   advance(): FbmslToken {
     const t = this.tokens[this.pos];
-    if (this.pos < this.tokens.length - 1) this.pos++;
+    if (this.pos < this.lastIdx) this.pos++;
     return t;
   }
 
   skipNewlines(): void {
-    while (this.peek().kind === 'newline') this.advance();
+    const toks = this.tokens;
+    const last = this.lastIdx;
+    while (this.pos < last && toks[this.pos].kind === 'newline') this.pos++;
   }
 
   skipSeparators(): void {
-    while (
-      this.peek().kind === 'newline' ||
-      (this.peek().kind === 'punctuation' && this.peek().value === ';')
-    ) {
-      this.advance();
+    const toks = this.tokens;
+    const last = this.lastIdx;
+    while (this.pos < last) {
+      const t = toks[this.pos];
+      if (t.kind === 'newline' || (t.kind === 'punctuation' && t.value === ';')) {
+        this.pos++;
+      } else {
+        break;
+      }
     }
   }
 
@@ -106,12 +116,19 @@ export function parseFbmslExpr(cursor: FbmslTokenCursor, allowCompose = true): F
 function parsePipe(c: FbmslTokenCursor, allowCompose: boolean): FbmslExpr {
   let left = parseTernary(c, allowCompose);
   while (true) {
-    // Allow multiline pipe chains (`expr \n |> fn(...)`)
-    let look = 0;
-    while (c.peek(look).kind === 'newline') look++;
-    if (!(c.peek(look).kind === 'operator' && c.peek(look).value === '|>')) break;
-    for (let k = 0; k < look; k++) c.advance();
-    c.advance(); // consume '|>'
+    // Fast path: next token is neither newline nor '|>' (99%+ of expressions)
+    const first = c.peek();
+    if (first.kind === 'operator' && first.value === '|>') {
+      c.advance();
+    } else if (first.kind === 'newline') {
+      let look = 1;
+      while (c.peek(look).kind === 'newline') look++;
+      const tok = c.peek(look);
+      if (!(tok.kind === 'operator' && tok.value === '|>')) break;
+      c.pos += look + 1;
+    } else {
+      break;
+    }
     c.skipNewlines();
     const rhs = parseTernary(c, allowCompose);
     if (rhs.type === 'call') {
